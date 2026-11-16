@@ -9,6 +9,7 @@ edited once accepted; a later record supersedes an earlier one and both say so.
 | [0002](0002-orca-cli-for-worktrees-and-agents.md) | Create worktrees and launch agents through the orca CLI | Accepted | 2026-11-16 |
 | [0003](0003-task-state-only-through-dispatch.md) | Task state changes only through Dispatch commands | Accepted | 2026-11-16 |
 | [0004](0004-dispatch-is-the-board.md) | Dispatch is the plugin's board, not Orca's orchestration tasks | Accepted | 2026-11-16 |
+| [0005](0005-board-binding.md) | Bind repos to boards in a setting; find the focused repo through the orca CLI | Accepted | 2026-11-16 |
 
 Evidence for these decisions: [`docs/spike-worker.md`](../spike-worker.md) (DO-02, issue #2).
 

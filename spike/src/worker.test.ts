@@ -3,9 +3,11 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from './worker'
 
+// Events and capabilities are spelled out (from spike/orca-plugin.json) so the test also passes
+// when `orca plugin test .` runs it from the repo root, under the root plugin's manifest.
 test('spike.env answers and records events', async () => {
-  const host = mockHost({})
-  const worker = await mountWorker(main, { host })
+  const host = mockHost({ capabilities: ['storage:own', 'workspace:read', 'agent:read', 'agent:launch', 'terminal:read'] })
+  const worker = await mountWorker(main, { host, events: ['agent.status.changed', 'workspace.created', 'workspace.removed'] })
   const env = (await worker.request('spike.env')) as { cwd: string; probes: { cmd: string }[] }
   assert.equal(typeof env.cwd, 'string')
   assert.equal(env.probes.length, 6)
