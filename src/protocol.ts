@@ -28,6 +28,35 @@ export type StateCounts = {
   paused: number
 }
 
+/** A Dispatch group, in board order. */
+export type GroupView = { id: string; name: string; prefix: string; description: string }
+
+/** The GitHub issue a task links (Dispatch#1). Older Dispatch builds have no such field: null. */
+export type IssueLink = { repo: string; number: number; url: string }
+
+/** One task as the board shows it: the fields of Dispatch's task object the panel reads. */
+export type TaskView = {
+  id: string
+  title: string
+  /** Shortened to `DESCRIPTION_LIMIT` characters: it is only searched here; DO-05 shows it in full. */
+  description: string
+  /** Group id (equal to its prefix in Dispatch today). */
+  group: string
+  /** Presentation state (`TaskState`), kept as text so a state added by a newer Dispatch still shows. */
+  state: string
+  requiresReview: boolean
+  commits: number
+  assignedTo: string | null
+  startedBy: string | null
+  completedBy: string | null
+  blockedBy: string[]
+  issue: IssueLink | null
+  /** The active workspace covering the task, when there is one. */
+  workspace: { actor: string; branch: string } | null
+}
+
+export type WarningView = { code: string; message: string; taskId: string | null }
+
 export type BoardSummary = {
   /** The workflow directory that holds dispatch.json. */
   dir: string
@@ -36,8 +65,16 @@ export type BoardSummary = {
   repoPath: string
   total: number
   counts: StateCounts
-  /** How many warnings `dispatch status` reported. */
-  warnings: number
+  /** What `dispatch status --json` warns about. */
+  warnings: WarningView[]
+}
+
+/** The whole board: `dispatch list all --json` plus the warnings of `dispatch status --json`. */
+export type BoardData = BoardSummary & {
+  groups: GroupView[]
+  tasks: TaskView[]
+  /** dispatch.json's identity when it was read (see `board.watch`); null if it could not be stat'ed. */
+  stamp: string | null
 }
 
 export type ViewError = {
@@ -58,7 +95,7 @@ export type BoardView =
   | {
       state: 'bound'
       repo: RepoSummary
-      board: BoardSummary
+      board: BoardData
       /** `setting`: a line in Boards; `detected`: dispatch.json found next to the repo. */
       source: 'setting' | 'detected'
       /** Set when the board records a different repo than this one. */
@@ -78,13 +115,27 @@ export type BoardView =
 
 declare module 'orca' {
   interface PluginRequests {
-    /** Which board the focused workspace's repo is bound to, with its counts. */
-    'board.current': { input: { context: WorkspaceContext | null }; output: BoardView }
+    /**
+     * Which board the focused workspace's repo is bound to, with all its tasks. `reuse` lets the
+     * worker skip finding the repo again when it already did for this same context (a re-read
+     * after the board changed on disk); the panel leaves it out when focus moves or on Refresh.
+     */
+    'board.current': { input: { context: WorkspaceContext | null; reuse?: boolean }; output: BoardView }
+    /**
+     * Keeps the worker watching `dir`'s dispatch.json (ADR 0006) and answers its current stamp.
+     * The panel calls it on a slow timer while visible: a restarted worker re-arms its watcher,
+     * and a stamp unlike the one in the last `BoardData` means a change was missed.
+     */
+    'board.watch': { input: { dir: string }; output: { stamp: string | null } }
     /** Runs `dispatch init <repo path>` in `dir`, binds it in Boards and answers the new view. */
     'board.create': { input: { repoId: string; dir: string }; output: BoardView }
   }
   interface PluginPanelEvents {
-    /** A setting changed: ask `board.current` again. */
-    'board.changed': { reason: 'settings' }
+    /**
+     * Ask `board.current` again. `settings`: a setting changed, so find the repo again. `disk`:
+     * dispatch.json in `dir` changed, whoever ran the Dispatch command (an agent, a terminal, this
+     * plugin), so re-read that board.
+     */
+    'board.changed': { reason: 'settings' } | { reason: 'disk'; dir: string }
   }
 }
