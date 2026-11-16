@@ -21,15 +21,25 @@ declare module 'node:os' {
 
 declare module 'node:fs' {
   export function existsSync(p: string): boolean
+  export type FSWatcher = { close(): void; on(event: 'error', listener: (error: unknown) => void): FSWatcher }
+  export function watch(
+    dir: string,
+    options: { persistent?: boolean },
+    listener: (event: 'rename' | 'change', filename: string | null) => void
+  ): FSWatcher
 }
 
 declare module 'node:fs/promises' {
-  export function stat(p: string): Promise<{ isDirectory(): boolean; isFile(): boolean }>
+  export function stat(
+    p: string
+  ): Promise<{ isDirectory(): boolean; isFile(): boolean; ino: number; size: number; mtimeMs: number }>
   export function realpath(p: string): Promise<string>
   export function mkdir(p: string, options?: { recursive?: boolean }): Promise<string | undefined>
   export function mkdtemp(prefix: string): Promise<string>
   export function readFile(p: string, encoding: 'utf8'): Promise<string>
   export function writeFile(p: string, data: string): Promise<void>
+  export function rename(from: string, to: string): Promise<void>
+  export function rm(p: string, options?: { recursive?: boolean; force?: boolean }): Promise<void>
   export function chmod(p: string, mode: number): Promise<void>
 }
 

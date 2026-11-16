@@ -1,27 +1,48 @@
-// The Dispatch panel: which board the focused workspace's repo uses. The board itself (tasks,
-// groups, filters) is DO-04; this shows the binding, the task counts, or the Create board prompt.
+// The Dispatch panel: the focused workspace's board, tasks grouped by Dispatch group with the TUI's
+// filters, or the Create board prompt when the repo has none. Read-only: lifecycle actions are DO-05.
+// The board re-reads itself when dispatch.json changes on disk (ADR 0006).
 // No build step: Orca strips the types and compiles the JSX when the panel loads.
 import {
   atom,
   Badge,
+  Box,
   Button,
   Callout,
   Code,
+  Collapsible,
   EmptyState,
   Heading,
+  IconButton,
   Input,
   KeyValue,
   on,
   plugin,
   read,
   Row,
+  Select,
   set,
   Skeleton,
   Stack,
   Text,
   type PanelContext
 } from 'orca'
-import type { BoardView, StateCounts, WorkspaceContext } from './protocol.ts'
+import {
+  ALL,
+  actorLabel,
+  actorsOf,
+  DEFAULT_FILTERS,
+  effectiveFilters,
+  FILTER_LABELS,
+  filterCounts,
+  isStateFilter,
+  issueLabel,
+  STATE_FILTERS,
+  visibleSections,
+  type Filters,
+  type GroupSection,
+  type StateFilter
+} from './filters.ts'
+import type { BoardData, BoardView, StateCounts, TaskView, WorkspaceContext } from './protocol.ts'
 
 /** The focused workspace; undefined until the first `workspace.changed`. */
 const context = atom<WorkspaceContext | null | undefined>(undefined)
@@ -34,10 +55,29 @@ const creating = atom(false)
 /** Why the last Create board failed; shown in the form so the person can fix the directory. */
 const createError = atom<{ code: string; message: string; detail?: string } | null>(null)
 
+/** The state filter, the same for every board. */
+const stateFilter = atom<string>('stateFilter', DEFAULT_FILTERS.state, { persist: 'plugin' })
+/** Group and actor filters per board directory: groups and actors differ between boards. */
+const scoped = atom<Record<string, { group: string; actor: string }>>('boardFilters', {}, { persist: 'plugin' })
+const search = atom('search', '')
+/** Collapsed groups, keyed `<board dir>\n<group id>`. */
+const collapsed = atom<Record<string, boolean>>('collapsedGroups', {}, { persist: 'plugin' })
+
+/** How often a visible panel re-arms the worker's watch and compares stamps (ADR 0006). */
+export const WATCH_INTERVAL_MS = 30_000
+/** A board drawn with more rows than this is cut, to stay inside Orca's render limits. */
+export const MAX_ROWS = 200
+const BUSY_RETRY_MS = 1_000
+
 let seq = 0
 let inflight: AbortController | null = null
 
-async function refresh(): Promise<void> {
+/**
+ * Asks the worker for the board. `reuse` is a re-read of the same workspace after a change on
+ * disk: the worker skips finding the repo, and a busy board keeps the current view and is retried
+ * once (after that, the next change or watch tick reads it).
+ */
+async function refresh({ reuse = false, retried = false }: { reuse?: boolean; retried?: boolean } = {}): Promise<void> {
   const ctx = read(context)
   if (ctx === undefined) return
   const mine = ++seq
@@ -45,15 +85,46 @@ async function refresh(): Promise<void> {
   const controller = new AbortController()
   inflight = controller
   set(loading, true)
-  set(createError, null)
+  if (!reuse) set(createError, null)
   try {
-    const answer = await plugin.request('board.current', { context: ctx }, { signal: controller.signal })
-    if (mine === seq) set(view, answer)
+    const answer = await plugin.request('board.current', { context: ctx, ...(reuse ? { reuse: true } : {}) }, { signal: controller.signal })
+    if (mine !== seq) return
+    if (reuse && answer.state === 'error' && answer.error.code === 'busy' && read(view)?.state === 'bound') {
+      if (!retried)
+        setTimeout(() => {
+          if (mine === seq) void refresh({ reuse: true, retried: true })
+        }, BUSY_RETRY_MS)
+      return
+    }
+    set(view, answer)
   } catch (e) {
     if (mine !== seq || controller.signal.aborted) return
     set(view, { state: 'error', repo: null, dir: null, error: errorOf(e) })
   } finally {
     if (mine === seq) set(loading, false)
+  }
+}
+
+/** The directory of the board on screen, if one is. */
+function shownDir(): string | null {
+  const v = read(view)
+  return v?.state === 'bound' ? v.board.dir : null
+}
+
+/**
+ * The slow half of ADR 0006: keeps the worker watching the shown board (a restarted worker has
+ * lost its watch) and re-reads when dispatch.json is not what the panel last read. The panel's
+ * timer calls it; exported so a test can call it without waiting for the timer.
+ */
+export async function checkStamp(): Promise<void> {
+  const v = read(view)
+  if (v?.state !== 'bound' || read(loading)) return
+  try {
+    const { stamp } = await plugin.request('board.watch', { dir: v.board.dir })
+    const now = read(view)
+    if (now?.state === 'bound' && now.board.dir === v.board.dir && stamp !== now.board.stamp) await refresh({ reuse: true })
+  } catch {
+    // The worker is unavailable; the next tick tries again.
   }
 }
 
@@ -99,12 +170,44 @@ export function setup(ctx: PanelContext): void {
       if (sameWorkspace(previous, next) && current !== null && current.state !== 'no-repo') return
       void refresh()
     }),
-    plugin.on('board.changed', () => void refresh())
+    plugin.on('board.changed', (change) => {
+      if (change.reason === 'settings') return void refresh()
+      // Another board changing on disk is none of this panel's business.
+      if (change.dir === shownDir()) void refresh({ reuse: true })
+    })
   )
+  const timer = setInterval(() => {
+    if (read(ctx.visible)) void checkStamp()
+  }, WATCH_INTERVAL_MS)
+  ctx.subscriptions.push({ dispose: () => clearInterval(timer) })
+}
+
+/** The filters as the person set them for the board in `dir`. */
+function filtersFor(dir: string): Filters {
+  const state = read(stateFilter)
+  const own = read(scoped)[dir]
+  return {
+    state: isStateFilter(state) ? state : DEFAULT_FILTERS.state,
+    group: own?.group ?? ALL,
+    actor: own?.actor ?? ALL,
+    search: read(search)
+  }
+}
+
+function setScoped(dir: string, change: Partial<{ group: string; actor: string }>): void {
+  const all = read(scoped)
+  const own = all[dir] ?? { group: ALL, actor: ALL }
+  set(scoped, { ...all, [dir]: { ...own, ...change } })
+}
+
+function clearFilters(dir: string): void {
+  set(stateFilter, DEFAULT_FILTERS.state)
+  set(search, '')
+  setScoped(dir, { group: ALL, actor: ALL })
 }
 
 const COUNT_ORDER: (keyof StateCounts)[] = ['proposed', 'ready', 'blocked', 'doing', 'review', 'done', 'paused']
-const COUNT_TONE: Partial<Record<keyof StateCounts, 'accent' | 'success' | 'warning' | 'danger'>> = {
+const COUNT_TONE: Partial<Record<string, 'accent' | 'success' | 'warning' | 'danger'>> = {
   ready: 'accent',
   doing: 'accent',
   blocked: 'warning',
@@ -152,6 +255,215 @@ function RefreshButton() {
   )
 }
 
+function plural(n: number, one: string, many = `${one}s`): string {
+  return `${n} ${n === 1 ? one : many}`
+}
+
+type BoundView = Extract<BoardView, { state: 'bound' }>
+
+function Board({ v }: { v: BoundView }) {
+  const board = v.board
+  const filters = effectiveFilters(board, filtersFor(board.dir))
+  return (
+    <Stack gap="md">
+      <Row justify="between" align="center">
+        <Heading level={2}>{board.name || 'Dispatch board'}</Heading>
+        <Row gap="xs" align="center">
+          <Badge tone="success">{v.source === 'setting' ? 'Bound' : 'Found'}</Badge>
+          <IconButton icon="refresh" label="Refresh" tooltip="Read the board again" size="sm" variant="ghost" disabled={read(loading)} onPress={() => refresh()} />
+        </Row>
+      </Row>
+      <Text muted size="xs" truncate>
+        {`${v.repo.slug ?? v.repo.name} · ${board.dir}`}
+      </Text>
+      <Counts counts={board.counts} total={board.total} />
+      <BoardNotes v={v} />
+      {board.total === 0 ? (
+        <EmptyState
+          icon="blocks"
+          title="No tasks yet"
+          description="Add groups and tasks with the dispatch CLI (dispatch group add, dispatch task add). The board updates by itself."
+        />
+      ) : (
+        <>
+          <FilterBar board={board} filters={filters} />
+          <Sections board={board} filters={filters} slug={v.repo.slug} />
+        </>
+      )}
+    </Stack>
+  )
+}
+
+function BoardNotes({ v }: { v: BoundView }) {
+  const warnings = v.board.warnings
+  return (
+    <>
+      {warnings.length > 0 ? (
+        <Collapsible title={`dispatch status: ${plural(warnings.length, 'warning')}`} defaultOpen={false}>
+          <Stack gap="xs">
+            {warnings.map((w, i) => (
+              <Text key={`${i}:${w.code}`} size="sm" tone="warning">
+                {w.message}
+              </Text>
+            ))}
+          </Stack>
+        </Collapsible>
+      ) : null}
+      {v.mismatch ? (
+        <Callout tone="warning" title="Board is for another repo">
+          <Text size="sm">{v.mismatch}</Text>
+        </Callout>
+      ) : null}
+      {v.source === 'detected' ? (
+        <Text muted size="xs">
+          Found dispatch.json next to the repo. Add a line to Boards in Settings to bind another directory.
+        </Text>
+      ) : null}
+      <Problems problems={v.problems} />
+    </>
+  )
+}
+
+function FilterBar({ board, filters }: { board: BoardData; filters: Filters }) {
+  const counts = filterCounts(board, filters)
+  const actors = actorsOf(board.tasks)
+  return (
+    <Stack gap="xs">
+      <Row gap="xs" wrap>
+        <Select
+          label="Show"
+          value={filters.state}
+          options={STATE_FILTERS.map((f) => ({ value: f, label: `${FILTER_LABELS[f]} (${counts[f]})` }))}
+          onChange={(value) => set(stateFilter, value)}
+        />
+        <Select
+          label="Group"
+          value={filters.group}
+          options={[{ value: ALL, label: 'All groups' }, ...board.groups.map((g) => ({ value: g.id, label: `${g.prefix} ${g.name}` }))]}
+          onChange={(value) => setScoped(board.dir, { group: value })}
+        />
+        <Select
+          label="Actor"
+          value={filters.actor}
+          disabled={actors.length === 0}
+          options={[{ value: ALL, label: 'All actors' }, ...actors.map((a) => ({ value: a, label: a }))]}
+          onChange={(value) => setScoped(board.dir, { actor: value })}
+        />
+      </Row>
+      <Input
+        label="Search tasks"
+        labelHidden
+        type="search"
+        placeholder="Search id, title, description, actor, issue"
+        value={filters.search}
+        onChange={(value) => set(search, value)}
+      />
+    </Stack>
+  )
+}
+
+function Sections({ board, filters, slug }: { board: BoardData; filters: Filters; slug: string | null }) {
+  const sections = visibleSections(board, filters)
+  if (sections.length === 0) return <NothingShown board={board} filters={filters} />
+  let budget = MAX_ROWS
+  const shown = sections.reduce((n, s) => n + s.tasks.length, 0)
+  return (
+    <Stack gap="sm">
+      {sections.map((section) => {
+        const take = section.tasks.slice(0, Math.max(0, budget))
+        budget -= take.length
+        return take.length > 0 ? <GroupBlock key={section.group.id || '-'} dir={board.dir} section={section} tasks={take} slug={slug} /> : null
+      })}
+      {shown > MAX_ROWS ? (
+        <Text muted size="xs">
+          {`Showing ${MAX_ROWS} of ${shown} tasks. Narrow the filters or search to see the rest.`}
+        </Text>
+      ) : null}
+    </Stack>
+  )
+}
+
+function GroupBlock({ dir, section, tasks, slug }: { dir: string; section: GroupSection; tasks: TaskView[]; slug: string | null }) {
+  const key = `${dir}\n${section.group.id}`
+  const title = section.group.prefix ? `${section.group.prefix} · ${section.group.name}` : section.group.name
+  return (
+    <Collapsible
+      title={title}
+      description={plural(section.tasks.length, 'task')}
+      open={read(collapsed)[key] !== true}
+      onChange={(open) => set(collapsed, { ...read(collapsed), [key]: !open })}
+    >
+      <Stack gap="xs">
+        {tasks.map((t) => (
+          <TaskRow key={t.id} task={t} slug={slug} />
+        ))}
+      </Stack>
+    </Collapsible>
+  )
+}
+
+const STATE_TONE = COUNT_TONE
+
+function TaskRow({ task, slug }: { task: TaskView; slug: string | null }) {
+  const actor = actorLabel(task)
+  const issue = issueLabel(task, slug)
+  return (
+    <Box border radius="sm" paddingX="sm" paddingY="xs">
+      <Stack gap="xs">
+        <Row gap="xs" align="center">
+          <Code>{task.id}</Code>
+          <Text size="sm" weight="medium" truncate>
+            {task.title || '(no title)'}
+          </Text>
+        </Row>
+        <Row gap="xs" align="center" wrap>
+          <Badge tone={STATE_TONE[task.state] ?? 'neutral'}>{task.state}</Badge>
+          {task.requiresReview ? <Badge tone="neutral">requires review</Badge> : null}
+          {issue ? <Badge tone="accent">{issue}</Badge> : null}
+          {task.commits > 0 ? (
+            <Text size="xs" muted>
+              {plural(task.commits, 'commit')}
+            </Text>
+          ) : null}
+          {actor ? (
+            <Text size="xs" muted>
+              {actor}
+            </Text>
+          ) : null}
+          {task.state === 'blocked' && task.blockedBy.length > 0 ? (
+            <Text size="xs" tone="warning">
+              {`waits on ${task.blockedBy.join(', ')}`}
+            </Text>
+          ) : null}
+        </Row>
+      </Stack>
+    </Box>
+  )
+}
+
+function NothingShown({ board, filters }: { board: BoardData; filters: Filters }) {
+  const narrowed = filters.group !== ALL || filters.actor !== ALL || filters.search.trim() !== ''
+  if (!narrowed && filters.state === 'not-done' && board.tasks.every((t) => t.state === 'done'))
+    return (
+      <EmptyState icon="check" title="All tasks are done" description={`${plural(board.tasks.length, 'task')} on this board, every one done.`}>
+        <Button variant="outline" size="sm" onPress={() => set(stateFilter, 'all' satisfies StateFilter)}>
+          Show all tasks
+        </Button>
+      </EmptyState>
+    )
+  return (
+    <EmptyState
+      icon="filter"
+      title="No tasks match"
+      description={narrowed ? 'Nothing matches these filters and search.' : `No task is ${FILTER_LABELS[filters.state].toLowerCase()}.`}
+    >
+      <Button variant="outline" size="sm" onPress={() => clearFilters(board.dir)}>
+        Clear filters
+      </Button>
+    </EmptyState>
+  )
+}
+
 function Body({ v }: { v: BoardView }) {
   switch (v.state) {
     case 'no-workspace':
@@ -181,39 +493,7 @@ function Body({ v }: { v: BoardView }) {
       )
 
     case 'bound':
-      return (
-        <Stack gap="md">
-          <Row justify="between" align="center">
-            <Heading level={2}>{v.board.name || 'Dispatch board'}</Heading>
-            <Badge tone="success">{v.source === 'setting' ? 'Bound' : 'Found'}</Badge>
-          </Row>
-          <KeyValue
-            items={[
-              { label: 'Repo', value: v.repo.slug ?? v.repo.name },
-              { label: 'Repo path', value: v.repo.path },
-              { label: 'Board', value: v.board.dir }
-            ]}
-          />
-          <Counts counts={v.board.counts} total={v.board.total} />
-          {v.board.warnings > 0 ? (
-            <Text size="sm" tone="warning">
-              {`dispatch status reports ${v.board.warnings} ${v.board.warnings === 1 ? 'warning' : 'warnings'}.`}
-            </Text>
-          ) : null}
-          {v.mismatch ? (
-            <Callout tone="warning" title="Board is for another repo">
-              <Text size="sm">{v.mismatch}</Text>
-            </Callout>
-          ) : null}
-          {v.source === 'detected' ? (
-            <Text muted size="xs">
-              Found dispatch.json next to the repo. Add a line to Boards in Settings to bind another directory.
-            </Text>
-          ) : null}
-          <Problems problems={v.problems} />
-          <RefreshButton />
-        </Stack>
-      )
+      return <Board v={v} />
 
     case 'unbound': {
       const repoId = v.repo.id

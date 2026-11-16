@@ -1,7 +1,7 @@
 // Test helpers: stand-in `dispatch` and `orca` binaries written as shell scripts into a temporary
 // directory, so worker tests never touch a real board or the running Orca. Only *.test.ts files
 // import this; Orca never loads it.
-import { chmod, mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -34,12 +34,19 @@ case "$cmd" in
     printf '%s' "$2" > dispatch.json
     echo "Created dispatch.json for repo $2"
     ;;
-  status)
+  status|list)
     [ -f "$STUB_ROOT/busy" ] && { echo "Could not load dispatch.json: Dispatch board is being updated; retry shortly." >&2; exit 1; }
     [ -f "$STUB_ROOT/garbage" ] && { echo "Dispatch board overview"; exit 0; }
     [ -f "$STUB_ROOT/schema2" ] && { echo '{"schema_version":2}'; exit 0; }
     [ -f dispatch.json ] || { echo "No dispatch board in this directory; run dispatch init <repo-path> or cd to the workflow directory" >&2; exit 1; }
     repo=$(cat dispatch.json)
+    # Recorded output written next to the board by writeBoard() wins over the built-in answers.
+    [ -f "$STUB_ROOT/fail-$cmd" ] && { echo "stub: $cmd failed" >&2; exit 1; }
+    [ -f "$cmd.json" ] && { cat "$cmd.json"; exit 0; }
+    if [ "$cmd" = list ]; then
+      printf '{"schema_version":1,"command":"list","board":{"name":"Dispatch","repo_path":"%s","groups":[]},"query":{"task_id":null,"group":null,"include_done":true,"states":[]},"summary":{"total":0,"returned":0,"states":{"proposed":0,"ready":0,"blocked":0,"doing":0,"review":0,"done":0,"paused":0},"agents":{"enabled":0,"archived":0,"with_current_task":0},"workspaces":{"active":0,"removed":0}},"tasks":[],"warnings":[]}\n' "$repo"
+      exit 0
+    fi
     printf '{"schema_version":1,"command":"status","board":{"name":"Dispatch","repo_path":"%s","groups":[]},"query":{"task_id":null,"group":null,"include_done":null,"states":["ready","review"]},"summary":{"total":4,"returned":1,"states":{"proposed":0,"ready":1,"blocked":1,"doing":1,"review":0,"done":1,"paused":0},"agents":{"enabled":0,"archived":0,"with_current_task":0},"workspaces":{"active":0,"removed":0}},"tasks":[],"warnings":[{"code":"missing_commit","message":"x","task_id":"DE-01","agent":null}]}\\n' "$repo"
     ;;
   *)
@@ -100,9 +107,37 @@ export async function sandbox(): Promise<Sandbox> {
   return box
 }
 
-/** Turns on a failure mode of the fake dispatch: `busy`, `garbage` or `schema2`. */
-export async function dispatchMode(box: Sandbox, mode: 'busy' | 'garbage' | 'schema2'): Promise<void> {
+/** Turns on a failure mode of the fake dispatch: `busy`, `garbage`, `schema2`, or one command failing. */
+export async function dispatchMode(
+  box: Sandbox,
+  mode: 'busy' | 'garbage' | 'schema2' | 'fail-list' | 'fail-status'
+): Promise<void> {
   await writeFile(path.join(box.root, mode), '')
+}
+
+/** Removes a failure mode set with `dispatchMode`. */
+export async function clearDispatchMode(box: Sandbox, mode: 'busy' | 'garbage' | 'schema2' | 'fail-list' | 'fail-status'): Promise<void> {
+  await rm(path.join(box.root, mode), { force: true })
+}
+
+/**
+ * A board in `dir` for `repo`, as the fake dispatch reads it: dispatch.json names the repo, and
+ * `list`/`status` print the recorded envelopes (src/fixtures.ts) with `repo_path` set to `repo`.
+ */
+export async function writeBoard(
+  dir: string,
+  repo: string,
+  recorded: { list?: unknown; status?: unknown } = {}
+): Promise<void> {
+  await mkdir(dir, { recursive: true })
+  await writeFile(path.join(dir, 'dispatch.json'), repo)
+  const withRepo = (doc: unknown) => {
+    const copy = JSON.parse(JSON.stringify(doc)) as { board: { repo_path: string } }
+    copy.board.repo_path = repo
+    return JSON.stringify(copy)
+  }
+  if (recorded.list) await writeFile(path.join(dir, 'list.json'), withRepo(recorded.list))
+  if (recorded.status) await writeFile(path.join(dir, 'status.json'), withRepo(recorded.status))
 }
 
 /** An `orca repo list` row, in the shape Orca 1.4.256 prints (trimmed to what the plugin reads and a few neighbours). */

@@ -2,8 +2,9 @@
 import { assert, test } from 'orca/testing'
 import { chmod, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { dispatchInit, dispatchStatus, runDispatch } from './dispatch.ts'
-import { dispatchMode, sandbox } from './test-stubs.ts'
+import { dispatchInit, dispatchListAll, dispatchStatus, runDispatch } from './dispatch.ts'
+import { LIST_MIXED } from './fixtures.ts'
+import { dispatchMode, sandbox, writeBoard } from './test-stubs.ts'
 
 test('status runs with --json in the board directory and parses the envelope', async () => {
   const box = await sandbox()
@@ -104,4 +105,23 @@ test('a cancelled signal never starts dispatch', async () => {
   const r = await dispatchStatus({ bin: box.dispatch, cwd: await box.dir('w'), signal: controller.signal })
   assert.equal(!r.ok && r.error.code, 'cancelled')
   assert.deepEqual(await box.dispatchCalls(), [])
+})
+
+test('list all runs `list all --json` and keeps the task objects as printed', async () => {
+  const box = await sandbox()
+  const repo = await box.dir('work', 'repo')
+  const work = path.dirname(repo)
+  await writeBoard(work, repo, { list: LIST_MIXED })
+  const list = await dispatchListAll({ bin: box.dispatch, cwd: work })
+  assert.ok(list.ok)
+  assert.equal(list.value.command, 'list')
+  assert.equal(list.value.board.repo_path, repo)
+  assert.equal(list.value.board.groups.length, 3)
+  assert.equal(list.value.summary.total, 6)
+  assert.deepEqual(list.value.tasks, LIST_MIXED.tasks)
+  assert.deepEqual(await box.dispatchCalls(), [`${work} | list all --json`])
+
+  await dispatchMode(box, 'garbage')
+  const bad = await dispatchListAll({ bin: box.dispatch, cwd: work })
+  assert.equal(!bad.ok && bad.error.code, 'bad_output')
 })

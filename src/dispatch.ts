@@ -144,24 +144,35 @@ function parseEnvelope(
 }
 
 /** `dispatch status --json` in the workflow directory: the board, its counts and warnings. */
-export async function dispatchStatus(options: DispatchOptions): Promise<DispatchResult<DispatchEnvelope>> {
-  const result = await runDispatch(['status'], options)
+export function dispatchStatus(options: DispatchOptions): Promise<DispatchResult<DispatchEnvelope>> {
+  return readTaskEnvelope(['status'], options)
+}
+
+/**
+ * `dispatch list all --json`: every task, done ones included, in board order, and the complete
+ * group list. The task objects are left as Dispatch printed them; src/board.ts reads them.
+ */
+export function dispatchListAll(options: DispatchOptions): Promise<DispatchResult<DispatchEnvelope>> {
+  return readTaskEnvelope(['list', 'all'], options)
+}
+
+/** Runs a read command that prints the task envelope and checks the parts every caller reads. */
+async function readTaskEnvelope(args: string[], options: DispatchOptions): Promise<DispatchResult<DispatchEnvelope>> {
+  const command = ['dispatch', ...args, '--json'].join(' ')
+  const result = await runDispatch(args, options)
   if (!result.ok) return result
   const doc = result.value as Record<string, unknown>
   const board = doc.board
   const summary = doc.summary
   if (!isObject(board) || typeof board.repo_path !== 'string' || !isObject(summary) || !isObject(summary.states))
-    return {
-      ok: false,
-      error: { code: 'bad_output', message: 'dispatch status --json is missing board or summary.', command: 'dispatch status --json' }
-    }
+    return { ok: false, error: { code: 'bad_output', message: `${command} is missing board or summary.`, command } }
   const states = {} as Record<TaskState, number>
   for (const s of TASK_STATES) states[s] = numberOr(summary.states[s], 0)
   return {
     ok: true,
     value: {
       schema_version: 1,
-      command: String(doc.command ?? 'status'),
+      command: String(doc.command ?? args[0]),
       board: {
         name: typeof board.name === 'string' ? board.name : '',
         repo_path: board.repo_path,

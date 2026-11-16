@@ -1,23 +1,40 @@
 // The plugin's worker. The panel sends the focused workspace (from `workspace.changed`); the worker
 // finds its Orca repo with the orca CLI, looks up the repo's board in the Boards setting, and reads
-// it with `dispatch status --json`. Orca transpiles this file on load: no build step.
+// it with `dispatch list all --json` and `dispatch status --json`. It watches the board's
+// dispatch.json and tells the panel when it changes (ADR 0006). Orca transpiles this file on load.
 import type { OrcaWorkerApi } from 'orca/worker'
 import { mkdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { findBinding, parseBindings, slugFromCanonicalKey, withBinding, type RepoKeys } from './bindings.ts'
-import { dispatchInit, dispatchStatus, type DispatchError, type DispatchEnvelope } from './dispatch.ts'
+import { boardData } from './board.ts'
+import { dispatchInit, dispatchListAll, dispatchStatus, type DispatchError, type DispatchResult } from './dispatch.ts'
 import { resolveOrcaBin, runOrca, type OrcaError } from './orca-cli.ts'
-import type { BoardView, RepoSummary, ViewError, WorkspaceContext } from './protocol.ts'
+import type { BoardData, BoardView, RepoSummary, ViewError, WorkspaceContext } from './protocol.ts'
 import { matchWorkspace, type RepoRow, type TerminalRow, type WorktreeRow } from './resolve.ts'
 import { expandHome } from './run.ts'
+import { BoardWatchers, boardStamp } from './watch.ts'
 
 type Config = { boards: string; dispatchPath: string; orcaPath: string }
 type Repo = RepoSummary & { canonicalKey: string | null }
 
 const REPO_CACHE_MS = 30_000
+/** How many focused contexts the worker remembers the repo of, for `board.current` with `reuse`. */
+const RESOLVED_LIMIT = 32
+
+let active: BoardWatchers | null = null
 
 export default function activate(orca: OrcaWorkerApi): void {
   let repoCache: { at: number; bin: string; repos: Repo[] } | null = null
+  /** Context key -> repo id, from the last time that context was resolved. */
+  const resolved = new Map<string, string>()
+  const watchers = new BoardWatchers({
+    onChange: (dir) => {
+      orca.log(`dispatch.json changed in ${dir}`)
+      orca.panels.post('board.changed', { reason: 'disk', dir })
+    },
+    log: (m) => orca.log(m)
+  })
+  active = watchers
 
   async function config(): Promise<Config> {
     const s = await orca.settings.get()
@@ -35,10 +52,17 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ok: true, repos: list }
   }
 
-  async function current(context: WorkspaceContext | null, signal?: AbortSignal): Promise<BoardView> {
+  async function current(context: WorkspaceContext | null, reuse: boolean, signal?: AbortSignal): Promise<BoardView> {
     if (!context) return { state: 'no-workspace' }
     const cfg = await config()
     const bin = resolveOrcaBin(cfg.orcaPath)
+    const key = contextKey(context)
+    const remembered = reuse ? resolved.get(key) : undefined
+    if (remembered) {
+      const known = await repos(bin, signal)
+      const repo = known.ok ? known.repos.find((r) => r.id === remembered) : undefined
+      if (repo) return viewForRepo(repo, cfg, signal)
+    }
     const worktrees = await runOrca<{ worktrees?: WorktreeRow[] }>(['worktree', 'list'], { bin, signal })
     if (!worktrees.ok) return { state: 'error', repo: null, dir: null, error: fromOrca(worktrees.error) }
     const match = await matchWorkspace(context, worktrees.value?.worktrees ?? [], async () => {
@@ -62,6 +86,9 @@ export default function activate(orca: OrcaWorkerApi): void {
         dir: null,
         error: { code: 'unknown_repo', message: `Orca does not list the repo of ${match.worktreePath}.` }
       }
+    resolved.delete(key)
+    resolved.set(key, repo.id)
+    if (resolved.size > RESOLVED_LIMIT) resolved.delete(resolved.keys().next().value as string)
     return viewForRepo(repo, cfg, signal)
   }
 
@@ -109,13 +136,13 @@ export default function activate(orca: OrcaWorkerApi): void {
 
     if (binding) {
       if (!(await exists(binding.dir))) return { state: 'unbound', repo: r, dir: binding.dir, fromSetting: true, problems }
-      const status = await dispatchStatus({ bin: cfg.dispatchPath, cwd: binding.dir, signal })
-      if (!status.ok) {
-        if (status.error.code === 'no_board')
+      const read = await readBoard(binding.dir, cfg, signal)
+      if (!read.ok) {
+        if (read.error.code === 'no_board')
           return { state: 'unbound', repo: r, dir: binding.dir, fromSetting: true, problems }
-        return { state: 'error', repo: r, dir: binding.dir, error: fromDispatch(status.error) }
+        return { state: 'error', repo: r, dir: binding.dir, error: fromDispatch(read.error) }
       }
-      const board = boardSummary(binding.dir, status.value)
+      const board = read.value
       const mismatch = (await samePath(board.repoPath, repo.path))
         ? null
         : `This board records ${board.repoPath}, not ${repo.path}.`
@@ -128,21 +155,63 @@ export default function activate(orca: OrcaWorkerApi): void {
       const status = await dispatchStatus({ bin: cfg.dispatchPath, cwd: parent, signal })
       if (!status.ok && status.error.code !== 'no_board')
         return { state: 'error', repo: r, dir: parent, error: fromDispatch(status.error) }
-      if (status.ok) {
-        const board = boardSummary(parent, status.value)
-        if (await samePath(board.repoPath, repo.path))
-          return { state: 'bound', repo: r, board, source: 'detected', mismatch: null, problems }
+      // Only a board that records this repo is taken as its board; then read it whole.
+      if (status.ok && (await samePath(path.resolve(parent, status.value.board.repo_path), repo.path))) {
+        const read = await readBoard(parent, cfg, signal)
+        if (!read.ok) return { state: 'error', repo: r, dir: parent, error: fromDispatch(read.error) }
+        return { state: 'bound', repo: r, board: read.value, source: 'detected', mismatch: null, problems }
       }
     }
     return { state: 'unbound', repo: r, dir: suggestDir(repo.path), fromSetting: false, problems }
   }
 
-  orca.panels.handle('board.current', async ({ context }, { signal }) => json(await current(context, signal)))
+  /**
+   * The whole board in `dir`: `list all` for tasks and groups, then `status` for its warnings. The
+   * stamp is taken first, so a change landing during the reads still counts as a change, and the
+   * directory is watched from here on (ADR 0006).
+   */
+  async function readBoard(dir: string, cfg: Config, signal?: AbortSignal): Promise<DispatchResult<BoardData>> {
+    const stamp = await boardStamp(dir)
+    const opts = { bin: cfg.dispatchPath, cwd: dir, signal }
+    const list = await dispatchListAll(opts)
+    if (!list.ok) return list
+    const status = await dispatchStatus(opts)
+    if (!status.ok) return status
+    watchers.arm(dir, stamp)
+    const repoPath = path.resolve(dir, list.value.board.repo_path)
+    return { ok: true, value: boardData({ dir, repoPath, list: list.value, status: status.value, stamp }) }
+  }
+
+  async function watchBoard(rawDir: string): Promise<{ stamp: string | null }> {
+    const dir = path.normalize(rawDir)
+    if (!path.isAbsolute(dir)) return { stamp: null }
+    const stamp = await boardStamp(dir)
+    // A new watch (say, after the worker restarted) starts from what is on disk now; the panel
+    // compares the answer with its own stamp to catch anything that happened in between.
+    watchers.arm(dir, watchers.dirs().includes(dir) ? undefined : stamp)
+    return { stamp }
+  }
+
+  orca.panels.handle('board.current', async ({ context, reuse }, { signal }) =>
+    json(await current(context, reuse === true, signal))
+  )
   orca.panels.handle('board.create', async ({ repoId, dir }, { signal }) => json(await create(repoId, dir, signal)))
+  orca.panels.handle('board.watch', async ({ dir }) => json(await watchBoard(dir)))
   orca.settings.onDidChange(() => {
     repoCache = null
+    resolved.clear()
     orca.panels.post('board.changed', { reason: 'settings' })
   })
+}
+
+export function deactivate(): void {
+  active?.closeAll()
+  active = null
+}
+
+/** Same workspace and terminals as an earlier `board.current`. */
+function contextKey(context: WorkspaceContext): string {
+  return JSON.stringify([context.displayName, context.branch, context.terminals.map((t) => t.id).sort()])
 }
 
 /** Where Create board points by default: the parent in Dispatch's layout (`work/repo` -> `work`), else a sibling. */
@@ -163,17 +232,6 @@ function summary(repo: Repo): RepoSummary {
 
 function keys(repo: Repo): RepoKeys {
   return { id: repo.id, slug: repo.slug, canonicalKey: repo.canonicalKey }
-}
-
-function boardSummary(dir: string, status: DispatchEnvelope) {
-  return {
-    dir,
-    name: status.board.name,
-    repoPath: path.resolve(dir, status.board.repo_path),
-    total: status.summary.total,
-    counts: status.summary.states,
-    warnings: status.warnings.length
-  }
 }
 
 function fromDispatch(e: DispatchError): ViewError {
