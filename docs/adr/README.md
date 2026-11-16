@@ -1,0 +1,16 @@
+# Architecture decision records
+
+Each record states one decision, why it was made and what follows from it. Records are not
+edited once accepted; a later record supersedes an earlier one and both say so.
+
+| ADR | Title | Status | Date |
+|-----|-------|--------|------|
+| [0001](0001-cli-backed-architecture.md) | CLI-backed architecture: Dispatch stays the backend | Accepted | 2026-11-16 |
+| [0002](0002-orca-cli-for-worktrees-and-agents.md) | Create worktrees and launch agents through the orca CLI | Accepted | 2026-11-16 |
+| [0003](0003-task-state-only-through-dispatch.md) | Task state changes only through Dispatch commands | Accepted | 2026-11-16 |
+| [0004](0004-dispatch-is-the-board.md) | Dispatch is the plugin's board, not Orca's orchestration tasks | Accepted | 2026-11-16 |
+
+Evidence for these decisions: [`docs/spike-worker.md`](../spike-worker.md) (DO-02, issue #2).
+
+New record: copy the format (Title, Status, Date, Context, Decision, Consequences), take the next
+number, and add a row here.
