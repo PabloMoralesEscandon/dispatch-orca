@@ -1,0 +1,146 @@
+// Test helpers: stand-in `dispatch` and `orca` binaries written as shell scripts into a temporary
+// directory, so worker tests never touch a real board or the running Orca. Only *.test.ts files
+// import this; Orca never loads it.
+import { chmod, mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+
+export type Sandbox = {
+  root: string
+  /** A fake `dispatch` that keeps its board in `<cwd>/dispatch.json`, like the real one. */
+  dispatch: string
+  /** A fake `orca` that answers `worktree list`, `terminal list` and `repo list` from JSON files. */
+  orca: string
+  /** `<cwd> | <argv>` per dispatch run, in order. */
+  dispatchCalls(): Promise<string[]>
+  orcaCalls(): Promise<string[]>
+  /** Sets what the fake `orca <a> <b> --json` prints (the `result` of an ok envelope). */
+  orcaAnswers(answers: { worktrees?: unknown[]; terminals?: unknown[]; repos?: unknown[] }): Promise<void>
+  /** Makes a directory under the sandbox and returns its real path. */
+  dir(...parts: string[]): Promise<string>
+}
+
+// Messages copied from Dispatch (ba42f53) so error classification is tested against real text.
+const DISPATCH_STUB = `#!/bin/sh
+printf '%s | %s\\n' "$PWD" "$*" >> "$STUB_ROOT/dispatch-calls.log"
+cmd="$1"
+json=no
+for a in "$@"; do [ "$a" = "--json" ] && json=yes; done
+case "$cmd" in
+  init)
+    [ "$json" = yes ] && { echo "Usage: dispatch init [repo-path]" >&2; exit 1; }
+    if [ -f dispatch.json ]; then echo "dispatch.json already exists"; exit 0; fi
+    [ -d "$2" ] || { echo "Repo path $2 does not exist" >&2; exit 1; }
+    printf '%s' "$2" > dispatch.json
+    echo "Created dispatch.json for repo $2"
+    ;;
+  status)
+    [ -f "$STUB_ROOT/busy" ] && { echo "Could not load dispatch.json: Dispatch board is being updated; retry shortly." >&2; exit 1; }
+    [ -f "$STUB_ROOT/garbage" ] && { echo "Dispatch board overview"; exit 0; }
+    [ -f "$STUB_ROOT/schema2" ] && { echo '{"schema_version":2}'; exit 0; }
+    [ -f dispatch.json ] || { echo "No dispatch board in this directory; run dispatch init <repo-path> or cd to the workflow directory" >&2; exit 1; }
+    repo=$(cat dispatch.json)
+    printf '{"schema_version":1,"command":"status","board":{"name":"Dispatch","repo_path":"%s","groups":[]},"query":{"task_id":null,"group":null,"include_done":null,"states":["ready","review"]},"summary":{"total":4,"returned":1,"states":{"proposed":0,"ready":1,"blocked":1,"doing":1,"review":0,"done":1,"paused":0},"agents":{"enabled":0,"archived":0,"with_current_task":0},"workspaces":{"active":0,"removed":0}},"tasks":[],"warnings":[{"code":"missing_commit","message":"x","task_id":"DE-01","agent":null}]}\\n' "$repo"
+    ;;
+  *)
+    echo "Unknown Dispatch command: $cmd" >&2; exit 1
+    ;;
+esac
+`
+
+const ORCA_STUB = `#!/bin/sh
+printf '%s\\n' "$*" >> "$STUB_ROOT/orca-calls.log"
+case "$1 $2" in
+  "worktree list") f=worktrees ;;
+  "terminal list") f=terminals ;;
+  "repo list") f=repos ;;
+  *) echo '{"ok":false,"error":{"code":"unknown_command","message":"stub"}}'; exit 1 ;;
+esac
+cat "$STUB_ROOT/orca-$f.json"
+`
+
+export async function sandbox(): Promise<Sandbox> {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'dispatch-orca-test-')))
+  const bin = path.join(root, 'bin')
+  await mkdir(bin)
+  const write = async (name: string, body: string) => {
+    const file = path.join(bin, name)
+    await writeFile(file, body.replaceAll('$STUB_ROOT', root))
+    await chmod(file, 0o755)
+    return file
+  }
+  const dispatch = await write('dispatch', DISPATCH_STUB)
+  const orca = await write('orca', ORCA_STUB)
+  const lines = async (file: string) => {
+    try {
+      return (await readFile(path.join(root, file), 'utf8')).split('\n').filter(Boolean)
+    } catch {
+      return []
+    }
+  }
+  const box: Sandbox = {
+    root,
+    dispatch,
+    orca,
+    dispatchCalls: () => lines('dispatch-calls.log'),
+    orcaCalls: () => lines('orca-calls.log'),
+    async orcaAnswers({ worktrees = [], terminals = [], repos = [] }) {
+      const env = (result: unknown) => JSON.stringify({ id: 'stub', ok: true, result })
+      await writeFile(path.join(root, 'orca-worktrees.json'), env({ worktrees }))
+      await writeFile(path.join(root, 'orca-terminals.json'), env({ terminals }))
+      await writeFile(path.join(root, 'orca-repos.json'), env({ repos }))
+    },
+    async dir(...parts) {
+      const p = path.join(root, ...parts)
+      await mkdir(p, { recursive: true })
+      return p
+    }
+  }
+  await box.orcaAnswers({})
+  return box
+}
+
+/** Turns on a failure mode of the fake dispatch: `busy`, `garbage` or `schema2`. */
+export async function dispatchMode(box: Sandbox, mode: 'busy' | 'garbage' | 'schema2'): Promise<void> {
+  await writeFile(path.join(box.root, mode), '')
+}
+
+/** An `orca repo list` row, in the shape Orca 1.4.256 prints (trimmed to what the plugin reads and a few neighbours). */
+export function repoRow(id: string, repoPath: string, slug: string | null) {
+  return {
+    id,
+    path: repoPath,
+    displayName: path.basename(repoPath),
+    kind: 'git',
+    upstream: null,
+    gitRemoteIdentity: slug
+      ? { canonicalKey: `github.com/${slug}`, remoteName: 'origin', remoteUrl: `https://github.com/${slug}.git` }
+      : null
+  }
+}
+
+/** An `orca worktree list` row, in the shape Orca 1.4.256 prints. */
+export function worktreeRow(repoId: string, worktreePath: string, branch: string, displayName: string, isMain = false) {
+  return {
+    id: `${repoId}::${worktreePath}`,
+    repoId,
+    hostId: 'local',
+    path: worktreePath,
+    branch: `refs/heads/${branch}`,
+    isMainWorktree: isMain,
+    displayName,
+    linkedIssue: null
+  }
+}
+
+/** An `orca terminal list` row, in the shape Orca 1.4.256 prints. */
+export function terminalRow(handle: string, repoId: string, worktreePath: string) {
+  return {
+    handle,
+    worktreeId: `${repoId}::${worktreePath}`,
+    worktreePath,
+    branch: 'refs/heads/main',
+    title: 'Terminal 1',
+    connected: true
+  }
+}
