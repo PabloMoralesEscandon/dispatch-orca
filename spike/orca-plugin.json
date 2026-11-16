@@ -1,0 +1,27 @@
+{
+  "manifestVersion": 2,
+  "id": "dispatch-orca-spike",
+  "name": "Dispatch Orca Spike (DO-02)",
+  "version": "0.0.1",
+  "description": "Branch-only experiment: what a trusted-worker can do (child_process, orca CLI, agent.launch, agent.status.changed).",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "events": [
+      { "on": "agent.status.changed" },
+      { "on": "workspace.created" },
+      { "on": "workspace.removed" }
+    ]
+  },
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "workspace:read" },
+    { "kind": "agent:read" },
+    { "kind": "agent:launch" },
+    { "kind": "terminal:read" }
+  ]
+}
