@@ -3,7 +3,7 @@
   "id": "dispatch-orca",
   "name": "Dispatch Orca",
   "version": "0.1.0",
-  "description": "A sidebar panel and the worker that answers it.",
+  "description": "Dispatch task boards in an Orca sidebar panel, backed by the dispatch CLI.",
   "engines": {
     "orca": ">=1.4.246"
   },
@@ -14,16 +14,44 @@
     "panels": [
       {
         "id": "dispatch-orca",
-        "title": "Dispatch Orca",
+        "title": "Dispatch",
         "icon": "blocks",
         "entry": "src/panel.tsx",
         "ui": "components"
+      }
+    ],
+    "settings": [
+      {
+        "key": "boards",
+        "title": "Boards",
+        "description": "One binding per line: <repo> = <workflow directory>. <repo> is an Orca repo id or the owner/repo of its remote; the workflow directory is the folder that holds dispatch.json (absolute, ~ allowed). Lines starting with # are ignored. Create board in the panel adds a line here.",
+        "type": "string",
+        "default": "",
+        "multiline": true,
+        "placeholder": "PabloMoralesEscandon/Dispatch = ~/orca/dispatch-board"
+      },
+      {
+        "key": "dispatchPath",
+        "title": "dispatch binary",
+        "description": "Command or absolute path used to run Dispatch. The default finds dispatch on your login PATH.",
+        "type": "string",
+        "default": "dispatch"
+      },
+      {
+        "key": "orcaPath",
+        "title": "orca binary",
+        "description": "Absolute path to the orca CLI. Leave empty to use the one inside the Orca app, then orca on PATH.",
+        "type": "string",
+        "default": ""
       }
     ]
   },
   "capabilities": [
     {
-      "kind": "storage:own"
+      "kind": "settings:own"
+    },
+    {
+      "kind": "workspace:read"
     }
   ]
 }
