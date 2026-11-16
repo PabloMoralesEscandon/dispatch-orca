@@ -64,14 +64,15 @@ test('switching between workspaces in two repos switches the board', async () =>
   })
   view = await mount(panel, { host })
   await view.emit('workspace.changed', ctx('issue-1'))
-  assert.ok(view.find({ text: 'Dispatch', type: 'Heading' }))
+  assert.ok(view.find({ text: 'Dispatch', type: 'Heading' }), 'the repo name is the title')
   assert.ok(shows('PabloMoralesEscandon/dispatch-orca · /Users/me/boards/dispatch'))
   assert.ok(shows('6 tasks'))
   assert.ok(shows('proposed 2'))
   assert.equal(shows('ready 0'), false, 'empty states are not counted')
 
   await view.emit('workspace.changed', ctx('main'))
-  assert.ok(view.find({ text: 'Herald', type: 'Heading' }))
+  assert.ok(view.find({ text: 'herald', type: 'Heading' }), 'the repo name, not the board name (Herald)')
+  assert.equal(view.find({ text: 'Herald', type: 'Heading' }), null)
   assert.ok(shows('herald · /Users/me/orca/herald'))
   assert.equal(shows('PabloMoralesEscandon/dispatch-orca · /Users/me/boards/dispatch'), false)
 
@@ -248,7 +249,7 @@ test('an ambiguous workspace re-asks when a terminal opens', async () => {
 
   answer = bound(HERALD, MIXED, 'Herald')
   await view.emit('workspace.changed', ctx('main', ['term_1']))
-  assert.ok(view.find({ text: 'Herald', type: 'Heading' }))
+  assert.ok(view.find({ text: 'herald', type: 'Heading' }))
 })
 
 test('Create board sends the edited directory and shows the bound board', async () => {

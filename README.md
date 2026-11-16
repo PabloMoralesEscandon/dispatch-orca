@@ -4,9 +4,10 @@ An Orca plugin that brings [Dispatch](https://github.com/PabloMoralesEscandon/Di
 into an Orca sidebar panel. Dispatch stays the backend: the worker runs the `dispatch` CLI with
 `--json` in the board's directory and never touches `dispatch.json` itself (see [`docs/adr/`](docs/adr)).
 
-## What it does now (DO-04)
+## What it does now (DO-05)
 
-The **Dispatch** panel follows the focused workspace and shows its repo's board:
+The **Dispatch** panel follows the focused workspace and shows its repo's board, titled with the
+repo's name:
 
 - **Tasks grouped by Dispatch group**, in board order. Each row has the id, title, state,
   `requires review`, the linked issue (`#12`), the commit count and the actor (`@agent` while
@@ -16,7 +17,20 @@ The **Dispatch** panel follows the focused workspace and shows its repo's board:
   description, actors and issue. They are remembered across runs (group and actor per board).
 - **Live:** the board re-reads itself when `dispatch.json` changes, for example when an agent
   runs `dispatch finish` (see [ADR 0006](docs/adr/0006-board-refresh.md)). Refresh reads it on demand.
-- **Read-only for now.** Starting, finishing and reviewing tasks from the panel is DO-05.
+- **Inspector:** a task's title opens it: the full description, dependencies (with blockers) and
+  dependents, commits, workspace, linked issue and history.
+- **Actions**, each one `dispatch … --json` as actor `user` ([ADR 0008](docs/adr/0008-panel-actions.md)):
+  - lifecycle in the inspector: Ready (or Ready without review), Start, Finish, Accept review,
+    Unassign, offered by state;
+  - task: New task, Edit, Move to group, Delete (always confirmed; `--force` when other tasks
+    depend on it), and add or remove dependencies;
+  - group: New group, and per group "Ready N proposed" with or without review.
+  Dispatch's own errors (`invalid_state`, `dependency_cycle`, …) show next to the action or under
+  the form.
+
+Actions need a Dispatch with JSON mutation results
+([Dispatch#10](https://github.com/PabloMoralesEscandon/Dispatch/pull/10)). With an older
+`dispatch` the board still reads, and each action says to update Dispatch and changes nothing.
 
 A repo with no board gets a **Create board** form that runs `dispatch init <repo path>` in a
 directory you choose and binds it. Data comes from `dispatch list all --json` and
@@ -39,8 +53,10 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | File | |
 |---|---|
 | `src/panel.tsx` | The components panel. |
+| `src/inspector.tsx` | The task inspector, the task and group forms, and running actions. |
+| `src/actions.ts` | Actions → dispatch argv, Dispatch's results, which actions a task offers (pure). |
 | `src/filters.ts` | The board's filters, search and grouping (pure; the panel uses them). |
-| `src/worker.ts` | `board.current`, `board.create` and `board.watch` handlers. |
+| `src/worker.ts` | `board.current`, `board.create`, `board.watch`, `board.act` and `task.show` handlers. |
 | `src/board.ts` | Dispatch's task JSON → the board the panel draws. |
 | `src/watch.ts` | Watches `dispatch.json` in each shown board directory. |
 | `src/protocol.ts` | The panel ↔ worker contract. |
@@ -51,12 +67,13 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/run.ts` | The child-process runner both use. |
 | `src/node.d.ts` | The Node typings the plugin uses, so `tsc` needs no `@types/node`. |
 | `src/fixtures.ts` | Recorded `dispatch … --json` output for tests and check scenarios. |
+| `src/fixtures-actions.ts` | Recorded mutation results and errors (Dispatch#10 build), and the old build's refusals. |
 
 ## Develop
 
 ```sh
 orca plugin test .        # unit tests; worker tests use stub dispatch/orca binaries (src/test-stubs.ts)
-orca plugin check .       # renders the panel per scenario in src/panel.check.ts (empty, mixed, all-done, …)
+orca plugin check .       # renders the panel per scenario in src/panel.check.ts (empty, mixed, inspector, new-task-error, …)
 orca plugin validate .
 npx tsc -p .              # after `orca plugin types .`
 orca plugin dev watch .   # loads the folder into Orca, streams logs and reloads; Ctrl-C unloads

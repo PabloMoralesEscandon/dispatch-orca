@@ -12,6 +12,7 @@ edited once accepted; a later record supersedes an earlier one and both say so.
 | [0005](0005-board-binding.md) | Bind repos to boards in a setting; find the focused repo through the orca CLI | Accepted | 2026-11-16 |
 | [0006](0006-board-refresh.md) | Refresh the board by watching dispatch.json, with a slow re-arm from the panel | Accepted | 2026-11-16 |
 | [0007](0007-board-view.md) | The board view: one full read, filtered in the panel with the TUI's rules | Accepted | 2026-11-16 |
+| [0008](0008-panel-actions.md) | Panel actions: one Dispatch mutation with --json each, as actor `user` | Accepted | 2026-11-16 |
 
 Evidence for these decisions: [`docs/spike-worker.md`](../spike-worker.md) (DO-02, issue #2).
 

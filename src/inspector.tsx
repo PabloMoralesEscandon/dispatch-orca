@@ -1,0 +1,823 @@
+// The task inspector, the task and group forms, and running the panel's actions (ADR 0008). Every
+// action is one `board.act` request; the worker runs `dispatch … --json` as actor `user` and
+// answers Dispatch's result and the fresh board. Errors are drawn next to what caused them: under
+// the inspector's actions, in a group, or in the form (where they stay with the unsent draft).
+import {
+  atom,
+  Badge,
+  Button,
+  Callout,
+  Checkbox,
+  Code,
+  Collapsible,
+  EmptyState,
+  Heading,
+  Input,
+  KeyValue,
+  Link,
+  plugin,
+  read,
+  RelativeTime,
+  Row,
+  Select,
+  set,
+  Skeleton,
+  Stack,
+  Text,
+  Textarea,
+  type OrcaNode
+} from 'orca'
+import { ACTION_LABELS, actionErrorTitle, describeResult, offeredActions, requestError } from './actions.ts'
+import type { ActionAnswer, ActionError, BoardData, TaskAction, TaskDetail, TaskView, ViewError } from './protocol.ts'
+
+/** What the board area shows instead of the task list, per board directory. */
+export type Screen =
+  | { kind: 'task'; id: string }
+  | { kind: 'edit'; id: string }
+  | { kind: 'new-task'; group?: string }
+  | { kind: 'new-group' }
+
+/** Kept across runs, so the panel reopens on the task the person was looking at. */
+export const screens = atom<Record<string, Screen>>('screens', {}, { persist: 'plugin' })
+
+type Detail = {
+  dir: string
+  id: string
+  /** The board stamp this detail was asked for; a board with another stamp asks again. */
+  stamp: string | null
+  status: 'loading' | 'ok' | 'error'
+  task: TaskDetail | null
+  error: ViewError | null
+}
+const detail = atom<Detail | null>('taskDetail', null)
+
+type Outcome = { ok: true; text: string } | { ok: false; error: ActionError }
+/** The last action's result per `<dir>\n<scope>` (scope: `task:<id>`, `group:<id>`, `board`); this run only. */
+const outcomes = atom<Record<string, Outcome>>('outcomes', {})
+
+/** An unsent form: its fields and, when Dispatch refused it, why. Kept across runs like the Create board draft. */
+export type FormDraft = { values: Record<string, string>; flags?: Record<string, boolean>; error?: ActionError | null }
+export const formDrafts = atom<Record<string, FormDraft>>('formDrafts', {}, { persist: 'plugin' })
+
+/** The `<dir>\n<scope>` of the action running now; one at a time. */
+const acting = atom<string | null>('acting', null)
+const confirming = atom<{ dir: string; id: string; force: boolean } | null>('confirmDelete', null)
+/** The dependency picked in the inspector's Add dependency select, per `<dir>\n<id>`. */
+const depPick = atom<Record<string, string>>('depPick', {})
+const movePick = atom<Record<string, string>>('movePick', {})
+
+/** How many history entries the inspector lists, newest first. */
+export const HISTORY_SHOWN = 20
+
+/** What the panel does with an action's answer; set by the panel's setup. */
+export type ActionHooks = { applied: (board: BoardData | null) => void }
+let hooks: ActionHooks = { applied: () => {} }
+export function setActionHooks(next: ActionHooks): void {
+  hooks = next
+}
+
+export function isActing(): boolean {
+  return read(acting) !== null
+}
+
+const key = (dir: string, scope: string) => `${dir}\n${scope}`
+
+export function screenOf(dir: string): Screen | null {
+  return read(screens)[dir] ?? null
+}
+
+export function openScreen(dir: string, screen: Screen | null): void {
+  const all = { ...read(screens) }
+  if (screen) all[dir] = screen
+  else delete all[dir]
+  set(screens, all)
+  set(confirming, null)
+}
+
+export function openTask(board: BoardData, id: string): void {
+  openScreen(board.dir, { kind: 'task', id })
+  syncDetail(board)
+}
+
+/** The inspected task's id on `board`, if the inspector or its edit form is open. */
+function inspectedId(dir: string): string | null {
+  const s = screenOf(dir)
+  return s && (s.kind === 'task' || s.kind === 'edit') ? s.id : null
+}
+
+/**
+ * Asks for the inspected task in full when the board shown is newer than the detail held (or the
+ * task changed). The panel calls it after every board it draws; it never runs while rendering.
+ */
+export function syncDetail(board: BoardData | null): void {
+  if (!board) return
+  const id = inspectedId(board.dir)
+  if (!id) return
+  const d = read(detail)
+  if (d && d.dir === board.dir && d.id === id && d.stamp === board.stamp) return
+  void loadDetail(board.dir, id, board.stamp)
+}
+
+let detailSeq = 0
+
+export async function loadDetail(dir: string, id: string, stamp: string | null): Promise<void> {
+  const mine = ++detailSeq
+  const before = read(detail)
+  const keep = before && before.dir === dir && before.id === id ? before.task : null
+  set(detail, { dir, id, stamp, status: 'loading', task: keep, error: null })
+  try {
+    const answer = await plugin.request('task.show', { dir, id })
+    if (mine !== detailSeq) return
+    set(
+      detail,
+      answer.ok
+        ? { dir, id, stamp, status: 'ok', task: answer.task, error: null }
+        : { dir, id, stamp, status: 'error', task: null, error: answer.error }
+    )
+  } catch (e) {
+    if (mine === detailSeq) set(detail, { dir, id, stamp, status: 'error', task: null, error: requestError(e) })
+  }
+}
+
+/** Sends one action. The answer's board goes to the panel; the caller decides where the outcome shows. */
+async function send(dir: string, scope: string, action: TaskAction): Promise<ActionAnswer> {
+  set(acting, key(dir, scope))
+  let board: BoardData | null = null
+  try {
+    const answer = await plugin.request('board.act', { dir, action }, { timeoutMs: 60_000 })
+    if (answer.ok) board = answer.board
+    return answer
+  } catch (e) {
+    return { ok: false, error: requestError(e) }
+  } finally {
+    set(acting, null)
+    hooks.applied(board)
+  }
+}
+
+/** Runs an action and shows its outcome at `scope`. */
+export async function act(dir: string, scope: string, action: TaskAction, onDone?: (answer: ActionAnswer) => void): Promise<void> {
+  if (isActing()) return
+  const k = key(dir, scope)
+  const answer = await send(dir, scope, action)
+  set(outcomes, { ...read(outcomes), [k]: answer.ok ? { ok: true, text: describeResult(answer.result) } : { ok: false, error: answer.error } })
+  onDone?.(answer)
+}
+
+function setOutcome(dir: string, scope: string, outcome: Outcome | null): void {
+  const all = { ...read(outcomes) }
+  if (outcome) all[key(dir, scope)] = outcome
+  else delete all[key(dir, scope)]
+  set(outcomes, all)
+}
+
+// --- Forms -------------------------------------------------------------------------------------
+
+function draftOf(dir: string, form: string): FormDraft | undefined {
+  return read(formDrafts)[key(dir, form)]
+}
+
+function setDraft(dir: string, form: string, draft: FormDraft | null): void {
+  const all = { ...read(formDrafts) }
+  if (draft) all[key(dir, form)] = draft
+  else delete all[key(dir, form)]
+  set(formDrafts, all)
+}
+
+/** Edits one field; editing clears the error Dispatch gave for the last submit. */
+function editDraft(dir: string, form: string, initial: FormDraft['values'], change: { value?: [string, string]; flag?: [string, boolean] }): void {
+  const d = draftOf(dir, form) ?? { values: { ...initial } }
+  // Persisted atoms hold plain JSON only: no undefined fields.
+  const next: FormDraft = { values: change.value ? { ...d.values, [change.value[0]]: change.value[1] } : d.values, error: null }
+  const flags = change.flag ? { ...d.flags, [change.flag[0]]: change.flag[1] } : d.flags
+  if (flags) next.flags = flags
+  set(formDrafts, { ...read(formDrafts), [key(dir, form)]: next })
+}
+
+async function submitForm(dir: string, form: string, action: TaskAction, onSuccess: (answer: Extract<ActionAnswer, { ok: true }>) => void): Promise<void> {
+  if (isActing()) return
+  const answer = await send(dir, `form:${form}`, action)
+  const d = draftOf(dir, form) ?? { values: {} }
+  if (!answer.ok) return setDraft(dir, form, { ...d, error: answer.error })
+  setDraft(dir, form, null)
+  onSuccess(answer)
+}
+
+// --- Pieces ------------------------------------------------------------------------------------
+
+const STATE_TONE: Partial<Record<string, 'accent' | 'success' | 'warning' | 'danger'>> = {
+  ready: 'accent',
+  doing: 'accent',
+  blocked: 'warning',
+  review: 'warning',
+  done: 'success'
+}
+
+export function StateBadge({ state }: { state: string }) {
+  return <Badge tone={STATE_TONE[state] ?? 'neutral'}>{state}</Badge>
+}
+
+export function ErrorCallout({ error, children }: { error: ActionError | ViewError; children?: OrcaNode }) {
+  return (
+    <Callout tone="danger" title={actionErrorTitle(error.code)}>
+      <Stack gap="xs">
+        <Text size="sm">{error.message}</Text>
+        {error.detail ? <Code block>{error.detail}</Code> : null}
+        {error.command ? (
+          <Text muted size="xs">
+            {`${error.command} · ${error.code}`}
+          </Text>
+        ) : null}
+        {children ?? null}
+      </Stack>
+    </Callout>
+  )
+}
+
+/** The outcome of the last action at `scope`, if any. */
+export function OutcomeNote({ dir, scope, children }: { dir: string; scope: string; children?: OrcaNode }) {
+  const o = read(outcomes)[key(dir, scope)]
+  if (!o) return null
+  if (!o.ok) return <ErrorCallout error={o.error}>{children}</ErrorCallout>
+  return (
+    <Callout tone="success">
+      <Row justify="between" align="center">
+        <Text size="sm">{o.text}</Text>
+        <Button variant="ghost" size="xs" onPress={() => setOutcome(dir, scope, null)}>
+          Dismiss
+        </Button>
+      </Row>
+    </Callout>
+  )
+}
+
+function busy(): boolean {
+  return read(acting) !== null
+}
+
+// --- Group actions (in each group section) -----------------------------------------------------
+
+export function GroupActions({ board, group }: { board: BoardData; group: string }) {
+  if (!group) return null
+  const proposed = board.tasks.filter((t) => t.group === group && t.state === 'proposed').length
+  const dir = board.dir
+  const scope = `group:${group}`
+  return (
+    <Stack gap="xs">
+      <Row gap="xs" wrap>
+        {proposed > 0 ? (
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={busy()}
+            tooltip={`dispatch group ready ${group} --actor user --json`}
+            onPress={() => act(dir, scope, { kind: 'group-ready', group })}
+          >
+            {`Ready ${proposed} proposed`}
+          </Button>
+        ) : null}
+        {proposed > 0 || board.tasks.some((t) => t.group === group && t.requiresReview && !t.startedBy && (t.state === 'ready' || t.state === 'blocked')) ? (
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={busy()}
+            tooltip={`dispatch group ready ${group} --actor user --no-review --json`}
+            onPress={() => act(dir, scope, { kind: 'group-ready', group, noReview: true })}
+          >
+            Ready without review
+          </Button>
+        ) : null}
+        <Button size="xs" variant="ghost" icon="add" disabled={busy()} onPress={() => openScreen(dir, { kind: 'new-task', group })}>
+          Task
+        </Button>
+      </Row>
+      <OutcomeNote dir={dir} scope={scope} />
+    </Stack>
+  )
+}
+
+// --- The inspector -----------------------------------------------------------------------------
+
+function BackButton({ dir }: { dir: string }) {
+  return (
+    <Button variant="ghost" size="sm" icon="close" onPress={() => openScreen(dir, null)}>
+      Back to board
+    </Button>
+  )
+}
+
+export function Inspector({ board, id, slug }: { board: BoardData; id: string; slug: string | null }) {
+  const d = read(detail)
+  const mine = d && d.dir === board.dir && d.id === id ? d : null
+  const row = board.tasks.find((t) => t.id === id) ?? null
+  const task = mine?.task ?? null
+  const title = task?.title ?? row?.title ?? ''
+  return (
+    <Stack gap="md">
+      <Row justify="between" align="center">
+        <BackButton dir={board.dir} />
+        {mine?.status === 'loading' && task ? (
+          <Text muted size="xs">
+            Updating…
+          </Text>
+        ) : null}
+      </Row>
+      <Heading level={3}>
+        <Code>{id}</Code> {title || '(no title)'}
+      </Heading>
+      {task ? (
+        <TaskBody board={board} task={task} slug={slug} />
+      ) : mine?.status === 'error' && mine.error ? (
+        <ErrorCallout error={mine.error}>
+          <Row gap="xs">
+            <Button size="sm" variant="outline" icon="refresh" onPress={() => loadDetail(board.dir, id, board.stamp)}>
+              Try again
+            </Button>
+          </Row>
+        </ErrorCallout>
+      ) : (
+        <Skeleton lines={4} label={`Loading ${id}`} />
+      )}
+    </Stack>
+  )
+}
+
+function TaskBody({ board, task, slug }: { board: BoardData; task: TaskDetail; slug: string | null }) {
+  const dir = board.dir
+  const scope = `task:${task.id}`
+  const offered = offeredActions(task)
+  const issue = task.issue
+  const issueText = issue ? (slug && issue.repo.toLowerCase() === slug.toLowerCase() ? `#${issue.number}` : `${issue.repo}#${issue.number}`) : null
+  const group = board.groups.find((g) => g.id === task.group)
+  return (
+    <Stack gap="md">
+      <Row gap="xs" align="center" wrap>
+        <StateBadge state={task.state} />
+        {task.requiresReview ? <Badge tone="neutral">requires review</Badge> : null}
+        {issue && issueText ? <Link href={issue.url}>{`Issue ${issueText}`}</Link> : null}
+      </Row>
+
+      {offered.length > 0 ? (
+        <Row gap="xs" wrap>
+          {offered.map((o) => (
+            <Button
+              key={o.label}
+              size="sm"
+              variant={o.primary ? 'solid' : 'outline'}
+              tooltip={o.tooltip}
+              disabled={busy()}
+              onPress={() => act(dir, scope, o.action)}
+            >
+              {o.label}
+            </Button>
+          ))}
+        </Row>
+      ) : null}
+      <OutcomeNote dir={dir} scope={scope}>
+        <HasDependentsFix dir={dir} id={task.id} />
+      </OutcomeNote>
+      <DeleteConfirm board={board} task={task} />
+
+      {task.description ? (
+        <Text size="sm">{task.description}</Text>
+      ) : (
+        <Text size="sm" muted>
+          No description.
+        </Text>
+      )}
+
+      <KeyValue
+        items={[
+          { label: 'Group', value: group ? `${group.prefix} · ${group.name}` : task.group || 'none' },
+          { label: 'Assigned to', value: task.assignedTo ?? 'nobody' },
+          ...(task.startedBy ? [{ label: 'Started by', value: task.startedBy }] : []),
+          ...(task.completedBy ? [{ label: 'Completed by', value: task.completedBy }] : []),
+          ...(task.storedState !== task.state ? [{ label: 'Stored state', value: task.storedState }] : [])
+        ]}
+      />
+      {task.updatedAt ? (
+        <Text muted size="xs">
+          Updated <RelativeTime at={task.updatedAt} />
+        </Text>
+      ) : null}
+
+      <Dependencies board={board} task={task} />
+
+      <Stack gap="xs">
+        <Text size="sm" weight="semibold">
+          {`Commits (${task.commitRefs.length})`}
+        </Text>
+        {task.commitRefs.length > 0 ? (
+          <Row gap="xs" wrap>
+            {task.commitRefs.map((c) => (
+              <Code key={c}>{c}</Code>
+            ))}
+          </Row>
+        ) : (
+          <Text size="xs" muted>
+            None recorded.
+          </Text>
+        )}
+      </Stack>
+
+      <Stack gap="xs">
+        <Text size="sm" weight="semibold">
+          Workspace
+        </Text>
+        {task.workspace ? (
+          <KeyValue
+            items={[
+              { label: 'Branch', value: task.workspace.branch, code: true },
+              { label: 'Path', value: task.workspace.path, code: true },
+              { label: 'Agent', value: task.workspace.actor },
+              { label: 'State', value: task.workspace.state }
+            ]}
+          />
+        ) : (
+          <Text size="xs" muted>
+            No active workspace.
+          </Text>
+        )}
+      </Stack>
+
+      <History task={task} />
+      <Manage board={board} task={task} />
+    </Stack>
+  )
+}
+
+function TaskLine({ board, id, onRemove }: { board: BoardData; id: string; onRemove?: () => void }) {
+  const t: TaskView | undefined = board.tasks.find((x) => x.id === id)
+  return (
+    <Row gap="xs" align="center">
+      <Link onPress={() => openTask(board, id)}>{id}</Link>
+      <Text size="xs" truncate>
+        {t?.title ?? '(not on this board)'}
+      </Text>
+      {t ? <StateBadge state={t.state} /> : null}
+      {onRemove ? (
+        <Button size="xs" variant="ghost" icon="remove" tooltip={`Remove the dependency on ${id}`} disabled={busy()} onPress={onRemove}>
+          Remove
+        </Button>
+      ) : null}
+    </Row>
+  )
+}
+
+function Dependencies({ board, task }: { board: BoardData; task: TaskDetail }) {
+  const dir = board.dir
+  const scope = `task:${task.id}`
+  const pickKey = key(dir, task.id)
+  const candidates = board.tasks.filter((t) => t.id !== task.id && !task.dependsOn.includes(t.id)).slice(0, 400)
+  const pick = read(depPick)[pickKey] ?? ''
+  const chosen = candidates.some((t) => t.id === pick) ? pick : ''
+  return (
+    <Stack gap="sm">
+      <Stack gap="xs">
+        <Text size="sm" weight="semibold">
+          {`Depends on (${task.dependsOn.length})`}
+        </Text>
+        {task.blockedBy.length > 0 ? (
+          <Text size="xs" tone="warning">
+            {`Waits on ${task.blockedBy.join(', ')}`}
+          </Text>
+        ) : null}
+        {task.dependsOn.map((dep) => (
+          <TaskLine
+            key={dep}
+            board={board}
+            id={dep}
+            onRemove={() => act(dir, scope, { kind: 'dep-remove', dependency: dep, dependent: task.id })}
+          />
+        ))}
+        {candidates.length > 0 ? (
+          <Row gap="xs" align="end">
+            <Select
+              label="Add a dependency"
+              labelHidden
+              placeholder="Add a dependency…"
+              value={chosen}
+              options={candidates.map((t) => ({ value: t.id, label: `${t.id} ${t.title}`.slice(0, 120) }))}
+              onChange={(value) => set(depPick, { ...read(depPick), [pickKey]: value })}
+            />
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy() || chosen === ''}
+              tooltip={chosen ? `dispatch dep add ${chosen} ${task.id} --json` : undefined}
+              onPress={() =>
+                act(dir, scope, { kind: 'dep-add', dependency: chosen, dependent: task.id }, (a) => {
+                  if (a.ok) set(depPick, { ...read(depPick), [pickKey]: '' })
+                })
+              }
+            >
+              Add
+            </Button>
+          </Row>
+        ) : null}
+      </Stack>
+      <Stack gap="xs">
+        <Text size="sm" weight="semibold">
+          {`Dependents (${task.dependents.length})`}
+        </Text>
+        {task.dependents.length > 0 ? (
+          task.dependents.map((dep) => <TaskLine key={dep} board={board} id={dep} />)
+        ) : (
+          <Text size="xs" muted>
+            No task depends on this one.
+          </Text>
+        )}
+      </Stack>
+    </Stack>
+  )
+}
+
+function History({ task }: { task: TaskDetail }) {
+  const newest = [...task.history].reverse().slice(0, HISTORY_SHOWN)
+  return (
+    <Collapsible title={`History (${task.historyTotal})`} defaultOpen>
+      <Stack gap="xs">
+        {newest.map((h, i) => (
+          <Row key={`${i}:${h.action}:${h.at ?? ''}`} gap="xs" align="center" wrap>
+            <Text size="xs">{`${h.actor || 'someone'} ${h.action.replace(/_/g, ' ')}${h.note ? `: ${h.note}` : ''}`}</Text>
+            {h.at ? <RelativeTime at={h.at} muted /> : null}
+          </Row>
+        ))}
+        {task.historyTotal > newest.length ? (
+          <Text size="xs" muted>
+            {`Latest ${newest.length} of ${task.historyTotal}. dispatch show ${task.id} lists them all.`}
+          </Text>
+        ) : null}
+      </Stack>
+    </Collapsible>
+  )
+}
+
+function Manage({ board, task }: { board: BoardData; task: TaskDetail }) {
+  const dir = board.dir
+  const pickKey = key(dir, task.id)
+  const others = board.groups.filter((g) => g.id !== task.group)
+  const pick = read(movePick)[pickKey] ?? ''
+  const chosen = others.some((g) => g.id === pick) ? pick : ''
+  return (
+    <Stack gap="xs">
+      <Text size="sm" weight="semibold">
+        Change
+      </Text>
+      <Row gap="xs" wrap>
+        <Button size="sm" variant="outline" icon="edit" disabled={busy()} onPress={() => openScreen(dir, { kind: 'edit', id: task.id })}>
+          Edit
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          tone="danger"
+          icon="delete"
+          disabled={busy()}
+          onPress={() => set(confirming, { dir, id: task.id, force: task.dependents.length > 0 })}
+        >
+          Delete
+        </Button>
+      </Row>
+      {others.length > 0 ? (
+        <Row gap="xs" align="end">
+          <Select
+            label="Move to group"
+            labelHidden
+            placeholder="Move to group…"
+            value={chosen}
+            options={others.map((g) => ({ value: g.id, label: `${g.prefix} · ${g.name}` }))}
+            onChange={(value) => set(movePick, { ...read(movePick), [pickKey]: value })}
+          />
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy() || chosen === ''}
+            onPress={() => act(dir, `task:${task.id}`, { kind: 'move', id: task.id, group: chosen })}
+          >
+            Move
+          </Button>
+        </Row>
+      ) : null}
+    </Stack>
+  )
+}
+
+/** After Dispatch refused a delete for dependents the board did not show yet, offer the forced one. */
+function HasDependentsFix({ dir, id }: { dir: string; id: string }) {
+  const o = read(outcomes)[key(dir, `task:${id}`)]
+  if (!o || o.ok || o.error.code !== 'has_dependents') return null
+  return (
+    <Row gap="xs">
+      <Button size="sm" variant="outline" tone="danger" onPress={() => set(confirming, { dir, id, force: true })}>
+        Delete anyway…
+      </Button>
+    </Row>
+  )
+}
+
+function DeleteConfirm({ board, task }: { board: BoardData; task: TaskDetail }) {
+  const c = read(confirming)
+  if (!c || c.dir !== board.dir || c.id !== task.id) return null
+  const dependents = task.dependents
+  return (
+    <Callout tone="warning" title={`Delete ${task.id}?`}>
+      <Stack gap="xs">
+        <Text size="sm">
+          {c.force
+            ? `${dependents.length > 0 ? dependents.join(', ') : 'Other tasks'} ${dependents.length === 1 ? 'depends' : 'depend'} on it. Deleting it with --force also removes it from their dependencies, which can make them ready.`
+            : 'The task and its history are removed from the board. This cannot be undone.'}
+        </Text>
+        <Row gap="xs">
+          <Button
+            size="sm"
+            tone="danger"
+            disabled={busy()}
+            tooltip={`dispatch task delete ${task.id}${c.force ? ' --force' : ''} --json`}
+            onPress={() =>
+              act(board.dir, `task:${task.id}`, { kind: 'delete', id: task.id, force: c.force }, (a) => {
+                set(confirming, null)
+                if (!a.ok) return
+                setOutcome(board.dir, `task:${task.id}`, null)
+                setOutcome(board.dir, 'board', { ok: true, text: describeResult(a.result) })
+                openScreen(board.dir, null)
+              })
+            }
+          >
+            {c.force ? `Delete ${task.id} with --force` : `Delete ${task.id}`}
+          </Button>
+          <Button size="sm" variant="ghost" onPress={() => set(confirming, null)}>
+            Cancel
+          </Button>
+        </Row>
+      </Stack>
+    </Callout>
+  )
+}
+
+// --- Forms -------------------------------------------------------------------------------------
+
+function FormError({ draft }: { draft: FormDraft | undefined }) {
+  return draft?.error ? <ErrorCallout error={draft.error} /> : null
+}
+
+export function NewTaskForm({ board, group }: { board: BoardData; group?: string }) {
+  const dir = board.dir
+  if (board.groups.length === 0)
+    return (
+      <Stack gap="md">
+        <BackButton dir={dir} />
+        <EmptyState icon="layers" title="Add a group first" description="Every Dispatch task belongs to a group.">
+          <Button size="sm" icon="add" onPress={() => openScreen(dir, { kind: 'new-group' })}>
+            New group
+          </Button>
+        </EmptyState>
+      </Stack>
+    )
+  const initial = { group: board.groups.some((g) => g.id === group) ? (group as string) : board.groups[0].id, title: '', description: '' }
+  const draft = draftOf(dir, 'new-task')
+  const v = { ...initial, ...draft?.values }
+  const review = draft?.flags?.review ?? true
+  const edit = (name: string) => (value: string) => editDraft(dir, 'new-task', initial, { value: [name, value] })
+  return (
+    <Stack gap="md">
+      <BackButton dir={dir} />
+      <Heading level={3}>New task</Heading>
+      <Select label="Group" value={v.group} options={board.groups.map((g) => ({ value: g.id, label: `${g.prefix} · ${g.name}` }))} onChange={edit('group')} />
+      <Input label="Title" value={v.title} placeholder="What needs doing, without an id" invalid={draft?.error?.code === 'invalid_title'} onChange={edit('title')} />
+      <Textarea label="Description" value={v.description} rows={4} onChange={edit('description')} />
+      <Checkbox
+        label="Requires review"
+        description="Finishing it puts it in review until someone accepts it."
+        checked={review}
+        onChange={(checked) => editDraft(dir, 'new-task', initial, { flag: ['review', checked] })}
+      />
+      <FormError draft={draft} />
+      <Row gap="xs">
+        <Button
+          icon="add"
+          disabled={busy() || v.title.trim() === ''}
+          onPress={() =>
+            submitForm(dir, 'new-task', { kind: 'create', group: v.group, title: v.title, description: v.description, noReview: !review }, (a) => {
+              if (a.result.task) {
+                openTask(a.board ?? board, a.result.task)
+                setOutcome(dir, `task:${a.result.task}`, { ok: true, text: describeResult(a.result) })
+              } else openScreen(dir, null)
+            })
+          }
+        >
+          {ACTION_LABELS.create}
+        </Button>
+        <Button variant="ghost" onPress={() => openScreen(dir, null)}>
+          Cancel
+        </Button>
+      </Row>
+      <Text muted size="xs">
+        Runs dispatch task add as actor user. New tasks start as proposed.
+      </Text>
+    </Stack>
+  )
+}
+
+export function NewGroupForm({ board }: { board: BoardData }) {
+  const dir = board.dir
+  const initial = { name: '', prefix: '', description: '' }
+  const draft = draftOf(dir, 'new-group')
+  const v = { ...initial, ...draft?.values }
+  const edit = (name: string) => (value: string) => editDraft(dir, 'new-group', initial, { value: [name, value] })
+  return (
+    <Stack gap="md">
+      <BackButton dir={dir} />
+      <Heading level={3}>New group</Heading>
+      <Input label="Name" value={v.name} placeholder="Development" invalid={draft?.error?.code === 'invalid_group' || draft?.error?.code === 'group_exists'} onChange={edit('name')} />
+      <Input label="Prefix" value={v.prefix} placeholder="DE (optional: Dispatch picks one)" invalid={draft?.error?.code === 'invalid_prefix'} onChange={edit('prefix')} />
+      <Textarea label="Description" value={v.description} rows={3} placeholder="What belongs in this group" onChange={edit('description')} />
+      <FormError draft={draft} />
+      <Row gap="xs">
+        <Button
+          icon="add"
+          disabled={busy() || v.name.trim() === ''}
+          onPress={() =>
+            submitForm(dir, 'new-group', { kind: 'group-add', name: v.name, prefix: v.prefix, description: v.description }, (a) => {
+              openScreen(dir, null)
+              setOutcome(dir, 'board', { ok: true, text: describeResult(a.result) })
+            })
+          }
+        >
+          {ACTION_LABELS['group-add']}
+        </Button>
+        <Button variant="ghost" onPress={() => openScreen(dir, null)}>
+          Cancel
+        </Button>
+      </Row>
+    </Stack>
+  )
+}
+
+export function EditTaskForm({ board, id }: { board: BoardData; id: string }) {
+  const dir = board.dir
+  const d = read(detail)
+  const task = d && d.dir === dir && d.id === id ? d.task : null
+  if (!task) return <Skeleton lines={3} label={`Loading ${id}`} />
+  const form = `edit:${id}`
+  const initial = { title: task.title, description: task.description }
+  const draft = draftOf(dir, form)
+  const v = { ...initial, ...draft?.values }
+  const edit = (name: string) => (value: string) => editDraft(dir, form, initial, { value: [name, value] })
+  const change: TaskAction = {
+    kind: 'edit',
+    id,
+    ...(v.title !== task.title ? { title: v.title } : {}),
+    ...(v.description !== task.description ? { description: v.description } : {})
+  }
+  const unchanged = v.title === task.title && v.description === task.description
+  const back = () => {
+    setDraft(dir, form, null)
+    openScreen(dir, { kind: 'task', id })
+  }
+  return (
+    <Stack gap="md">
+      <Heading level={3}>
+        Edit <Code>{id}</Code>
+      </Heading>
+      <Input label="Title" value={v.title} invalid={draft?.error?.code === 'invalid_title'} onChange={edit('title')} />
+      <Textarea label="Description" value={v.description} rows={6} onChange={edit('description')} />
+      <FormError draft={draft} />
+      <Row gap="xs">
+        <Button
+          icon="check"
+          disabled={busy() || unchanged || v.title.trim() === ''}
+          onPress={() =>
+            submitForm(dir, form, change, (a) => {
+              openScreen(dir, { kind: 'task', id })
+              setOutcome(dir, `task:${id}`, { ok: true, text: describeResult(a.result) })
+            })
+          }
+        >
+          {ACTION_LABELS.edit}
+        </Button>
+        <Button variant="ghost" onPress={back}>
+          Cancel
+        </Button>
+      </Row>
+    </Stack>
+  )
+}
+
+/** Where the board shows a whole-board outcome (a new group, a deleted task). */
+export function BoardOutcome({ dir }: { dir: string }) {
+  return <OutcomeNote dir={dir} scope="board" />
+}
+
+export function ScreenView({ board, screen, slug }: { board: BoardData; screen: Screen; slug: string | null }) {
+  switch (screen.kind) {
+    case 'task':
+      return <Inspector board={board} id={screen.id} slug={slug} />
+    case 'edit':
+      return <EditTaskForm board={board} id={screen.id} />
+    case 'new-task':
+      return <NewTaskForm board={board} group={screen.group} />
+    case 'new-group':
+      return <NewGroupForm board={board} />
+  }
+}

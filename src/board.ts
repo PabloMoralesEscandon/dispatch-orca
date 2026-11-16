@@ -3,10 +3,14 @@
 // failing the whole board, and fields a newer Dispatch adds are ignored. No Node imports, so the
 // check scenarios can build boards from recorded output with the same code.
 import type { DispatchEnvelope } from './dispatch.ts'
-import type { BoardData, GroupView, IssueLink, TaskView, WarningView } from './protocol.ts'
+import type { BoardData, GroupView, HistoryEntry, IssueLink, TaskDetail, TaskView, WarningView } from './protocol.ts'
 
-/** Descriptions are only searched in the board; the inspector (DO-05) reads the task in full. */
+/** Descriptions are only searched in the board; the inspector reads the task in full. */
 export const DESCRIPTION_LIMIT = 300
+/** The inspector keeps the latest this many history entries; the answer says how many there are. */
+export const HISTORY_LIMIT = 100
+/** A description longer than this is cut in the inspector too, to stay inside a render's text limit. */
+export const DETAIL_DESCRIPTION_LIMIT = 8000
 
 export function boardData(input: {
   dir: string
@@ -54,10 +58,50 @@ export function parseTask(raw: unknown): TaskView | null {
     assignedTo: actor(raw.assigned_to),
     startedBy: actor(raw.started_by),
     completedBy: actor(raw.completed_by),
-    blockedBy: Array.isArray(raw.blocked_by) ? raw.blocked_by.filter((d): d is string => typeof d === 'string') : [],
+    blockedBy: ids(raw.blocked_by),
     issue: parseIssue(raw.issue),
-    workspace: parseWorkspace(raw.workspace)
+    workspace: parseWorkspace(raw.workspace),
+    dependsOn: ids(raw.depends_on),
+    dependents: ids(raw.blocks)
   }
+}
+
+/** A task object from `dispatch show <id> --json`, whole, for the inspector. */
+export function parseTaskDetail(raw: unknown): TaskDetail | null {
+  const view = parseTask(raw)
+  if (!view || !isObject(raw)) return null
+  const description = str(raw.description) ?? ''
+  const history = Array.isArray(raw.history) ? raw.history.map(parseHistory).filter((h): h is HistoryEntry => h !== null) : []
+  const ws = raw.workspace
+  return {
+    ...view,
+    description: description.length > DETAIL_DESCRIPTION_LIMIT ? `${description.slice(0, DETAIL_DESCRIPTION_LIMIT)}…` : description,
+    storedState: str(raw.stored_state) ?? view.state,
+    commitRefs: ids(raw.commits),
+    workspace: isObject(ws)
+      ? { id: str(ws.id) ?? '', actor: str(ws.actor) ?? '', path: str(ws.path) ?? '', branch: str(ws.branch) ?? '', state: str(ws.state) ?? '' }
+      : null,
+    createdAt: millis(raw.created_at),
+    startedAt: millis(raw.started_at),
+    completedAt: millis(raw.completed_at),
+    updatedAt: millis(raw.updated_at),
+    history: history.slice(-HISTORY_LIMIT),
+    historyTotal: history.length
+  }
+}
+
+function parseHistory(raw: unknown): HistoryEntry | null {
+  if (!isObject(raw) || typeof raw.action !== 'string') return null
+  return { actor: str(raw.actor) ?? '', action: raw.action, note: str(raw.note) ?? '', at: millis(raw.timestamp) }
+}
+
+/** Dispatch prints Unix seconds, or null when unset. */
+function millis(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v * 1000 : null
+}
+
+function ids(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((d): d is string => typeof d === 'string') : []
 }
 
 /** `{ repo, number, url }`, or null: absent (Dispatch before #1), null (no link) or malformed. */
