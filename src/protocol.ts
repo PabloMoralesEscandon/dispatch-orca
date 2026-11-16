@@ -38,7 +38,7 @@ export type IssueLink = { repo: string; number: number; url: string }
 export type TaskView = {
   id: string
   title: string
-  /** Shortened to `DESCRIPTION_LIMIT` characters: it is only searched here; DO-05 shows it in full. */
+  /** Shortened to `DESCRIPTION_LIMIT` characters: it is only searched here; the inspector reads it in full. */
   description: string
   /** Group id (equal to its prefix in Dispatch today). */
   group: string
@@ -53,6 +53,30 @@ export type TaskView = {
   issue: IssueLink | null
   /** The active workspace covering the task, when there is one. */
   workspace: { actor: string; branch: string } | null
+  /** Direct dependencies (`depends_on`), done ones included. */
+  dependsOn: string[]
+  /** Tasks that depend on this one (`blocks`): deleting it needs `--force` while there are any. */
+  dependents: string[]
+}
+
+/** One `history` entry of a task, as Dispatch records it. */
+export type HistoryEntry = { actor: string; action: string; note: string; at: number | null }
+
+/** The whole task, from `dispatch show <id> --json`: what the inspector draws. */
+export type TaskDetail = Omit<TaskView, 'workspace'> & {
+  /** Persisted lifecycle state; can differ from `state` (the presentation state). */
+  storedState: string
+  commitRefs: string[]
+  workspace: { id: string; actor: string; path: string; branch: string; state: string } | null
+  /** Unix milliseconds, or null when unset. */
+  createdAt: number | null
+  startedAt: number | null
+  completedAt: number | null
+  updatedAt: number | null
+  /** Oldest first, at most `HISTORY_LIMIT` (the latest). */
+  history: HistoryEntry[]
+  /** How many entries Dispatch has in all. */
+  historyTotal: number
 }
 
 export type WarningView = { code: string; message: string; taskId: string | null }
@@ -86,6 +110,66 @@ export type ViewError = {
   /** Dispatch's or orca's own error text. */
   detail?: string
 }
+
+/**
+ * A change the panel asks for. Each maps to one `dispatch … --json` command run in the board's
+ * directory (src/actions.ts); the actor is always `user` (ADR 0008).
+ */
+export type TaskAction =
+  | { kind: 'ready'; id: string; noReview?: boolean }
+  | { kind: 'start'; id: string }
+  | { kind: 'finish'; id: string }
+  | { kind: 'review'; id: string }
+  | { kind: 'unassign'; id: string }
+  | { kind: 'create'; group: string; title: string; description?: string; noReview?: boolean }
+  | { kind: 'edit'; id: string; title?: string; description?: string }
+  | { kind: 'move'; id: string; group: string }
+  | { kind: 'delete'; id: string; force?: boolean }
+  | { kind: 'dep-add'; dependency: string; dependent: string }
+  | { kind: 'dep-remove'; dependency: string; dependent: string }
+  | { kind: 'group-add'; name: string; prefix?: string; description?: string }
+  | { kind: 'group-ready'; group: string; noReview?: boolean }
+
+export type ActionKind = TaskAction['kind']
+
+/** Dispatch's mutation `result` (Dispatch#10), in the plugin's names. States are presentation states. */
+export type ActionResult = {
+  /** Dispatch's action name: `start`, `task_add`, `dependency_remove`, … */
+  action: string
+  changed: boolean
+  /** The single target, or null for none or several. */
+  task: string | null
+  previousState: string | null
+  newState: string | null
+  targets: { task: string; previousState: string | null; newState: string | null }[]
+  newlyReady: string[]
+  /** The per-action extras the panel reads. */
+  group: string | null
+  /** For `dep add|remove`: the task depended on (`task` is the dependent). */
+  dependency: string | null
+  fromGroup: string | null
+  toGroup: string | null
+  reviewRequired: boolean | null
+  previousAssignee: string | null
+  force: boolean | null
+  /** The command that ran: `dispatch start DE-01 --actor user --json`. */
+  command: string
+}
+
+/**
+ * Why an action failed. `code` is Dispatch's own error code when it reported one (`invalid_state`,
+ * `has_dependents`, `dependency_cycle`, …; see its JSON contract), else the plugin's:
+ * `json_unsupported` (the dispatch binary predates JSON mutation results), `invalid_action`
+ * (refused before running anything), or a `DispatchErrorCode` such as `busy` or `not_installed`.
+ */
+export type ActionError = ViewError & { taskId?: string | null }
+
+export type ActionAnswer =
+  /** `board` is the board read right after the change; null if that read failed (the watch catches up). */
+  | { ok: true; result: ActionResult; board: BoardData | null }
+  | { ok: false; error: ActionError }
+
+export type TaskDetailAnswer = { ok: true; task: TaskDetail; stamp: string | null } | { ok: false; error: ViewError }
 
 export type BoardView =
   /** No workspace is focused. */
@@ -129,13 +213,18 @@ declare module 'orca' {
     'board.watch': { input: { dir: string }; output: { stamp: string | null } }
     /** Runs `dispatch init <repo path>` in `dir`, binds it in Boards and answers the new view. */
     'board.create': { input: { repoId: string; dir: string }; output: BoardView }
+    /** Runs one action on the board in `dir` and answers its result and the fresh board. */
+    'board.act': { input: { dir: string; action: TaskAction }; output: ActionAnswer }
+    /** `dispatch show <id> --json` in `dir`: the task in full, for the inspector. */
+    'task.show': { input: { dir: string; id: string }; output: TaskDetailAnswer }
   }
   interface PluginPanelEvents {
     /**
      * Ask `board.current` again. `settings`: a setting changed, so find the repo again. `disk`:
      * dispatch.json in `dir` changed, whoever ran the Dispatch command (an agent, a terminal, this
-     * plugin), so re-read that board.
+     * plugin), so re-read that board. `stamp` is dispatch.json's stamp after the change: a panel
+     * already showing that stamp (the one whose action caused it) has nothing to read.
      */
-    'board.changed': { reason: 'settings' } | { reason: 'disk'; dir: string }
+    'board.changed': { reason: 'settings' } | { reason: 'disk'; dir: string; stamp?: string | null }
   }
 }

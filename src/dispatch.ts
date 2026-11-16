@@ -3,6 +3,8 @@
 // or a typed error. Nothing here reads or writes dispatch.json itself.
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
+import { parseActionResult } from './actions.ts'
+import type { ActionResult } from './protocol.ts'
 import { expandHome, runProcess, type RunOutcome } from './run.ts'
 
 export type DispatchErrorCode =
@@ -22,6 +24,10 @@ export type DispatchErrorCode =
   | 'bad_output'
   | 'timeout'
   | 'cancelled'
+  /** A mutation Dispatch refused with a JSON error document; its own code is in `reason`. */
+  | 'rejected'
+  /** The binary does not take --json on this mutation: it predates Dispatch#10. Nothing changed. */
+  | 'json_unsupported'
 
 export type DispatchError = {
   code: DispatchErrorCode
@@ -30,6 +36,10 @@ export type DispatchError = {
   command: string
   exitCode?: number
   stderr?: string
+  /** For `rejected`: Dispatch's error code (`invalid_state`, `has_dependents`, …). */
+  reason?: string
+  /** For `rejected`: the task Dispatch named, if any. */
+  taskId?: string | null
 }
 
 export type DispatchResult<T> = { ok: true; value: T } | { ok: false; error: DispatchError }
@@ -141,6 +151,91 @@ function parseEnvelope(
       `Dispatch JSON schema_version ${doc.schema_version} is not supported (expected ${SUPPORTED_SCHEMA}).`
     )
   return { ok: true, value: doc }
+}
+
+/**
+ * Runs a mutating command with --json (Dispatch#10, ADR 0008). Success is the task envelope plus a
+ * `result` object. A failure Dispatch reports is a JSON error document on stderr: `board_locked`
+ * becomes `busy`, `board_missing` `no_board`, anything else `rejected` with Dispatch's code in
+ * `reason`. A binary from before #10 refuses `--json` on mutations with a usage line and changes
+ * nothing; that is `json_unsupported`, so the panel can say to update Dispatch.
+ */
+export async function runMutation(args: readonly string[], options: DispatchOptions): Promise<DispatchResult<ActionResult>> {
+  const bin = expandHome(options.bin.trim() || 'dispatch')
+  const argv = [...args, '--json']
+  const command = ['dispatch', ...argv].join(' ')
+  const fail = (code: DispatchErrorCode, message: string, extra: Partial<DispatchError> = {}) =>
+    ({ ok: false, error: { code, message, command, ...extra } }) as const
+
+  const cwdProblem = await checkCwd(options.cwd)
+  if (cwdProblem) return fail('invalid_cwd', cwdProblem)
+  const outcome = await runProcess(bin, argv, {
+    cwd: options.cwd,
+    timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    signal: options.signal
+  })
+  if (outcome.kind === 'exit' && outcome.code !== 0) {
+    const stderr = outcome.stderr.trim()
+    const doc = errorDocument(stderr)
+    if (doc) {
+      const extra = { exitCode: outcome.code, stderr, taskId: doc.taskId }
+      if (doc.code === 'board_locked') return fail('busy', 'The board is being updated; retry shortly.', extra)
+      if (doc.code === 'board_missing') return fail('no_board', 'There is no dispatch.json in this directory.', extra)
+      return fail('rejected', doc.message, { ...extra, reason: doc.code })
+    }
+    if (/--json|^usage:/im.test(stderr))
+      return fail(
+        'json_unsupported',
+        `This dispatch (${bin}) does not report results as JSON for "${commandName(args)}", so the panel cannot run it. Update Dispatch to a build with JSON mutation results (PabloMoralesEscandon/Dispatch#10), or run the command in a terminal. Nothing was changed.`,
+        { exitCode: outcome.code, stderr }
+      )
+  }
+  const result = classify(outcome, bin, true, fail)
+  if (!result.ok) return result
+  const parsed = parseActionResult((result.value as Record<string, unknown>).result, command)
+  if (!parsed)
+    return fail(
+      'bad_output',
+      'Dispatch printed no result for this change. It may be too old for panel actions; check the board before trying again.'
+    )
+  return { ok: true, value: parsed }
+}
+
+/** `task add`, `dep remove`, `start`: the command words Dispatch names a mutation by. */
+function commandName(args: readonly string[]): string {
+  return args.slice(0, ['task', 'group', 'dep', 'workspace', 'commit'].includes(args[0]) ? 2 : 1).join(' ')
+}
+
+/** `{schema_version, command, error: {code, message, task_id}}`, possibly followed by text warnings. */
+function errorDocument(stderr: string): { code: string; message: string; taskId: string | null } | null {
+  if (!stderr.startsWith('{')) return null
+  const candidates = [stderr, stderr.slice(0, stderr.lastIndexOf('}') + 1)]
+  for (const text of candidates) {
+    try {
+      const doc = JSON.parse(text) as unknown
+      if (!isObject(doc) || !isObject(doc.error) || typeof doc.error.code !== 'string') continue
+      const e = doc.error
+      return {
+        code: e.code as string,
+        message: typeof e.message === 'string' && e.message ? e.message : `Dispatch refused: ${String(e.code)}`,
+        taskId: typeof e.task_id === 'string' ? e.task_id : null
+      }
+    } catch {
+      // Not this candidate.
+    }
+  }
+  return null
+}
+
+/**
+ * `dispatch show <id> --json`: the task as a one-element `tasks`. A read command, so its errors
+ * are text; "No task with id" becomes `rejected` with reason `task_not_found`.
+ */
+export async function dispatchShow(id: string, options: DispatchOptions): Promise<DispatchResult<DispatchEnvelope>> {
+  const result = await readTaskEnvelope(['show', id], options)
+  if (!result.ok && result.error.code === 'failed' && /no task with id/i.test(result.error.stderr ?? ''))
+    return { ok: false, error: { ...result.error, code: 'rejected', reason: 'task_not_found', taskId: id } }
+  return result
 }
 
 /** `dispatch status --json` in the workflow directory: the board, its counts and warnings. */
