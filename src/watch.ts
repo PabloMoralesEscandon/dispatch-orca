@@ -23,8 +23,8 @@ export async function boardStamp(dir: string): Promise<string | null> {
 }
 
 export type BoardWatchersOptions = {
-  /** Called once per settled change, with the directory. */
-  onChange: (dir: string) => void
+  /** Called once per settled change, with the directory and dispatch.json's new stamp. */
+  onChange: (dir: string, stamp: string | null) => void
   /** How long a burst of events is collected before the stat (one dispatch command makes several). */
   debounceMs?: number
   /** A directory not re-armed for this long is unwatched. */
@@ -116,7 +116,7 @@ export class BoardWatchers {
     const stamp = await boardStamp(dir)
     if (entry.closed || stamp === entry.known) return
     entry.known = stamp
-    this.options.onChange(dir)
+    this.options.onChange(dir, stamp)
   }
 
   private close(dir: string): void {

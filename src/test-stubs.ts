@@ -26,6 +26,14 @@ printf '%s | %s\\n' "$PWD" "$*" >> "$STUB_ROOT/dispatch-calls.log"
 cmd="$1"
 json=no
 for a in "$@"; do [ "$a" = "--json" ] && json=yes; done
+# Recorded answers written by answerWith(): answer-<command>.{out,err,code} next to the board, keyed
+# by the command words (start, task_add, dep_remove, …). They win over everything below.
+case "$cmd" in task|group|dep) key="$1_$2" ;; *) key="$1" ;; esac
+if [ -f "answer-$key.code" ]; then
+  [ -f "answer-$key.out" ] && cat "answer-$key.out"
+  [ -f "answer-$key.err" ] && cat "answer-$key.err" >&2
+  exit "$(cat "answer-$key.code")"
+fi
 case "$cmd" in
   init)
     [ "$json" = yes ] && { echo "Usage: dispatch init [repo-path]" >&2; exit 1; }
@@ -138,6 +146,16 @@ export async function writeBoard(
   }
   if (recorded.list) await writeFile(path.join(dir, 'list.json'), withRepo(recorded.list))
   if (recorded.status) await writeFile(path.join(dir, 'status.json'), withRepo(recorded.status))
+}
+
+/**
+ * Makes the fake dispatch, run in `dir`, answer the command `key` (`start`, `task_add`, …) with a
+ * recorded run (src/fixtures-actions.ts): the same stdout, stderr and exit code.
+ */
+export async function answerWith(dir: string, key: string, run: { code: number; stdout: string; stderr: string }): Promise<void> {
+  await writeFile(path.join(dir, `answer-${key}.out`), run.stdout)
+  await writeFile(path.join(dir, `answer-${key}.err`), run.stderr)
+  await writeFile(path.join(dir, `answer-${key}.code`), String(run.code))
 }
 
 /** An `orca repo list` row, in the shape Orca 1.4.256 prints (trimmed to what the plugin reads and a few neighbours). */

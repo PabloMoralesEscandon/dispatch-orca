@@ -1,15 +1,35 @@
 // The plugin's worker. The panel sends the focused workspace (from `workspace.changed`); the worker
 // finds its Orca repo with the orca CLI, looks up the repo's board in the Boards setting, and reads
 // it with `dispatch list all --json` and `dispatch status --json`. It watches the board's
-// dispatch.json and tells the panel when it changes (ADR 0006). Orca transpiles this file on load.
+// dispatch.json and tells the panel when it changes (ADR 0006). The panel's actions run one
+// `dispatch … --json` mutation each, as actor `user` (ADR 0008). Orca transpiles this file on load.
 import type { OrcaWorkerApi } from 'orca/worker'
 import { mkdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { findBinding, parseBindings, slugFromCanonicalKey, withBinding, type RepoKeys } from './bindings.ts'
-import { boardData } from './board.ts'
-import { dispatchInit, dispatchListAll, dispatchStatus, type DispatchError, type DispatchResult } from './dispatch.ts'
+import { actionArgs } from './actions.ts'
+import { boardData, parseTaskDetail } from './board.ts'
+import {
+  dispatchInit,
+  dispatchListAll,
+  dispatchShow,
+  dispatchStatus,
+  runMutation,
+  type DispatchError,
+  type DispatchResult
+} from './dispatch.ts'
 import { resolveOrcaBin, runOrca, type OrcaError } from './orca-cli.ts'
-import type { BoardData, BoardView, RepoSummary, ViewError, WorkspaceContext } from './protocol.ts'
+import type {
+  ActionAnswer,
+  ActionError,
+  BoardData,
+  BoardView,
+  RepoSummary,
+  TaskAction,
+  TaskDetailAnswer,
+  ViewError,
+  WorkspaceContext
+} from './protocol.ts'
 import { matchWorkspace, type RepoRow, type TerminalRow, type WorktreeRow } from './resolve.ts'
 import { expandHome } from './run.ts'
 import { BoardWatchers, boardStamp } from './watch.ts'
@@ -28,9 +48,9 @@ export default function activate(orca: OrcaWorkerApi): void {
   /** Context key -> repo id, from the last time that context was resolved. */
   const resolved = new Map<string, string>()
   const watchers = new BoardWatchers({
-    onChange: (dir) => {
+    onChange: (dir, stamp) => {
       orca.log(`dispatch.json changed in ${dir}`)
-      orca.panels.post('board.changed', { reason: 'disk', dir })
+      orca.panels.post('board.changed', { reason: 'disk', dir, stamp })
     },
     log: (m) => orca.log(m)
   })
@@ -182,6 +202,41 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ok: true, value: boardData({ dir, repoPath, list: list.value, status: status.value, stamp }) }
   }
 
+  /**
+   * Runs one panel action in the board directory `dir`, then reads the board again so the panel
+   * that asked can draw the change at once. Other panels hear it through `board.changed`, posted
+   * with the new stamp (the fresh read leaves the watcher nothing to report).
+   */
+  async function act(rawDir: string, action: TaskAction, signal?: AbortSignal): Promise<ActionAnswer> {
+    const dir = boardDir(rawDir)
+    if (!dir) return { ok: false, error: { code: 'invalid_action', message: `Not a board directory: ${rawDir}` } }
+    const built = actionArgs(action)
+    if (!built.ok) return { ok: false, error: { code: 'invalid_action', message: built.message } }
+    const cfg = await config()
+    const done = await runMutation(built.args, { bin: cfg.dispatchPath, cwd: dir, signal })
+    if (!done.ok) {
+      orca.log(`${done.error.command}: ${done.error.reason ?? done.error.code}`)
+      return { ok: false, error: fromAction(done.error) }
+    }
+    orca.log(`${done.value.command}: ${done.value.action}${done.value.changed ? '' : ' (no change)'}`)
+    const read = await readBoard(dir, cfg, signal)
+    const board = read.ok ? read.value : null
+    if (board) orca.panels.post('board.changed', { reason: 'disk', dir, stamp: board.stamp })
+    return { ok: true, result: done.value, board }
+  }
+
+  async function show(rawDir: string, id: string, signal?: AbortSignal): Promise<TaskDetailAnswer> {
+    const dir = boardDir(rawDir)
+    if (!dir) return { ok: false, error: { code: 'invalid_action', message: `Not a board directory: ${rawDir}` } }
+    const cfg = await config()
+    const stamp = await boardStamp(dir)
+    const read = await dispatchShow(id, { bin: cfg.dispatchPath, cwd: dir, signal })
+    if (!read.ok) return { ok: false, error: fromAction(read.error) }
+    const task = parseTaskDetail(read.value.tasks[0])
+    if (!task) return { ok: false, error: { code: 'bad_output', message: `dispatch show ${id} --json printed no task.` } }
+    return { ok: true, task, stamp }
+  }
+
   async function watchBoard(rawDir: string): Promise<{ stamp: string | null }> {
     const dir = path.normalize(rawDir)
     if (!path.isAbsolute(dir)) return { stamp: null }
@@ -197,6 +252,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   )
   orca.panels.handle('board.create', async ({ repoId, dir }, { signal }) => json(await create(repoId, dir, signal)))
   orca.panels.handle('board.watch', async ({ dir }) => json(await watchBoard(dir)))
+  orca.panels.handle('board.act', async ({ dir, action }, { signal }) => json(await act(dir, action, signal)))
+  orca.panels.handle('task.show', async ({ dir, id }, { signal }) => json(await show(dir, id, signal)))
   orca.settings.onDidChange(() => {
     repoCache = null
     resolved.clear()
@@ -236,6 +293,18 @@ function keys(repo: Repo): RepoKeys {
 
 function fromDispatch(e: DispatchError): ViewError {
   return { code: e.code, message: e.message, command: e.command, detail: e.stderr }
+}
+
+/** Dispatch's own code when it refused (`invalid_state`, …), else the plugin's (`busy`, `json_unsupported`, …). */
+function fromAction(e: DispatchError): ActionError {
+  return { code: e.reason ?? e.code, message: e.message, command: e.command, detail: e.reason ? undefined : e.stderr, taskId: e.taskId ?? null }
+}
+
+/** An absolute, normalized board directory, or null. runDispatch checks it exists. */
+function boardDir(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.trim() === '') return null
+  const dir = path.normalize(raw)
+  return path.isAbsolute(dir) ? dir : null
 }
 
 function fromOrca(e: OrcaError): ViewError {

@@ -383,7 +383,11 @@ test('a Dispatch save of dispatch.json tells the panels which board changed', as
   await dispatchSave(dir, `${dispatchRepo}\n`)
   assert.ok(await until(() => diskPosts(worker).length > 0), 'the save was noticed')
   await pause(300)
-  assert.deepEqual(diskPosts(worker), [{ event: 'board.changed', payload: { reason: 'disk', dir } }], 'one post per save')
+  const posts = diskPosts(worker)
+  assert.equal(posts.length, 1, 'one post per save')
+  const payload = posts[0].payload as { reason: string; dir: string; stamp?: string | null }
+  assert.deepEqual([payload.reason, payload.dir], ['disk', dir])
+  assert.equal(payload.stamp, (await worker.request('board.watch', { dir })).stamp, 'the post carries the new stamp')
   await worker.deactivate()
 })
 
