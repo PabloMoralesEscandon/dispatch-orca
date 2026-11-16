@@ -1,6 +1,7 @@
 // The Dispatch panel: the focused workspace's board, tasks grouped by Dispatch group with the TUI's
-// filters, or the Create board prompt when the repo has none. Read-only: lifecycle actions are DO-05.
-// The board re-reads itself when dispatch.json changes on disk (ADR 0006).
+// filters, or the Create board prompt when the repo has none. A task's title opens the inspector,
+// where its lifecycle and task actions run (src/inspector.tsx, ADR 0008). The board re-reads
+// itself when dispatch.json changes on disk (ADR 0006).
 // No build step: Orca strips the types and compiles the JSX when the panel loads.
 import {
   atom,
@@ -15,6 +16,7 @@ import {
   IconButton,
   Input,
   KeyValue,
+  Link,
   on,
   plugin,
   read,
@@ -42,6 +44,8 @@ import {
   type GroupSection,
   type StateFilter
 } from './filters.ts'
+import { requestError } from './actions.ts'
+import { BoardOutcome, GroupActions, isActing, openScreen, openTask, ScreenView, screenOf, setActionHooks, StateBadge, syncDetail } from './inspector.tsx'
 import type { BoardData, BoardView, StateCounts, TaskView, WorkspaceContext } from './protocol.ts'
 
 /** The focused workspace; undefined until the first `workspace.changed`. */
@@ -71,6 +75,8 @@ const BUSY_RETRY_MS = 1_000
 
 let seq = 0
 let inflight: AbortController | null = null
+/** A change on disk heard while an action ran: compared with the board the action answers. */
+let heardDuring: { stamp: string | null | undefined } | null = null
 
 /**
  * Asks the worker for the board. `reuse` is a re-read of the same workspace after a change on
@@ -97,12 +103,34 @@ async function refresh({ reuse = false, retried = false }: { reuse?: boolean; re
       return
     }
     set(view, answer)
+    if (answer.state === 'bound') syncDetail(answer.board)
   } catch (e) {
     if (mine !== seq || controller.signal.aborted) return
-    set(view, { state: 'error', repo: null, dir: null, error: errorOf(e) })
+    set(view, { state: 'error', repo: null, dir: null, error: requestError(e) })
   } finally {
     if (mine === seq) set(loading, false)
   }
+}
+
+/**
+ * An action's answer (src/inspector.tsx): draw its fresh board at once. If dispatch.json changed
+ * on disk while it ran and the answer's board is not that change, read the board again.
+ */
+function applyBoard(board: BoardData | null): void {
+  const v = read(view)
+  if (board && v?.state === 'bound' && v.board.dir === board.dir) {
+    set(view, { ...v, board })
+    syncDetail(board)
+  }
+  const heard = heardDuring
+  heardDuring = null
+  if (heard && (!board || heard.stamp === undefined || heard.stamp !== board.stamp)) void refresh({ reuse: true })
+}
+
+/** The stamp of the board on screen, if one is. */
+function shownStamp(): string | null | undefined {
+  const v = read(view)
+  return v?.state === 'bound' ? v.board.stamp : undefined
 }
 
 /** The directory of the board on screen, if one is. */
@@ -139,17 +167,9 @@ async function createBoard(repoId: string, dir: string): Promise<void> {
     if (answer.state === 'error') set(createError, answer.error)
     else set(view, answer)
   } catch (e) {
-    if (mine === seq) set(createError, errorOf(e))
+    if (mine === seq) set(createError, requestError(e))
   } finally {
     set(creating, false)
-  }
-}
-
-function errorOf(e: unknown): { code: string; message: string } {
-  const err = e as { code?: unknown; message?: unknown }
-  return {
-    code: typeof err?.code === 'string' ? err.code : 'request_failed',
-    message: typeof err?.message === 'string' ? err.message : 'The worker did not answer.'
   }
 }
 
@@ -172,10 +192,15 @@ export function setup(ctx: PanelContext): void {
     }),
     plugin.on('board.changed', (change) => {
       if (change.reason === 'settings') return void refresh()
-      // Another board changing on disk is none of this panel's business.
-      if (change.dir === shownDir()) void refresh({ reuse: true })
+      // Another board changing on disk is none of this panel's business, and a change this
+      // panel already shows (its own action's answer) needs no read.
+      if (change.dir !== shownDir()) return
+      if (change.stamp !== undefined && change.stamp === shownStamp()) return
+      if (isActing()) heardDuring = { stamp: change.stamp }
+      else void refresh({ reuse: true })
     })
   )
+  setActionHooks({ applied: applyBoard })
   const timer = setInterval(() => {
     if (read(ctx.visible)) void checkStamp()
   }, WATCH_INTERVAL_MS)
@@ -264,10 +289,11 @@ type BoundView = Extract<BoardView, { state: 'bound' }>
 function Board({ v }: { v: BoundView }) {
   const board = v.board
   const filters = effectiveFilters(board, filtersFor(board.dir))
+  const screen = screenOf(board.dir)
   return (
     <Stack gap="md">
       <Row justify="between" align="center">
-        <Heading level={2}>{board.name || 'Dispatch board'}</Heading>
+        <Heading level={2}>{v.repo.name || board.name || 'Dispatch board'}</Heading>
         <Row gap="xs" align="center">
           <Badge tone="success">{v.source === 'setting' ? 'Bound' : 'Found'}</Badge>
           <IconButton icon="refresh" label="Refresh" tooltip="Read the board again" size="sm" variant="ghost" disabled={read(loading)} onPress={() => refresh()} />
@@ -276,13 +302,35 @@ function Board({ v }: { v: BoundView }) {
       <Text muted size="xs" truncate>
         {`${v.repo.slug ?? v.repo.name} · ${board.dir}`}
       </Text>
+      {screen ? <ScreenView board={board} screen={screen} slug={v.repo.slug} /> : <BoardList v={v} filters={filters} />}
+    </Stack>
+  )
+}
+
+function BoardList({ v, filters }: { v: BoundView; filters: Filters }) {
+  const board = v.board
+  return (
+    <Stack gap="md">
       <Counts counts={board.counts} total={board.total} />
+      <Row gap="xs" wrap>
+        <Button size="sm" variant="outline" icon="add" disabled={board.groups.length === 0} onPress={() => openScreen(board.dir, { kind: 'new-task' })}>
+          New task
+        </Button>
+        <Button size="sm" variant="outline" icon="layers" onPress={() => openScreen(board.dir, { kind: 'new-group' })}>
+          New group
+        </Button>
+      </Row>
+      <BoardOutcome dir={board.dir} />
       <BoardNotes v={v} />
       {board.total === 0 ? (
         <EmptyState
           icon="blocks"
           title="No tasks yet"
-          description="Add groups and tasks with the dispatch CLI (dispatch group add, dispatch task add). The board updates by itself."
+          description={
+            board.groups.length === 0
+              ? 'Add a group, then tasks in it, here or with the dispatch CLI. The board updates by itself.'
+              : 'Add a task here or with dispatch task add. The board updates by itself.'
+          }
         />
       ) : (
         <>
@@ -372,7 +420,7 @@ function Sections({ board, filters, slug }: { board: BoardData; filters: Filters
       {sections.map((section) => {
         const take = section.tasks.slice(0, Math.max(0, budget))
         budget -= take.length
-        return take.length > 0 ? <GroupBlock key={section.group.id || '-'} dir={board.dir} section={section} tasks={take} slug={slug} /> : null
+        return take.length > 0 ? <GroupBlock key={section.group.id || '-'} board={board} section={section} tasks={take} slug={slug} /> : null
       })}
       {shown > MAX_ROWS ? (
         <Text muted size="xs">
@@ -383,8 +431,8 @@ function Sections({ board, filters, slug }: { board: BoardData; filters: Filters
   )
 }
 
-function GroupBlock({ dir, section, tasks, slug }: { dir: string; section: GroupSection; tasks: TaskView[]; slug: string | null }) {
-  const key = `${dir}\n${section.group.id}`
+function GroupBlock({ board, section, tasks, slug }: { board: BoardData; section: GroupSection; tasks: TaskView[]; slug: string | null }) {
+  const key = `${board.dir}\n${section.group.id}`
   const title = section.group.prefix ? `${section.group.prefix} · ${section.group.name}` : section.group.name
   return (
     <Collapsible
@@ -394,17 +442,16 @@ function GroupBlock({ dir, section, tasks, slug }: { dir: string; section: Group
       onChange={(open) => set(collapsed, { ...read(collapsed), [key]: !open })}
     >
       <Stack gap="xs">
+        <GroupActions board={board} group={section.group.id} />
         {tasks.map((t) => (
-          <TaskRow key={t.id} task={t} slug={slug} />
+          <TaskRow key={t.id} board={board} task={t} slug={slug} />
         ))}
       </Stack>
     </Collapsible>
   )
 }
 
-const STATE_TONE = COUNT_TONE
-
-function TaskRow({ task, slug }: { task: TaskView; slug: string | null }) {
+function TaskRow({ board, task, slug }: { board: BoardData; task: TaskView; slug: string | null }) {
   const actor = actorLabel(task)
   const issue = issueLabel(task, slug)
   return (
@@ -412,12 +459,10 @@ function TaskRow({ task, slug }: { task: TaskView; slug: string | null }) {
       <Stack gap="xs">
         <Row gap="xs" align="center">
           <Code>{task.id}</Code>
-          <Text size="sm" weight="medium" truncate>
-            {task.title || '(no title)'}
-          </Text>
+          <Link onPress={() => openTask(board, task.id)}>{task.title || '(no title)'}</Link>
         </Row>
         <Row gap="xs" align="center" wrap>
-          <Badge tone={STATE_TONE[task.state] ?? 'neutral'}>{task.state}</Badge>
+          <StateBadge state={task.state} />
           {task.requiresReview ? <Badge tone="neutral">requires review</Badge> : null}
           {issue ? <Badge tone="accent">{issue}</Badge> : null}
           {task.commits > 0 ? (
