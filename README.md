@@ -4,12 +4,23 @@ An Orca plugin that brings [Dispatch](https://github.com/PabloMoralesEscandon/Di
 into an Orca sidebar panel. Dispatch stays the backend: the worker runs the `dispatch` CLI with
 `--json` in the board's directory and never touches `dispatch.json` itself (see [`docs/adr/`](docs/adr)).
 
-## What it does now (DO-03)
+## What it does now (DO-04)
 
-The **Dispatch** panel follows the focused workspace and shows its repo's board: name, repo path,
-board directory and task counts from `dispatch status --json`. A repo with no board gets a
-**Create board** form that runs `dispatch init <repo path>` in a directory you choose and binds it.
-The full board UI is DO-04.
+The **Dispatch** panel follows the focused workspace and shows its repo's board:
+
+- **Tasks grouped by Dispatch group**, in board order. Each row has the id, title, state,
+  `requires review`, the linked issue (`#12`), the commit count and the actor (`@agent` while
+  assigned, `by agent` once finished).
+- **Filters as in the TUI:** Show (not done (the default), all, ready, blocked, review, doing,
+  done, attention = ready/review/proposed), Group, Actor, and a search over id, title,
+  description, actors and issue. They are remembered across runs (group and actor per board).
+- **Live:** the board re-reads itself when `dispatch.json` changes, for example when an agent
+  runs `dispatch finish` (see [ADR 0006](docs/adr/0006-board-refresh.md)). Refresh reads it on demand.
+- **Read-only for now.** Starting, finishing and reviewing tasks from the panel is DO-05.
+
+A repo with no board gets a **Create board** form that runs `dispatch init <repo path>` in a
+directory you choose and binds it. Data comes from `dispatch list all --json` and
+`dispatch status --json` ([ADR 0007](docs/adr/0007-board-view.md)).
 
 Settings (Orca → Settings → Dispatch Orca):
 
@@ -28,7 +39,10 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | File | |
 |---|---|
 | `src/panel.tsx` | The components panel. |
-| `src/worker.ts` | `board.current` and `board.create` handlers. |
+| `src/filters.ts` | The board's filters, search and grouping (pure; the panel uses them). |
+| `src/worker.ts` | `board.current`, `board.create` and `board.watch` handlers. |
+| `src/board.ts` | Dispatch's task JSON → the board the panel draws. |
+| `src/watch.ts` | Watches `dispatch.json` in each shown board directory. |
 | `src/protocol.ts` | The panel ↔ worker contract. |
 | `src/dispatch.ts` | Runs `dispatch` with `--json` and an explicit cwd; parsed JSON or a typed error. |
 | `src/orca-cli.ts` | Runs `orca … --json`; resolves the binary from the app bundle. |
@@ -36,12 +50,13 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/bindings.ts` | Parses and edits the Boards setting. |
 | `src/run.ts` | The child-process runner both use. |
 | `src/node.d.ts` | The Node typings the plugin uses, so `tsc` needs no `@types/node`. |
+| `src/fixtures.ts` | Recorded `dispatch … --json` output for tests and check scenarios. |
 
 ## Develop
 
 ```sh
 orca plugin test .        # unit tests; worker tests use stub dispatch/orca binaries (src/test-stubs.ts)
-orca plugin check .       # renders the panel per scenario in src/panel.check.ts
+orca plugin check .       # renders the panel per scenario in src/panel.check.ts (empty, mixed, all-done, …)
 orca plugin validate .
 npx tsc -p .              # after `orca plugin types .`
 orca plugin dev watch .   # loads the folder into Orca, streams logs and reloads; Ctrl-C unloads
