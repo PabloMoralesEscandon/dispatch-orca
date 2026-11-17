@@ -121,8 +121,11 @@ export type TaskAction =
   | { kind: 'finish'; id: string }
   | { kind: 'review'; id: string }
   | { kind: 'unassign'; id: string }
-  | { kind: 'create'; group: string; title: string; description?: string; noReview?: boolean }
+  | { kind: 'create'; group: string; title: string; description?: string; noReview?: boolean; issue?: string }
   | { kind: 'edit'; id: string; title?: string; description?: string }
+  /** `issue` as the person typed it (`#12`, `12`, `owner/repo#12`, an issue URL); Dispatch validates it (ADR 0009). */
+  | { kind: 'link-issue'; id: string; issue: string }
+  | { kind: 'unlink-issue'; id: string }
   | { kind: 'move'; id: string; group: string }
   | { kind: 'delete'; id: string; force?: boolean }
   | { kind: 'dep-add'; dependency: string; dependent: string }
@@ -152,6 +155,8 @@ export type ActionResult = {
   reviewRequired: boolean | null
   previousAssignee: string | null
   force: boolean | null
+  /** The issue `task` links after the change, from the task Dispatch printed with the result; null for none. */
+  issue: IssueLink | null
   /** The command that ran: `dispatch start DE-01 --actor user --json`. */
   command: string
 }

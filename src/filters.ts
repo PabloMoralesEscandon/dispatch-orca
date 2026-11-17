@@ -125,7 +125,7 @@ export function actorLabel(task: TaskView): string | null {
 }
 
 /** `#12` for an issue in the board's own repo, else `owner/repo#12`. */
-export function issueLabel(task: TaskView, boardSlug: string | null): string | null {
+export function issueLabel(task: Pick<TaskView, 'issue'>, boardSlug: string | null): string | null {
   if (!task.issue) return null
   const same = boardSlug !== null && task.issue.repo.toLowerCase() === boardSlug.toLowerCase()
   return same ? `#${task.issue.number}` : `${task.issue.repo}#${task.issue.number}`

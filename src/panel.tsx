@@ -45,7 +45,7 @@ import {
   type StateFilter
 } from './filters.ts'
 import { requestError } from './actions.ts'
-import { BoardOutcome, GroupActions, isActing, openScreen, openTask, ScreenView, screenOf, setActionHooks, StateBadge, syncDetail } from './inspector.tsx'
+import { BoardOutcome, GroupActions, isActing, openIssue, openScreen, openTask, ScreenView, screenOf, setActionHooks, StateBadge, syncDetail } from './inspector.tsx'
 import type { BoardData, BoardView, StateCounts, TaskView, WorkspaceContext } from './protocol.ts'
 
 /** The focused workspace; undefined until the first `workspace.changed`. */
@@ -464,7 +464,7 @@ function TaskRow({ board, task, slug }: { board: BoardData; task: TaskView; slug
         <Row gap="xs" align="center" wrap>
           <StateBadge state={task.state} />
           {task.requiresReview ? <Badge tone="neutral">requires review</Badge> : null}
-          {issue ? <Badge tone="accent">{issue}</Badge> : null}
+          {issue && task.issue ? <IssueBadge dir={board.dir} label={issue} url={task.issue.url} /> : null}
           {task.commits > 0 ? (
             <Text size="xs" muted>
               {plural(task.commits, 'commit')}
@@ -483,6 +483,16 @@ function TaskRow({ board, task, slug }: { board: BoardData; task: TaskView; slug
         </Row>
       </Stack>
     </Box>
+  )
+}
+
+/** The `#12` badge, with a button that opens the issue (a failure shows with the board's outcome). */
+function IssueBadge({ dir, label, url }: { dir: string; label: string; url: string }) {
+  return (
+    <Row gap="none" align="center">
+      <Badge tone="accent">{label}</Badge>
+      <IconButton icon="open-external" label={`Open issue ${label}`} tooltip={url} size="xs" variant="ghost" onPress={() => openIssue(dir, 'board', url)} />
+    </Row>
   )
 }
 
