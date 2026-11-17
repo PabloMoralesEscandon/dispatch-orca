@@ -4,6 +4,61 @@ An Orca plugin that brings [Dispatch](https://github.com/PabloMoralesEscandon/Di
 into an Orca sidebar panel. Dispatch stays the backend: the worker runs the `dispatch` CLI with
 `--json` in the board's directory and never touches `dispatch.json` itself (see [`docs/adr/`](docs/adr)).
 
+## Install
+
+You need:
+
+- **Orca** 1.4.246 or newer (developed and tested on 1.4.256).
+- **The `dispatch` CLI** from [PabloMoralesEscandon/Dispatch](https://github.com/PabloMoralesEscandon/Dispatch),
+  built as its README says. It must be on your login PATH, or its path must be set in the plugin's settings. Any build
+  reads the board; actions, issue links and Run with agent need the recent builds listed under
+  [What it does now](#what-it-does-now-do-07).
+- **Read access to this repository**, which is private. Orca clones it with the Git credentials of
+  the machine it runs on (`gh auth setup-git`, osxkeychain, Git Credential Manager or an SSH agent),
+  and never prompts. Without them, install fails with `git_auth_failed`.
+
+```sh
+orca plugin install PabloMoralesEscandon/dispatch-orca
+```
+
+The first run stops with `approval_required`. It lists the access below and prints the same
+command with `--approve <fingerprint>`. Read the list, then run that command as printed. There is
+no version tag yet, so Orca installs `main`, pinned to its current commit; `orca plugin update
+<key>` (the key `orca plugin list` shows) moves to the newest commit. Then open the **Dispatch**
+panel in the right sidebar and bind a board (below).
+
+## Access and approvals
+
+`orca plugin inspect .` shows what the plugin asks for:
+
+| Grant | What it is used for |
+|---|---|
+| `trusted-worker` execution | The worker is a separate Node.js process on the Orca host, with **your user account's access to that machine**. It needs that to run `dispatch`, `orca` and `git` ([ADR 0001](docs/adr/0001-cli-backed-architecture.md)). |
+| `settings:own` | Reads the Boards and binary settings; Create board adds a Boards line. |
+| `storage:own` | Keeps each agent run's terminal with its task, for DO-08 ([ADR 0010](docs/adr/0010-run-with-agent.md)). |
+| `workspace:read` | The focused workspace's name, branch and terminals, to find its repo ([ADR 0005](docs/adr/0005-board-binding.md)), and workspace created/removed events. |
+
+With that access, the plugin only:
+
+- runs `dispatch` in a bound board's directory: `list all`, `status` and `show` to read (when the
+  panel opens, on Refresh, and when `dispatch.json` changes); `init` from Create board; and the
+  mutations of the action you press, as actor `user` ([ADR 0008](docs/adr/0008-panel-actions.md)).
+  Run with agent adds `workspace adopt` and `start` as the agent, and to undo a run that failed
+  part-way, `unassign` and `workspace remove` ([ADR 0010](docs/adr/0010-run-with-agent.md)). It never
+  writes `dispatch.json` itself;
+- runs `orca repo list`, `orca worktree list` and `orca terminal list` (read-only, `--json`);
+- when you press Run with agent: `orca worktree create` and `orca agent launch`, which starts the
+  agent you chose in a new worktree, where it works with that agent's own access. To undo a failed
+  run, `orca terminal close`, `orca terminal show`, `git status --porcelain` in the new worktree and
+  `orca worktree rm --delete-branch`, but only for a worktree the run created and left clean;
+- watches `dispatch.json` in the board directories the panel shows.
+
+The approval fingerprint is bound to the plugin's version, files and access. An update from the
+same repository that asks for no new access keeps its approval. One that asks for more stops with
+`approval_required` and leaves the running version in place until you approve it. Re-enabling a
+disabled plugin (`orca plugin enable`) and loading a development folder (`orca plugin dev load`)
+also need `--approve`.
+
 ## What it does now (DO-07)
 
 The **Dispatch** panel follows the focused workspace and shows its repo's board, titled with the
@@ -97,17 +152,66 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/fixtures-actions.ts` | Recorded mutation results and errors (Dispatch#10 build), and the old build's refusals. |
 | `src/fixtures-issues.ts` | Recorded issue link, unlink and refusal output (Dispatch#1 build), and the old build's refusals. |
 | `src/fixtures-run.ts` | Recorded `workspace adopt`/`start`/`unassign`/`workspace remove` and orca worktree, reference, agent launch and terminal output. |
+| `src/test-stubs.ts` | Test sandboxes: a temp directory with copies of the `test/bin` stubs. |
+| `test/bin/dispatch`, `test/bin/orca` | Stand-in binaries the tests run (copied per sandbox); run from `test/bin` itself, a tripwire. |
+| `test/run.sh` | `orca plugin validate`, `test` and `check`, failing if a test reaches `dispatch` or `orca` on PATH. |
+| `.github/workflows/ci.yml` | CI ([ADR 0011](docs/adr/0011-ci.md)). |
 
-## Develop
+## Develop and test
+
+Orca transpiles the sources on load, so there is no build step. `spike/` is the DO-02 experiment
+plugin (`local.dispatch-orca-spike`), kept for reference; its test runs with the others.
+
+### Tests
 
 ```sh
-orca plugin test .        # unit tests; worker tests use stub dispatch/orca binaries (src/test-stubs.ts)
+test/run.sh               # orca plugin validate, test and check, exactly as CI runs them
+```
+
+`test/run.sh` uses `orca` from PATH, or the CLI named in `DISPATCH_ORCA_CLI`. The three steps can also
+run one at a time:
+
+```sh
+orca plugin validate .    # the manifest and files, as Orca loads them
+orca plugin test .        # every *.test.ts(x), spike/ included
 orca plugin check .       # renders the panel per scenario in src/panel.check.ts (empty, mixed, inspector, linked-task, run-ready, run-sequence, …)
-orca plugin validate .
-npx tsc -p .              # after `orca plugin types .`
-orca plugin dev watch .   # loads the folder into Orca, streams logs and reloads; Ctrl-C unloads
+```
+
+They run on this machine and do not need the Orca app running. Tests run on `node` from PATH when
+it is 20.6 or newer, else on Orca's own Node (24.22.1 in Orca 1.4.256), so no Node install is
+needed.
+
+The tests never touch a real board or the running Orca. Each worker test gets a sandbox
+(`src/test-stubs.ts`): a temp directory with copies of `test/bin/dispatch` and `test/bin/orca`,
+which it names in the plugin's settings. `test/run.sh` also puts `test/bin` first on PATH. Run
+from there, those scripts refuse and the run fails, so a test that falls back to `dispatch` or
+`orca` by name cannot pass. Plain `orca plugin test .` does not have that check.
+
+### Type-check
+
+```sh
+orca plugin types .                          # writes .orca/types (Git ignores it); again after updating Orca
+npx --package=typescript@5.9.3 -- tsc -p .   # needs Node on PATH
+```
+
+Without Node, run the compiler on Orca's own Node, from an unpacked `typescript-5.9.3.tgz` from npm:
+
+```sh
+ELECTRON_RUN_AS_NODE=1 /Applications/Orca.app/Contents/MacOS/Orca <unpacked>/package/lib/tsc.js -p .
+```
+
+### In Orca
+
+```sh
+orca plugin dev watch .   # loads the folder into Orca (asks for --approve), streams logs and reloads; Ctrl-C unloads
 orca plugin dev request . board.current --data '{"context":{"branch":"main","displayName":"main","terminals":[]}}'
 ```
 
-Orca transpiles the sources on load, so there is no build step. `spike/` is the DO-02 experiment
-plugin (`local.dispatch-orca-spike`), kept for reference.
+### CI
+
+GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs on every push and pull
+request, on Ubuntu 24.04. It unpacks the orca CLI from Orca 1.4.256's Linux `.deb` (checked against a
+pinned sha512), writes the typings, type-checks with TypeScript 5.9.3 on Node 24.22.1 (Orca's own
+Node version), and runs `test/run.sh`. It does not cover the real Orca app (loading, approval,
+drawing the panel), the real `dispatch` and `orca` CLIs, macOS or Windows. The full list, and how
+to bump the Orca version, is in [ADR 0011](docs/adr/0011-ci.md).
