@@ -47,6 +47,7 @@ import {
 import { requestError } from './actions.ts'
 import { BoardOutcome, GroupActions, isActing, openIssue, openScreen, openTask, ScreenView, screenOf, setActionHooks, StateBadge, syncDetail } from './inspector.tsx'
 import type { BoardData, BoardView, StateCounts, TaskView, WorkspaceContext } from './protocol.ts'
+import { onRunProgress } from './run-panel.tsx'
 
 /** The focused workspace; undefined until the first `workspace.changed`. */
 const context = atom<WorkspaceContext | null | undefined>(undefined)
@@ -200,6 +201,7 @@ export function setup(ctx: PanelContext): void {
       else void refresh({ reuse: true })
     })
   )
+  ctx.subscriptions.push(plugin.on('run.progress', onRunProgress))
   setActionHooks({ applied: applyBoard })
   const timer = setInterval(() => {
     if (read(ctx.visible)) void checkStamp()
@@ -302,7 +304,7 @@ function Board({ v }: { v: BoundView }) {
       <Text muted size="xs" truncate>
         {`${v.repo.slug ?? v.repo.name} · ${board.dir}`}
       </Text>
-      {screen ? <ScreenView board={board} screen={screen} slug={v.repo.slug} /> : <BoardList v={v} filters={filters} />}
+      {screen ? <ScreenView board={board} screen={screen} slug={v.repo.slug} repoId={v.repo.id} /> : <BoardList v={v} filters={filters} />}
     </Stack>
   )
 }

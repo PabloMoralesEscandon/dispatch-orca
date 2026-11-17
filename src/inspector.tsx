@@ -29,7 +29,9 @@ import {
   type OrcaNode
 } from 'orca'
 import { ACTION_LABELS, actionArgs, actionErrorTitle, describeResult, issueRef, offeredActions, requestError } from './actions.ts'
+import { acting, applied, isActing, scopeKey } from './acting.ts'
 import { issueLabel } from './filters.ts'
+import { RunSection } from './run-panel.tsx'
 import type { ActionAnswer, ActionError, BoardData, TaskAction, TaskDetail, TaskView, ViewError } from './protocol.ts'
 
 /** What the board area shows instead of the task list, per board directory. */
@@ -61,8 +63,6 @@ const outcomes = atom<Record<string, Outcome>>('outcomes', {})
 export type FormDraft = { values: Record<string, string>; flags?: Record<string, boolean>; error?: ActionError | null }
 export const formDrafts = atom<Record<string, FormDraft>>('formDrafts', {}, { persist: 'plugin' })
 
-/** The `<dir>\n<scope>` of the action running now; one at a time. */
-const acting = atom<string | null>('acting', null)
 const confirming = atom<{ dir: string; id: string; force: boolean } | null>('confirmDelete', null)
 /** The dependency picked in the inspector's Add dependency select, per `<dir>\n<id>`. */
 const depPick = atom<Record<string, string>>('depPick', {})
@@ -71,18 +71,9 @@ const movePick = atom<Record<string, string>>('movePick', {})
 /** How many history entries the inspector lists, newest first. */
 export const HISTORY_SHOWN = 20
 
-/** What the panel does with an action's answer; set by the panel's setup. */
-export type ActionHooks = { applied: (board: BoardData | null) => void }
-let hooks: ActionHooks = { applied: () => {} }
-export function setActionHooks(next: ActionHooks): void {
-  hooks = next
-}
+export { isActing, setActionHooks, type ActionHooks } from './acting.ts'
 
-export function isActing(): boolean {
-  return read(acting) !== null
-}
-
-const key = (dir: string, scope: string) => `${dir}\n${scope}`
+const key = scopeKey
 
 export function screenOf(dir: string): Screen | null {
   return read(screens)[dir] ?? null
@@ -153,7 +144,7 @@ async function send(dir: string, scope: string, action: TaskAction): Promise<Act
     return { ok: false, error: requestError(e) }
   } finally {
     set(acting, null)
-    hooks.applied(board)
+    applied(board)
   }
 }
 
@@ -323,7 +314,7 @@ function BackButton({ dir }: { dir: string }) {
   )
 }
 
-export function Inspector({ board, id, slug }: { board: BoardData; id: string; slug: string | null }) {
+export function Inspector({ board, id, slug, repoId = null }: { board: BoardData; id: string; slug: string | null; repoId?: string | null }) {
   const d = read(detail)
   const mine = d && d.dir === board.dir && d.id === id ? d : null
   const row = board.tasks.find((t) => t.id === id) ?? null
@@ -343,7 +334,7 @@ export function Inspector({ board, id, slug }: { board: BoardData; id: string; s
         <Code>{id}</Code> {title || '(no title)'}
       </Heading>
       {task ? (
-        <TaskBody board={board} task={task} slug={slug} />
+        <TaskBody board={board} task={task} slug={slug} repoId={repoId} />
       ) : mine?.status === 'error' && mine.error ? (
         <ErrorCallout error={mine.error}>
           <Row gap="xs">
@@ -359,7 +350,7 @@ export function Inspector({ board, id, slug }: { board: BoardData; id: string; s
   )
 }
 
-function TaskBody({ board, task, slug }: { board: BoardData; task: TaskDetail; slug: string | null }) {
+function TaskBody({ board, task, slug, repoId }: { board: BoardData; task: TaskDetail; slug: string | null; repoId: string | null }) {
   const dir = board.dir
   const scope = `task:${task.id}`
   const offered = offeredActions(task)
@@ -393,6 +384,7 @@ function TaskBody({ board, task, slug }: { board: BoardData; task: TaskDetail; s
         <HasDependentsFix dir={dir} id={task.id} />
       </OutcomeNote>
       <DeleteConfirm board={board} task={task} />
+      <RunSection board={board} task={task} repoId={repoId} />
 
       {task.description ? (
         <Text size="sm">{task.description}</Text>
@@ -907,10 +899,10 @@ export function BoardOutcome({ dir }: { dir: string }) {
   return <OutcomeNote dir={dir} scope="board" />
 }
 
-export function ScreenView({ board, screen, slug }: { board: BoardData; screen: Screen; slug: string | null }) {
+export function ScreenView({ board, screen, slug, repoId = null }: { board: BoardData; screen: Screen; slug: string | null; repoId?: string | null }) {
   switch (screen.kind) {
     case 'task':
-      return <Inspector board={board} id={screen.id} slug={slug} />
+      return <Inspector board={board} id={screen.id} slug={slug} repoId={repoId} />
     case 'edit':
       return <EditTaskForm board={board} id={screen.id} />
     case 'new-task':
