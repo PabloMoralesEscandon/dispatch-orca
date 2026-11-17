@@ -1,0 +1,306 @@
+// "Run with agent" (DO-07, ADR 0010): one ready task, one agent, one Orca worktree. Every step is a
+// CLI call with --json: `orca worktree create` (with the task's issue), `orca reference add`,
+// `dispatch workspace adopt --external orca:<id>`, `dispatch start --actor <agent>` and
+// `orca agent launch --prompt <brief>` (ADR 0002: never the host's agent.launch, which drops the
+// prompt). When a step fails, what the run did is undone in reverse and the answer says what was
+// undone: the agent's terminal is closed, the task unassigned, the workspace record removed, and
+// the worktree removed only if this run created it and it is clean.
+import path from 'node:path'
+import { realpath } from 'node:fs/promises'
+import { ACTOR } from './actions.ts'
+import { parseTask } from './board.ts'
+import { slugFromCanonicalKey } from './bindings.ts'
+import {
+  dispatchKnowsAdopt,
+  dispatchListAll,
+  dispatchShow,
+  runMutation,
+  runMutationDocument,
+  type DispatchError,
+  type DispatchOptions
+} from './dispatch.ts'
+import { runOrca, type OrcaError, type OrcaResult } from './orca-cli.ts'
+import type { AgentRun, RollbackStep, RunError, RunRequest, RunStep } from './protocol.ts'
+import type { RepoRow } from './resolve.ts'
+import { expandHome, runProcess } from './run.ts'
+import {
+  agentBrief,
+  externalIdFor,
+  isRunAgent,
+  parseCreatedWorktree,
+  parseLaunch,
+  PROMPT_DELIVERED,
+  RUN_AGENTS,
+  runWorktreeName,
+  shellQuote,
+  type CreatedWorktree
+} from './run-plan.ts'
+import { referenceAddArgs, worktreeCreateArgs } from './worktree.ts'
+
+export type RunDeps = {
+  /** The `dispatchPath` setting, as given. */
+  dispatchBin: string
+  orcaBin: string
+  log: (message: string) => void
+  /** Called as each step begins, for the panel's progress line. */
+  progress: (step: RunStep) => void
+  now?: () => number
+}
+
+export type RunOutcome = { ok: true; run: AgentRun } | { ok: false; error: RunError; rollback: RollbackStep[] }
+
+/** Task ids as `actionArgs` accepts them: never read as an option. */
+const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+/** Creating a worktree can run the repo's setup hooks; launching waits for the agent to be ready. */
+const CREATE_TIMEOUT_MS = 180_000
+const LAUNCH_TIMEOUT_MS = 120_000
+
+export async function runTask(req: RunRequest, deps: RunDeps): Promise<RunOutcome> {
+  const { dir, id, agent, repoId } = req
+  const sequence = req.sequence === true
+  const opts: DispatchOptions = { bin: deps.dispatchBin, cwd: dir }
+  const orca: OrcaRunner = (args, timeoutMs = 30_000) => runOrca<unknown>(args, { bin: deps.orcaBin, timeoutMs })
+  const fail = (step: RunStep, error: Omit<RunError, 'step'>, rollback: RollbackStep[] = []): RunOutcome => {
+    deps.log(`run ${id} with ${agent}: ${step} failed: ${error.code}${rollback.length ? `; rolled back ${rollback.map((r) => `${r.step}=${r.ok ? 'ok' : 'no'}`).join(', ')}` : ''}`)
+    return { ok: false, error: { ...error, step }, rollback }
+  }
+
+  // --- Check: nothing is created until the request, the task, Dispatch and the repo all hold. ---
+  deps.progress('check')
+  if (!ID.test(id)) return fail('check', { code: 'invalid_action', message: `Not a valid task id: ${id}` })
+  if (!isRunAgent(agent)) return fail('check', { code: 'invalid_action', message: `Pick one of ${RUN_AGENTS.join(', ')}; not ${agent}.` })
+  const shown = await dispatchShow(id, opts)
+  if (!shown.ok) return fail('check', fromDispatch(shown.error))
+  const raw = shown.value.tasks[0]
+  const task = parseTask(raw)
+  if (!task) return fail('check', { code: 'bad_output', message: `dispatch show ${id} --json printed no task.`, command: `dispatch show ${id} --json` })
+  if (task.state !== 'ready' || task.assignedTo || task.workspace)
+    return fail('check', {
+      code: 'invalid_state',
+      message: `${id} is ${task.state}${task.assignedTo ? `, assigned to ${task.assignedTo}` : ''}${task.workspace ? `, with a workspace for ${task.workspace.actor}` : ''}. Only a ready, unassigned task without a workspace can be run with an agent.`,
+      taskId: id
+    })
+  const adoptable = await dispatchKnowsAdopt(opts)
+  if (!adoptable.ok) return fail('check', fromDispatch(adoptable.error))
+  if (!adoptable.value)
+    return fail('check', {
+      code: 'adopt_unsupported',
+      message: `This dispatch (${deps.dispatchBin}) cannot record a worktree Orca made: it has no "workspace adopt" (PabloMoralesEscandon/Dispatch#4). Update Dispatch to a build from its master branch. Nothing was changed.`,
+      command: 'dispatch workspace --help'
+    })
+  const listed = await orca(['repo', 'list'])
+  if (!listed.ok) return fail('check', fromOrca(listed.error, 'Could not list Orca repos'))
+  const rows = (listed.value as { repos?: RepoRow[] } | null)?.repos ?? []
+  const repo = rows.find((r) => r.id === repoId)
+  if (!repo) return fail('check', { code: 'unknown_repo', message: `Orca does not list repo ${repoId}.`, command: 'orca repo list --json' })
+  const boardRepo = path.resolve(dir, shown.value.board.repo_path)
+  if (!(await samePath(boardRepo, repo.path)))
+    return fail('check', { code: 'board_mismatch', message: `The board records ${boardRepo}, not ${repo.path}: its worktrees could not be adopted.` })
+  const plan = worktreeCreateArgs({
+    repoId,
+    name: runWorktreeName(agent, id),
+    issue: task.issue,
+    repoSlug: slugFromCanonicalKey(repo.gitRemoteIdentity?.canonicalKey ?? null)
+  })
+  if (!plan.ok) return fail('check', { code: 'invalid_action', message: plan.message })
+
+  // --- Act, keeping what has to be undone. ---
+  const done: Done = { worktree: null, workspace: null, started: false, terminal: null }
+  const undo = () => rollback(done, { id, repoPath: repo.path, opts, orca })
+
+  deps.progress('worktree')
+  const created = await orca(plan.create, CREATE_TIMEOUT_MS)
+  if (!created.ok) return fail('worktree', fromOrca(created.error, 'Orca could not create the worktree'))
+  const worktree = parseCreatedWorktree(created.value)
+  if (!worktree)
+    return fail('worktree', {
+      code: 'bad_output',
+      message: 'orca worktree create answered without a worktree id and path. Look for the new worktree in Orca and remove it if it is there.',
+      command: orcaCommand(plan.create)
+    })
+  done.worktree = worktree
+  deps.log(`run ${id}: created worktree ${worktree.id}`)
+
+  if (plan.attach) {
+    deps.progress('reference')
+    const attached = await orca(referenceAddArgs(plan.attach, worktree.id))
+    if (!attached.ok) return fail('reference', fromOrca(attached.error, 'Orca could not attach the issue to the worktree'), await undo())
+  }
+
+  deps.progress('adopt')
+  const external = externalIdFor(worktree)
+  const adopted = await runMutationDocument(
+    ['workspace', 'adopt', id, '--actor', agent, '--path', worktree.path, ...(sequence ? ['--sequence'] : []), ...(external ? ['--external', external] : [])],
+    opts
+  )
+  if (!adopted.ok) return fail('adopt', fromDispatch(adopted.error), await undo())
+  const record = workspaceRecord(adopted.value.doc, adopted.value.result.task ?? id)
+  done.workspace = record.id
+
+  deps.progress('start')
+  const started = await runMutation(['start', id, '--actor', agent], opts)
+  if (!started.ok) return fail('start', fromDispatch(started.error), await undo())
+  done.started = true
+
+  // The brief names the chain's later tasks with their titles; only a sequence needs the read.
+  const later = record.tasks.filter((t) => t !== id)
+  const titles = new Map<string, string>()
+  if (later.length > 0) {
+    const all = await dispatchListAll(opts)
+    if (all.ok) for (const t of all.value.tasks.map(parseTask)) if (t) titles.set(t.id, t.title)
+  }
+  const brief = agentBrief({
+    agent,
+    task: { id, title: task.title, description: fullDescription(raw), issue: task.issue },
+    dispatch: dispatchCommand(deps.dispatchBin),
+    boardDir: dir,
+    worktree: { path: worktree.path, branch: worktree.branch || worktree.name },
+    next: later.map((t) => ({ id: t, title: titles.get(t) ?? '' })),
+    reviewGate: record.reviewGate
+  })
+
+  deps.progress('launch')
+  const launchArgs = ['agent', 'launch', '--agent', agent, '--surface', 'terminal', '--worktree', `id:${worktree.id}`, '--prompt', brief]
+  const launched = await orca(launchArgs, LAUNCH_TIMEOUT_MS)
+  if (!launched.ok) return fail('launch', fromOrca({ ...launched.error, command: LAUNCH_COMMAND(agent, worktree.id) }, `Orca could not start ${agent}`), await undo())
+  const l = parseLaunch(launched.value)
+  done.terminal = l.handle
+  if (!l.handle || (l.kind !== null && l.kind !== 'terminal'))
+    return fail('launch', { code: 'bad_output', message: `orca agent launch did not answer with the agent's terminal (outcome ${l.kind ?? 'missing'}).`, command: LAUNCH_COMMAND(agent, worktree.id) }, await undo())
+  if (l.outcome !== PROMPT_DELIVERED)
+    return fail(
+      'launch',
+      {
+        code: 'prompt_not_delivered',
+        message: `Orca started ${agent} in ${l.handle} but did not hand it the brief (prompt outcome: ${l.outcome ?? 'none'}).`,
+        command: LAUNCH_COMMAND(agent, worktree.id)
+      },
+      await undo()
+    )
+
+  const run: AgentRun = {
+    dir,
+    taskId: id,
+    agent,
+    worktree: { id: worktree.id, path: worktree.path, branch: worktree.branch, name: worktree.name },
+    workspace: record.id,
+    externalId: external,
+    terminal: l.handle,
+    tasks: record.tasks,
+    reviewGate: record.reviewGate,
+    issueUrl: task.issue?.url ?? null,
+    prompt: { delivery: l.delivery, outcome: l.outcome },
+    startedAt: (deps.now ?? Date.now)()
+  }
+  deps.log(`run ${id}: ${agent} in ${l.handle}, worktree ${worktree.path}${record.tasks.length > 1 ? `, sequence ${record.tasks.join(' ')}` : ''}`)
+  return { ok: true, run }
+}
+
+/** `orca agent launch …` without the brief, which is long and already in the panel's answer. */
+const LAUNCH_COMMAND = (agent: string, worktreeId: string) =>
+  `orca agent launch --agent ${agent} --surface terminal --worktree id:${worktreeId} --prompt <brief> --json`
+
+type OrcaRunner = (args: string[], timeoutMs?: number) => Promise<OrcaResult<unknown>>
+
+type Done = { worktree: CreatedWorktree | null; workspace: string | null; started: boolean; terminal: string | null }
+
+/**
+ * Undoes what `done` says happened, newest first. Each step runs even if an earlier one failed, and
+ * reports itself. The worktree goes only when this run created it, it is not the repo itself, and
+ * `git status --porcelain` there prints nothing; otherwise it stays and the answer says why.
+ */
+async function rollback(
+  done: Done,
+  ctx: { id: string; repoPath: string; opts: DispatchOptions; orca: OrcaRunner }
+): Promise<RollbackStep[]> {
+  const steps: RollbackStep[] = []
+  const { id, opts, orca } = ctx
+  if (done.terminal) {
+    const args = ['terminal', 'close', '--terminal', done.terminal]
+    const r = await orca(args)
+    steps.push({ step: 'close-terminal', ok: r.ok, message: r.ok ? `Closed the agent's terminal ${done.terminal}.` : `Could not close the agent's terminal ${done.terminal}: ${r.error.message}`, command: orcaCommand(args) })
+  }
+  if (done.started) {
+    const args = ['unassign', id, '--actor', ACTOR]
+    const r = await runMutation(args, opts)
+    steps.push({ step: 'unassign', ok: r.ok, message: r.ok ? `Unassigned ${id}; it is ready again.` : `Could not unassign ${id}: ${r.error.message}`, command: dispatchCommandLine(args) })
+  }
+  if (done.workspace) {
+    const args = ['workspace', 'remove', done.workspace]
+    const r = await runMutation(args, opts)
+    steps.push({ step: 'unadopt', ok: r.ok, message: r.ok ? `Removed Dispatch's workspace record ${done.workspace}.` : `Could not remove Dispatch's workspace record ${done.workspace}: ${r.error.message}`, command: dispatchCommandLine(args) })
+  }
+  if (done.worktree) steps.push(await removeWorktree(done.worktree, ctx.repoPath, orca))
+  return steps
+}
+
+async function removeWorktree(
+  wt: CreatedWorktree,
+  repoPath: string,
+  orca: OrcaRunner
+): Promise<RollbackStep> {
+  const args = ['worktree', 'rm', '--worktree', `id:${wt.id}`, '--delete-branch']
+  const keep = (why: string): RollbackStep => ({ step: 'remove-worktree', ok: false, message: `Left the worktree ${wt.path} in place: ${why}`, command: null })
+  if (!path.isAbsolute(wt.path) || (await samePath(wt.path, repoPath))) return keep('it is not a worktree this run can remove.')
+  const status = await runProcess('git', ['status', '--porcelain'], { cwd: wt.path, timeoutMs: 15_000 })
+  if (status.kind !== 'exit' || status.code !== 0)
+    return keep(`could not check that it is clean (${status.kind === 'exit' ? status.stderr.trim() || `git exited ${status.code}` : status.kind}).`)
+  if (status.stdout.trim() !== '') return keep('it has changes (git status is not clean). Remove it in Orca when you no longer need them.')
+  const r = await orca(args, 60_000)
+  return r.ok
+    ? { step: 'remove-worktree', ok: true, message: `Removed the worktree ${wt.name || wt.path}.`, command: orcaCommand(args) }
+    : { step: 'remove-worktree', ok: false, message: `Could not remove the worktree ${wt.path}: ${r.error.message}`, command: orcaCommand(args) }
+}
+
+/** The adopted record from `workspace adopt --json`: its id and, with `--sequence`, the chain it covers. */
+function workspaceRecord(doc: Record<string, unknown>, fallback: string): { id: string; tasks: string[]; reviewGate: string | null } {
+  const list = Array.isArray(doc.workspaces) ? doc.workspaces : []
+  const ws = list.find((w): w is Record<string, unknown> => typeof w === 'object' && w !== null) ?? {}
+  const result = typeof doc.result === 'object' && doc.result !== null ? (doc.result as Record<string, unknown>) : {}
+  const id = typeof result.workspace === 'string' ? result.workspace : typeof ws.id === 'string' ? ws.id : fallback
+  const seq = Array.isArray(ws.sequence_tasks) ? ws.sequence_tasks.filter((t): t is string => typeof t === 'string') : []
+  return { id, tasks: seq.length > 0 ? seq : [fallback], reviewGate: typeof ws.review_gate === 'string' ? ws.review_gate : null }
+}
+
+/** The task's description in full (the board's parse shortens it). */
+function fullDescription(raw: unknown): string {
+  const d = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>).description : null
+  return typeof d === 'string' ? d : ''
+}
+
+/** How the brief spells the dispatch command: as the setting says, `~` expanded, quoted when needed. */
+export function dispatchCommand(setting: string): string {
+  const bin = setting.trim() || 'dispatch'
+  return shellQuote(bin.includes('/') ? expandHome(bin) : bin)
+}
+
+function dispatchCommandLine(args: string[]): string {
+  return ['dispatch', ...args, '--json'].join(' ')
+}
+
+function orcaCommand(args: string[]): string {
+  return ['orca', ...args, '--json'].join(' ')
+}
+
+/** Dispatch's own code when it refused, else the plugin's (`not_installed`, `busy`, …), as `board.act` reports them. */
+function fromDispatch(e: DispatchError): Omit<RunError, 'step'> {
+  return { code: e.reason ?? e.code, message: e.message, command: e.command, ...(e.reason || !e.stderr ? {} : { detail: e.stderr }), taskId: e.taskId ?? null }
+}
+
+/** Orca's own code when it gave one (`selector_not_found`, `repo_not_found`, …), else the plugin's (`orca_not_found`, …). */
+function fromOrca(e: OrcaError, what: string): Omit<RunError, 'step'> {
+  const message = e.code === 'orca_not_found' ? e.message : `${what}: ${e.message}`
+  return { code: e.orcaCode ?? e.code, message, command: e.command }
+}
+
+async function samePath(a: string, b: string): Promise<boolean> {
+  const canonical = async (p: string) => {
+    try {
+      return await realpath(p)
+    } catch {
+      return path.resolve(p)
+    }
+  }
+  return (await canonical(a)) === (await canonical(b))
+}
+

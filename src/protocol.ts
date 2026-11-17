@@ -176,6 +176,50 @@ export type ActionAnswer =
 
 export type TaskDetailAnswer = { ok: true; task: TaskDetail; stamp: string | null } | { ok: false; error: ViewError }
 
+/** "Run with agent" on a ready task (DO-07, ADR 0010): `repoId` is the Orca repo the board is bound to. `agent` is one of `RUN_AGENTS` (src/brief.ts). */
+export type RunRequest = { dir: string; repoId: string; id: string; agent: string; sequence?: boolean }
+
+/** The steps of a run, in order; an error names the one that failed. */
+export type RunStep = 'check' | 'worktree' | 'reference' | 'adopt' | 'start' | 'launch'
+
+/** One thing a failed run undid, or tried to. */
+export type RollbackStep = {
+  step: 'close-terminal' | 'unassign' | 'unadopt' | 'remove-worktree'
+  /** False when it failed or was skipped on purpose (a worktree with changes is left in place). */
+  ok: boolean
+  /** What happened, in a sentence. */
+  message: string
+  command: string | null
+}
+
+/** A started run: what the panel shows and what DO-08 keeps watching. */
+export type AgentRun = {
+  dir: string
+  taskId: string
+  agent: string
+  worktree: { id: string; path: string; branch: string; name: string }
+  /** The Dispatch workspace record (`workspace adopt`), normally the task id. */
+  workspace: string
+  /** The `--external` value Dispatch stores, or null when adopt ran without one. */
+  externalId: string | null
+  /** The agent's terminal (`result.outcome.handle` of `orca agent launch`). */
+  terminal: string
+  /** `--sequence`: the chain the worktree covers, the task itself first; else just the task. */
+  tasks: string[]
+  reviewGate: string | null
+  issueUrl: string | null
+  /** How Orca reported the brief's delivery (`result.prompt`). */
+  prompt: { delivery: string | null; outcome: string }
+  /** Unix milliseconds. */
+  startedAt: number
+}
+
+export type RunError = ActionError & { step: RunStep }
+
+export type RunAnswer =
+  | { ok: true; run: AgentRun; board: BoardData | null }
+  | { ok: false; error: RunError; rollback: RollbackStep[]; board: BoardData | null }
+
 export type BoardView =
   /** No workspace is focused. */
   | { state: 'no-workspace' }
@@ -222,6 +266,12 @@ declare module 'orca' {
     'board.act': { input: { dir: string; action: TaskAction }; output: ActionAnswer }
     /** `dispatch show <id> --json` in `dir`: the task in full, for the inspector. */
     'task.show': { input: { dir: string; id: string }; output: TaskDetailAnswer }
+    /**
+     * Runs a ready task with an agent (ADR 0010): an Orca worktree with the task's issue, `dispatch
+     * workspace adopt` and `start` as the agent, then `orca agent launch` with the brief. A failure
+     * undoes what was done and says what it undid.
+     */
+    'task.run': { input: RunRequest; output: RunAnswer }
   }
   interface PluginPanelEvents {
     /**
@@ -231,5 +281,7 @@ declare module 'orca' {
      * already showing that stamp (the one whose action caused it) has nothing to read.
      */
     'board.changed': { reason: 'settings' } | { reason: 'disk'; dir: string; stamp?: string | null }
+    /** The step a `task.run` is on, so the panel can say what it is waiting for. */
+    'run.progress': { dir: string; id: string; step: RunStep }
   }
 }

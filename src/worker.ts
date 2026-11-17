@@ -2,7 +2,8 @@
 // finds its Orca repo with the orca CLI, looks up the repo's board in the Boards setting, and reads
 // it with `dispatch list all --json` and `dispatch status --json`. It watches the board's
 // dispatch.json and tells the panel when it changes (ADR 0006). The panel's actions run one
-// `dispatch … --json` mutation each, as actor `user` (ADR 0008). Orca transpiles this file on load.
+// `dispatch … --json` mutation each, as actor `user` (ADR 0008). "Run with agent" gives a ready task
+// an Orca worktree and a launched agent (src/run-task.ts, ADR 0010). Orca transpiles this file on load.
 import type { OrcaWorkerApi } from 'orca/worker'
 import { mkdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
@@ -22,9 +23,12 @@ import { resolveOrcaBin, runOrca, type OrcaError } from './orca-cli.ts'
 import type {
   ActionAnswer,
   ActionError,
+  AgentRun,
   BoardData,
   BoardView,
   RepoSummary,
+  RunAnswer,
+  RunRequest,
   TaskAction,
   TaskDetailAnswer,
   ViewError,
@@ -32,12 +36,17 @@ import type {
 } from './protocol.ts'
 import { matchWorkspace, type RepoRow, type TerminalRow, type WorktreeRow } from './resolve.ts'
 import { expandHome } from './run.ts'
+import { runTask } from './run-task.ts'
 import { BoardWatchers, boardStamp } from './watch.ts'
 
 type Config = { boards: string; dispatchPath: string; orcaPath: string }
 type Repo = RepoSummary & { canonicalKey: string | null }
 
 const REPO_CACHE_MS = 30_000
+/** Plugin storage key of the runs this plugin started, by `<dir>\n<task id>` (for DO-08). */
+export const RUNS_KEY = 'runs'
+/** How many runs storage keeps; the oldest go first. */
+const RUNS_LIMIT = 100
 /** How many focused contexts the worker remembers the repo of, for `board.current` with `reuse`. */
 const RESOLVED_LIMIT = 32
 
@@ -237,6 +246,49 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ok: true, task, stamp }
   }
 
+  /**
+   * Runs a ready task with an agent (ADR 0010). The board is read again either way, since a run
+   * that failed late has rolled back changes of its own; other panels hear it through `board.changed`.
+   */
+  async function runWithAgent(input: RunRequest): Promise<RunAnswer> {
+    const dir = boardDir(input?.dir)
+    if (!dir)
+      return { ok: false, error: { step: 'check', code: 'invalid_action', message: `Not a board directory: ${String(input?.dir)}` }, rollback: [], board: null }
+    const cfg = await config()
+    const id = String(input.id)
+    const out = await runTask(
+      { dir, repoId: String(input.repoId), id, agent: String(input.agent), sequence: input.sequence === true },
+      {
+        dispatchBin: cfg.dispatchPath,
+        orcaBin: resolveOrcaBin(cfg.orcaPath),
+        log: (m) => orca.log(m),
+        progress: (step) => orca.panels.post('run.progress', { dir, id, step })
+      }
+    )
+    if (out.ok) await remember(out.run)
+    const changed = out.ok || out.rollback.length > 0
+    const read = changed ? await readBoard(dir, cfg) : null
+    const board = read?.ok ? read.value : null
+    if (board) orca.panels.post('board.changed', { reason: 'disk', dir, stamp: board.stamp })
+    return out.ok ? { ok: true, run: out.run, board } : { ok: false, error: out.error, rollback: out.rollback, board }
+  }
+
+  /** Keeps the run with its task in plugin storage: DO-08 follows its terminal from there. */
+  async function remember(run: AgentRun): Promise<void> {
+    try {
+      const stored = await orca.storage.get(RUNS_KEY)
+      const runs = stored && typeof stored === 'object' && !Array.isArray(stored) ? { ...(stored as Record<string, unknown>) } : {}
+      const key = `${run.dir}\n${run.taskId}`
+      delete runs[key]
+      runs[key] = json(run)
+      const keys = Object.keys(runs)
+      for (const old of keys.slice(0, Math.max(0, keys.length - RUNS_LIMIT))) delete runs[old]
+      await orca.storage.set(RUNS_KEY, runs as never)
+    } catch (e) {
+      orca.log(`could not store the run of ${run.taskId}: ${(e as Error).message}`)
+    }
+  }
+
   async function watchBoard(rawDir: string): Promise<{ stamp: string | null }> {
     const dir = path.normalize(rawDir)
     if (!path.isAbsolute(dir)) return { stamp: null }
@@ -254,6 +306,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('board.watch', async ({ dir }) => json(await watchBoard(dir)))
   orca.panels.handle('board.act', async ({ dir, action }, { signal }) => json(await act(dir, action, signal)))
   orca.panels.handle('task.show', async ({ dir, id }, { signal }) => json(await show(dir, id, signal)))
+  // No signal: a run that has begun finishes or rolls back, even if the panel stops waiting.
+  orca.panels.handle('task.run', async (input) => json(await runWithAgent(input)))
   orca.settings.onDidChange(() => {
     repoCache = null
     resolved.clear()
