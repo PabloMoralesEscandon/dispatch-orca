@@ -9,9 +9,12 @@ export type Sandbox = {
   root: string
   /** A fake `dispatch` that keeps its board in `<cwd>/dispatch.json`, like the real one. */
   dispatch: string
-  /** A fake `orca` that answers `worktree list`, `terminal list` and `repo list` from JSON files. */
+  /**
+   * A fake `orca` that answers `worktree list`, `terminal list` and `repo list` from JSON files,
+   * and any command with a recorded run given to `orcaAnswerWith`.
+   */
   orca: string
-  /** `<cwd> | <argv>` per dispatch run, in order. */
+  /** `<cwd> | <argv>` per dispatch run, in order. An argument may span lines (a brief does). */
   dispatchCalls(): Promise<string[]>
   orcaCalls(): Promise<string[]>
   /** Sets what the fake `orca <a> <b> --json` prints (the `result` of an ok envelope). */
@@ -21,14 +24,15 @@ export type Sandbox = {
 }
 
 // Messages copied from Dispatch (ba42f53) so error classification is tested against real text.
+// Calls are logged one per record, ended by RS and a newline, so an argument with newlines stays one.
 const DISPATCH_STUB = `#!/bin/sh
-printf '%s | %s\\n' "$PWD" "$*" >> "$STUB_ROOT/dispatch-calls.log"
+printf '%s | %s\\036\\n' "$PWD" "$*" >> "$STUB_ROOT/dispatch-calls.log"
 cmd="$1"
 json=no
 for a in "$@"; do [ "$a" = "--json" ] && json=yes; done
 # Recorded answers written by answerWith(): answer-<command>.{out,err,code} next to the board, keyed
 # by the command words (start, task_add, dep_remove, …). They win over everything below.
-case "$cmd" in task|group|dep) key="$1_$2" ;; *) key="$1" ;; esac
+case "$cmd" in task|group|dep|workspace) key="$1_$2" ;; *) key="$1" ;; esac
 if [ -f "answer-$key.code" ]; then
   [ -f "answer-$key.out" ] && cat "answer-$key.out"
   [ -f "answer-$key.err" ] && cat "answer-$key.err" >&2
@@ -64,7 +68,14 @@ esac
 `
 
 const ORCA_STUB = `#!/bin/sh
-printf '%s\\n' "$*" >> "$STUB_ROOT/orca-calls.log"
+printf '%s\\036\\n' "$*" >> "$STUB_ROOT/orca-calls.log"
+# Recorded answers written by orcaAnswerWith(): orca-answer-<a>_<b>.{out,err,code}. They win.
+key="$1_$2"
+if [ -f "$STUB_ROOT/orca-answer-$key.code" ]; then
+  [ -f "$STUB_ROOT/orca-answer-$key.out" ] && cat "$STUB_ROOT/orca-answer-$key.out"
+  [ -f "$STUB_ROOT/orca-answer-$key.err" ] && cat "$STUB_ROOT/orca-answer-$key.err" >&2
+  exit "$(cat "$STUB_ROOT/orca-answer-$key.code")"
+fi
 case "$1 $2" in
   "worktree list") f=worktrees ;;
   "terminal list") f=terminals ;;
@@ -88,7 +99,7 @@ export async function sandbox(): Promise<Sandbox> {
   const orca = await write('orca', ORCA_STUB)
   const lines = async (file: string) => {
     try {
-      return (await readFile(path.join(root, file), 'utf8')).split('\n').filter(Boolean)
+      return (await readFile(path.join(root, file), 'utf8')).split('\x1e\n').filter(Boolean)
     } catch {
       return []
     }
@@ -196,4 +207,14 @@ export function terminalRow(handle: string, repoId: string, worktreePath: string
     title: 'Terminal 1',
     connected: true
   }
+}
+
+/**
+ * Makes the fake orca answer `<a> <b>` (key `<a>_<b>`: `worktree_create`, `agent_launch`, …) with a
+ * recorded run (src/fixtures-run.ts): the same stdout, stderr and exit code.
+ */
+export async function orcaAnswerWith(box: Sandbox, key: string, run: { code: number; stdout: string; stderr: string }): Promise<void> {
+  await writeFile(path.join(box.root, `orca-answer-${key}.out`), run.stdout)
+  await writeFile(path.join(box.root, `orca-answer-${key}.err`), run.stderr)
+  await writeFile(path.join(box.root, `orca-answer-${key}.code`), String(run.code))
 }

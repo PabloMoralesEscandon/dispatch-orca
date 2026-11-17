@@ -1,0 +1,117 @@
+// DO-07: the pure parts of a run: agents, names, the --external id, the brief, and reading the orca
+// CLI's recorded output (src/fixtures-run.ts).
+import { assert, test } from 'orca/testing'
+import { RUN_ORCA } from './fixtures-run.ts'
+import {
+  agentBrief,
+  BRIEF_DESCRIPTION_LIMIT,
+  externalIdFor,
+  isRunAgent,
+  parseCreatedWorktree,
+  parseLaunch,
+  PROMPT_DELIVERED,
+  RUN_AGENTS,
+  runWorktreeName,
+  shellQuote,
+  type BriefInput
+} from './run-plan.ts'
+import { dispatchCommand } from './run-task.ts'
+
+const REPO = '2095c085-d1ae-479e-b9f7-d66d2d4c40bf'
+const result = (name: string) => (JSON.parse(RUN_ORCA[name].stdout) as { result: unknown }).result
+
+test('claude and codex are offered; anything else is not an agent', () => {
+  assert.deepEqual([...RUN_AGENTS], ['claude', 'codex'])
+  assert.ok(isRunAgent('codex'))
+  for (const v of ['gemini', '', 'Claude', null, 1]) assert.equal(isRunAgent(v), false, String(v))
+  assert.equal(runWorktreeName('codex', 'DE-12'), 'codex-DE-12')
+})
+
+test('the external id is orca:<worktree id>, or Orca\'s identity key when the id does not fit Dispatch', () => {
+  const id = `${REPO}::/Users/me/orca/workspaces/repo/claude-DE-01`
+  const key = 'wt2:local:5673bfa4-82b4-4d1c-bab0-3e7f725c23c6'
+  assert.equal(externalIdFor({ id, identityKey: key }), `orca:${id}`)
+  assert.equal(externalIdFor({ id: `${REPO}::/Users/Jo Smith/orca/claude-DE-01`, identityKey: key }), `orca:${key}`, 'a space')
+  assert.equal(externalIdFor({ id: `${REPO}::/${'x'.repeat(170)}`, identityKey: key }), `orca:${key}`, 'over 200 characters')
+  assert.equal(externalIdFor({ id: `${REPO}::/a b`, identityKey: null }), null, 'neither fits: adopt without one')
+})
+
+test('shell quoting leaves plain words and paths alone', () => {
+  assert.equal(shellQuote('/Users/me/orca/board'), '/Users/me/orca/board')
+  assert.equal(shellQuote('/Users/Jo Smith/board'), "'/Users/Jo Smith/board'")
+  assert.equal(shellQuote("it's"), `'it'\\''s'`)
+  assert.equal(dispatchCommand('dispatch'), 'dispatch')
+  assert.equal(dispatchCommand(' '), 'dispatch')
+  assert.ok(dispatchCommand('~/bin/dispatch').endsWith('/bin/dispatch') && !dispatchCommand('~/bin/dispatch').startsWith('~'), '~ is expanded')
+})
+
+const BASE: BriefInput = {
+  agent: 'codex',
+  task: { id: 'DE-02', title: 'Parse the board', description: 'Read dispatch.json.', issue: null },
+  dispatch: 'dispatch',
+  boardDir: '/Users/Jo Smith/board',
+  worktree: { path: '/w/codex-DE-02', branch: 'codex-DE-02' },
+  next: [],
+  reviewGate: null
+}
+
+test('the brief is self-contained: task, place, and the protocol with the agent as actor', () => {
+  const b = agentBrief(BASE)
+  for (const part of [
+    'You are codex, working on Dispatch task DE-02',
+    'Task DE-02: Parse the board',
+    'Read dispatch.json.',
+    "Run every dispatch command below as: cd '/Users/Jo Smith/board' && dispatch <command>",
+    'Worktree: /w/codex-DE-02, branch codex-DE-02',
+    'already started and assigned to you (actor "codex")',
+    'Commit on branch codex-DE-02. Do not push, and do not open a pull request.',
+    'dispatch commit add DE-02 <sha> --actor codex',
+    '5. Finish: dispatch finish DE-02 --actor codex',
+    'stop and wait for the user',
+    'never edit dispatch.json'
+  ])
+    assert.ok(b.includes(part), `has: ${part}`)
+  assert.ok(!b.includes('GitHub issue'), 'no issue, no issue line')
+  assert.ok(!b.includes('Sequence'), 'one task, no sequence')
+})
+
+test('the brief links the issue, cuts a long description, and says when there is none', () => {
+  const issue = { repo: 'acme/widgets', number: 7, url: 'https://github.com/acme/widgets/issues/7' }
+  assert.ok(agentBrief({ ...BASE, task: { ...BASE.task, issue } }).includes('GitHub issue: acme/widgets#7 (https://github.com/acme/widgets/issues/7)'))
+  const long = agentBrief({ ...BASE, task: { ...BASE.task, description: 'x'.repeat(BRIEF_DESCRIPTION_LIMIT + 50) } })
+  assert.ok(long.includes(`${'x'.repeat(BRIEF_DESCRIPTION_LIMIT)}… (cut: dispatch show DE-02 prints all of it)`))
+  assert.ok(!long.includes('x'.repeat(BRIEF_DESCRIPTION_LIMIT + 1)))
+  assert.ok(agentBrief({ ...BASE, task: { ...BASE.task, description: '  ' } }).includes('Description:\n(none)'))
+})
+
+test('a sequence brief names the chain, the review stop and how to start each next task', () => {
+  const b = agentBrief({ ...BASE, next: [{ id: 'DE-03', title: 'Seq B' }, { id: 'DE-04', title: 'Seq C' }], reviewGate: 'DE-04' })
+  for (const part of [
+    'this worktree covers DE-02 → DE-03 → DE-04; DE-04 needs review',
+    '- DE-03: Seq B',
+    'dispatch start <id> --actor codex',
+    'Protocol (for DE-02, then for each next task with its own id):'
+  ])
+    assert.ok(b.includes(part), `has: ${part}`)
+})
+
+test('recorded orca worktree create output gives the id, path, branch, name and identity key', () => {
+  assert.deepEqual(parseCreatedWorktree(result('worktree_create_reference')), {
+    id: `${REPO}::/work/workspaces/repo/claude-DE-01`,
+    path: '/work/workspaces/repo/claude-DE-01',
+    branch: 'claude-DE-01',
+    name: 'claude-DE-01',
+    identityKey: 'wt2:local:5673bfa4-82b4-4d1c-bab0-3e7f725c23c6'
+  })
+  for (const bad of [null, {}, { worktree: { id: '', path: '/x' } }, { worktree: { id: 'x' } }]) assert.equal(parseCreatedWorktree(bad), null)
+})
+
+test('recorded orca agent launch output gives the terminal and the prompt delivery', () => {
+  assert.deepEqual(parseLaunch(result('agent_launch')), {
+    kind: 'terminal',
+    handle: 'term_567f4a07-6976-4bb0-9e94-18eb922c8adb',
+    delivery: 'submit',
+    outcome: PROMPT_DELIVERED
+  })
+  assert.deepEqual(parseLaunch(null), { kind: null, handle: null, delivery: null, outcome: null })
+})
