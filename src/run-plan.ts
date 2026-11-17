@@ -63,6 +63,7 @@ export type BriefInput = {
  */
 export function agentBrief(b: BriefInput): string {
   const { id } = b.task
+  // Spelled out once; the steps below say `dispatch` for it.
   const at = `cd ${shellQuote(b.boardDir)} && ${b.dispatch}`
   const description = b.task.description.trim()
   const cut = description.length > BRIEF_DESCRIPTION_LIMIT
@@ -73,11 +74,11 @@ export function agentBrief(b: BriefInput): string {
     ...(b.task.issue ? [`GitHub issue: ${issueRef(b.task.issue)} (${b.task.issue.url})`] : []),
     '',
     'Description:',
-    description === '' ? '(none)' : cut ? `${description.slice(0, BRIEF_DESCRIPTION_LIMIT)}… (cut: ${at} show ${id} prints all of it)` : description,
+    description === '' ? '(none)' : cut ? `${description.slice(0, BRIEF_DESCRIPTION_LIMIT)}… (cut: dispatch show ${id} prints all of it)` : description,
     '',
     'Where:',
     `- Worktree: ${b.worktree.path}, branch ${b.worktree.branch}. Make every change here.`,
-    `- Board: Dispatch keeps the task board in ${b.boardDir}. Run every dispatch command from there: ${at} <command>`,
+    `- Board: Dispatch keeps the task board in ${b.boardDir} and takes its lock there. Run every dispatch command below as: ${at} <command>`,
     `- ${id} is already started and assigned to you (actor "${b.agent}"). Do not run dispatch start for it.`
   ]
   if (b.next.length > 0) {
@@ -86,18 +87,18 @@ export function agentBrief(b: BriefInput): string {
       '',
       `Sequence: this worktree covers ${chain}${b.reviewGate ? `; ${b.reviewGate} needs review` : ''}. Do them in order, on this branch, one commit each.`,
       ...b.next.map((t) => `- ${t.id}: ${t.title}`),
-      `After finishing a task, start the next one with: ${at} show <id> && ${at} start <id> --actor ${b.agent}`,
+      `After finishing a task, start the next one: dispatch show <id>, then dispatch start <id> --actor ${b.agent}.`,
       'Stop when finish says a task needs review, or after the last one.'
     )
   }
   lines.push(
     '',
     b.next.length > 0 ? `Protocol (for ${id}, then for each next task with its own id):` : 'Protocol:',
-    `1. Read the task: ${at} show ${id}`,
+    `1. Read the task: dispatch show ${id}`,
     '2. Do the work in the worktree and run the checks that apply.',
     `3. Commit on branch ${b.worktree.branch}. Do not push, and do not open a pull request.`,
-    `4. Record the commit: ${at} commit add ${id} <sha> --actor ${b.agent}   (<sha> from git rev-parse HEAD)`,
-    `5. Finish: ${at} finish ${id} --actor ${b.agent}`,
+    `4. Record the commit: dispatch commit add ${id} <sha> --actor ${b.agent}   (<sha> from git rev-parse HEAD)`,
+    `5. Finish: dispatch finish ${id} --actor ${b.agent}`,
     `6. If finish says the task needs review, stop and wait for the user.`,
     'Change task state only with dispatch commands; never edit dispatch.json.'
   )

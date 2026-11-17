@@ -51,9 +51,14 @@ export type RunOutcome = { ok: true; run: AgentRun } | { ok: false; error: RunEr
 
 /** Task ids as `actionArgs` accepts them: never read as an option. */
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
-/** Creating a worktree can run the repo's setup hooks; launching waits for the agent to be ready. */
-const CREATE_TIMEOUT_MS = 180_000
-const LAUNCH_TIMEOUT_MS = 120_000
+/**
+ * The panel waits at most 120 s for `task.run` (Orca's cap on `plugin.request`), and an idle worker
+ * can be stopped, so a run is not left running in the background: it finishes or rolls back inside
+ * that time. Creating the worktree (which can run the repo's setup) gets most of it; launching
+ * waits for the agent to be ready to take the prompt. The other calls take well under a second.
+ */
+export const CREATE_TIMEOUT_MS = 75_000
+export const LAUNCH_TIMEOUT_MS = 35_000
 
 export async function runTask(req: RunRequest, deps: RunDeps): Promise<RunOutcome> {
   const { dir, id, agent, repoId } = req
@@ -110,6 +115,12 @@ export async function runTask(req: RunRequest, deps: RunDeps): Promise<RunOutcom
 
   deps.progress('worktree')
   const created = await orca(plan.create, CREATE_TIMEOUT_MS)
+  if (!created.ok && created.error.code === 'timeout')
+    return fail('worktree', {
+      code: 'timeout',
+      message: `Orca did not finish creating the worktree ${runWorktreeName(agent, id)} within ${CREATE_TIMEOUT_MS / 1000} s. It may still appear: remove it in Orca if it does. Dispatch was not changed.`,
+      command: orcaCommand(plan.create)
+    })
   if (!created.ok) return fail('worktree', fromOrca(created.error, 'Orca could not create the worktree'))
   const worktree = parseCreatedWorktree(created.value)
   if (!worktree)
@@ -215,11 +226,7 @@ async function rollback(
 ): Promise<RollbackStep[]> {
   const steps: RollbackStep[] = []
   const { id, opts, orca } = ctx
-  if (done.terminal) {
-    const args = ['terminal', 'close', '--terminal', done.terminal]
-    const r = await orca(args)
-    steps.push({ step: 'close-terminal', ok: r.ok, message: r.ok ? `Closed the agent's terminal ${done.terminal}.` : `Could not close the agent's terminal ${done.terminal}: ${r.error.message}`, command: orcaCommand(args) })
-  }
+  if (done.terminal) steps.push(await closeTerminal(done.terminal, orca))
   if (done.started) {
     const args = ['unassign', id, '--actor', ACTOR]
     const r = await runMutation(args, opts)
@@ -232,6 +239,22 @@ async function rollback(
   }
   if (done.worktree) steps.push(await removeWorktree(done.worktree, ctx.repoPath, orca))
   return steps
+}
+
+/**
+ * `orca terminal close`. On Orca 1.4.256 closing an agent's terminal can answer `tab_not_found`
+ * after it has stopped the agent, so an error is checked with `terminal show`: a terminal that is
+ * no longer connected counts as closed.
+ */
+async function closeTerminal(handle: string, orca: OrcaRunner): Promise<RollbackStep> {
+  const args = ['terminal', 'close', '--terminal', handle]
+  const command = orcaCommand(args)
+  const r = await orca(args)
+  if (r.ok) return { step: 'close-terminal', ok: true, message: `Closed the agent's terminal ${handle}.`, command }
+  const shown = await orca(['terminal', 'show', '--terminal', handle])
+  const t = shown.ok ? (shown.value as { terminal?: { connected?: unknown } } | null)?.terminal : undefined
+  if (t && t.connected === false) return { step: 'close-terminal', ok: true, message: `Closed the agent's terminal ${handle}.`, command }
+  return { step: 'close-terminal', ok: false, message: `Could not close the agent's terminal ${handle}: ${r.error.message}`, command }
 }
 
 async function removeWorktree(

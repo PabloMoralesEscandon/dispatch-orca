@@ -48,8 +48,8 @@ export async function runWithAgent(dir: string, repoId: string, id: string, agen
   let answer: RunAnswer
   let settled = true
   try {
-    // A worktree with setup hooks and an agent's start-up can take minutes; the worker gives up first.
-    answer = await plugin.request('task.run', { dir, repoId, id, agent, ...(sequence ? { sequence: true } : {}) }, { timeoutMs: 420_000 })
+    // Orca's longest wait; the worker's own step timeouts end a run (rolled back) before it.
+    answer = await plugin.request('task.run', { dir, repoId, id, agent, ...(sequence ? { sequence: true } : {}) }, { timeoutMs: 120_000 })
   } catch (e) {
     const step = read(runProgress)?.step ?? 'check'
     const err = requestError(e)
