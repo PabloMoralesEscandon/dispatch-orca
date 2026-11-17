@@ -164,6 +164,18 @@ function parseEnvelope(
  * issue links (Dispatch#1) refuses `--issue` the same way: `issue_unsupported`.
  */
 export async function runMutation(args: readonly string[], options: DispatchOptions): Promise<DispatchResult<ActionResult>> {
+  const done = await runMutationDocument(args, options)
+  return done.ok ? { ok: true, value: done.value.result } : done
+}
+
+/**
+ * `runMutation`, also answering the whole envelope: `workspace adopt` reports its record (the
+ * sequence it covers) in `workspaces`, which the result alone does not carry.
+ */
+export async function runMutationDocument(
+  args: readonly string[],
+  options: DispatchOptions
+): Promise<DispatchResult<{ result: ActionResult; doc: Record<string, unknown> }>> {
   const bin = expandHome(options.bin.trim() || 'dispatch')
   const argv = [...args, '--json']
   const command = ['dispatch', ...argv].join(' ')
@@ -209,7 +221,24 @@ export async function runMutation(args: readonly string[], options: DispatchOpti
       'bad_output',
       'Dispatch printed no result for this change. It may be too old for panel actions; check the board before trying again.'
     )
-  return { ok: true, value: parsed }
+  return { ok: true, value: { result: parsed, doc } }
+}
+
+/**
+ * Whether this dispatch has `workspace adopt` (Dispatch#4), read from `dispatch workspace --help`
+ * before a run creates anything. A build whose workspace usage lists `workspace create` but not
+ * `adopt` predates it; anything else (a usage text this does not recognise) is left to the real
+ * command, whose error is shown.
+ */
+export async function dispatchKnowsAdopt(options: DispatchOptions): Promise<DispatchResult<boolean>> {
+  const bin = expandHome(options.bin.trim() || 'dispatch')
+  const command = 'dispatch workspace --help'
+  const cwdProblem = await checkCwd(options.cwd)
+  if (cwdProblem) return { ok: false, error: { code: 'invalid_cwd', message: cwdProblem, command } }
+  const outcome = await runProcess(bin, ['workspace', '--help'], { cwd: options.cwd, timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS, signal: options.signal })
+  if (outcome.kind !== 'exit') return classify(outcome, bin, false, (code, message, extra = {}) => ({ ok: false, error: { code, message, command, ...extra } })) as DispatchResult<boolean>
+  const text = `${outcome.stdout}\n${outcome.stderr}`
+  return { ok: true, value: !(/workspace create/.test(text) && !/workspace adopt/.test(text)) }
 }
 
 /** What a Dispatch from before issue links (Dispatch#1) says to `--issue` and `--clear-issue`. */
