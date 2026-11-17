@@ -21,13 +21,15 @@ import {
   Row,
   Select,
   set,
+  shell,
   Skeleton,
   Stack,
   Text,
   Textarea,
   type OrcaNode
 } from 'orca'
-import { ACTION_LABELS, actionErrorTitle, describeResult, offeredActions, requestError } from './actions.ts'
+import { ACTION_LABELS, actionArgs, actionErrorTitle, describeResult, issueRef, offeredActions, requestError } from './actions.ts'
+import { issueLabel } from './filters.ts'
 import type { ActionAnswer, ActionError, BoardData, TaskAction, TaskDetail, TaskView, ViewError } from './protocol.ts'
 
 /** What the board area shows instead of the task list, per board directory. */
@@ -160,7 +162,7 @@ export async function act(dir: string, scope: string, action: TaskAction, onDone
   if (isActing()) return
   const k = key(dir, scope)
   const answer = await send(dir, scope, action)
-  set(outcomes, { ...read(outcomes), [k]: answer.ok ? { ok: true, text: describeResult(answer.result) } : { ok: false, error: answer.error } })
+  set(outcomes, { ...read(outcomes), [k]: answer.ok ? { ok: true, text: describeResult(answer.result, action) } : { ok: false, error: answer.error } })
   onDone?.(answer)
 }
 
@@ -169,6 +171,21 @@ function setOutcome(dir: string, scope: string, outcome: Outcome | null): void {
   if (outcome) all[key(dir, scope)] = outcome
   else delete all[key(dir, scope)]
   set(outcomes, all)
+}
+
+/**
+ * Opens a linked issue in the browser (`shell.openExternal`; it must run from a press). Orca may
+ * ask the person first; a cancel says nothing. Anything else that keeps it closed shows at `scope`.
+ */
+export async function openIssue(dir: string, scope: string, url: string): Promise<void> {
+  let problem: string | null
+  try {
+    const r = await shell.openExternal(url)
+    problem = r.opened || r.reason === 'cancelled' ? null : 'Orca could not ask before opening it: its window was hidden. Try again with Orca in front.'
+  } catch (e) {
+    problem = requestError(e).message
+  }
+  if (problem) setOutcome(dir, scope, { ok: false, error: { code: 'open_failed', message: problem, command: `open ${url}` } })
 }
 
 // --- Forms -------------------------------------------------------------------------------------
@@ -346,15 +363,14 @@ function TaskBody({ board, task, slug }: { board: BoardData; task: TaskDetail; s
   const dir = board.dir
   const scope = `task:${task.id}`
   const offered = offeredActions(task)
-  const issue = task.issue
-  const issueText = issue ? (slug && issue.repo.toLowerCase() === slug.toLowerCase() ? `#${issue.number}` : `${issue.repo}#${issue.number}`) : null
+  const issueText = issueLabel(task, slug)
   const group = board.groups.find((g) => g.id === task.group)
   return (
     <Stack gap="md">
       <Row gap="xs" align="center" wrap>
         <StateBadge state={task.state} />
         {task.requiresReview ? <Badge tone="neutral">requires review</Badge> : null}
-        {issue && issueText ? <Link href={issue.url}>{`Issue ${issueText}`}</Link> : null}
+        {issueText ? <Badge tone="accent">{issueText}</Badge> : null}
       </Row>
 
       {offered.length > 0 ? (
@@ -401,6 +417,8 @@ function TaskBody({ board, task, slug }: { board: BoardData; task: TaskDetail; s
         </Text>
       ) : null}
 
+      <IssueSection board={board} task={task} slug={slug} />
+
       <Dependencies board={board} task={task} />
 
       <Stack gap="xs">
@@ -442,6 +460,85 @@ function TaskBody({ board, task, slug }: { board: BoardData; task: TaskDetail; s
 
       <History task={task} />
       <Manage board={board} task={task} />
+    </Stack>
+  )
+}
+
+/** Dispatch's codes for a `--issue` value it refused: the issue field is marked. */
+function issueRefused(error: ActionError | null | undefined): boolean {
+  return error?.code === 'invalid_issue' || error?.code === 'issue_unresolvable'
+}
+
+const ISSUE_FORMS = '#12, 12, owner/repo#12 or an issue URL'
+
+/**
+ * The linked GitHub issue: open it, unlink it, or link one (replacing the current one). What the
+ * person types goes to Dispatch as typed (ADR 0009); a refusal stays under the field with the draft.
+ */
+function IssueSection({ board, task, slug }: { board: BoardData; task: TaskDetail; slug: string | null }) {
+  const dir = board.dir
+  const scope = `task:${task.id}`
+  const form = `issue:${task.id}`
+  const issue = task.issue
+  const draft = draftOf(dir, form)
+  const ref = draft?.values.issue ?? ''
+  const unlink: TaskAction = { kind: 'unlink-issue', id: task.id }
+  const linkWith = (value: string): TaskAction => ({ kind: 'link-issue', id: task.id, issue: value })
+  const built = actionArgs(linkWith(ref))
+  const unlinkArgs = actionArgs(unlink)
+  const label = issueLabel(task, slug)
+  const submit = (value: string) => {
+    if (value.trim() === '') return
+    const action = linkWith(value)
+    void submitForm(dir, form, action, (a) => setOutcome(dir, scope, { ok: true, text: describeResult(a.result, action) }))
+  }
+  return (
+    <Stack gap="xs">
+      <Text size="sm" weight="semibold">
+        GitHub issue
+      </Text>
+      {issue ? (
+        <Row gap="xs" align="center" wrap>
+          <Badge tone="accent">{label ?? ''}</Badge>
+          {label !== issueRef(issue) ? (
+            <Text size="xs" muted truncate>
+              {issueRef(issue)}
+            </Text>
+          ) : null}
+          <Button size="xs" variant="outline" icon="open-external" tooltip={issue.url} onPress={() => openIssue(dir, scope, issue.url)}>
+            Open issue
+          </Button>
+          <Button size="xs" variant="ghost" icon="remove" disabled={busy()} tooltip={unlinkArgs.ok ? `dispatch ${unlinkArgs.args.join(' ')} --json` : undefined} onPress={() => act(dir, scope, unlink)}>
+            Unlink
+          </Button>
+        </Row>
+      ) : (
+        <Text size="xs" muted>
+          No linked issue.
+        </Text>
+      )}
+      <Row gap="xs" align="end">
+        <Input
+          label={issue ? 'Replace the linked issue' : 'Link a GitHub issue'}
+          labelHidden
+          placeholder={issue ? `Replace with ${ISSUE_FORMS}` : ISSUE_FORMS}
+          value={ref}
+          invalid={issueRefused(draft?.error)}
+          onChange={(value) => editDraft(dir, form, { issue: '' }, { value: ['issue', value] })}
+          onSubmit={submit}
+        />
+        <Button
+          size="sm"
+          variant="outline"
+          icon="link"
+          disabled={busy() || ref.trim() === ''}
+          tooltip={built.ok ? `dispatch ${built.args.join(' ')} --json` : undefined}
+          onPress={() => submit(ref)}
+        >
+          {issue ? 'Replace' : 'Link'}
+        </Button>
+      </Row>
+      <FormError draft={draft} />
     </Stack>
   )
 }
@@ -674,7 +771,7 @@ export function NewTaskForm({ board, group }: { board: BoardData; group?: string
         </EmptyState>
       </Stack>
     )
-  const initial = { group: board.groups.some((g) => g.id === group) ? (group as string) : board.groups[0].id, title: '', description: '' }
+  const initial = { group: board.groups.some((g) => g.id === group) ? (group as string) : board.groups[0].id, title: '', description: '', issue: '' }
   const draft = draftOf(dir, 'new-task')
   const v = { ...initial, ...draft?.values }
   const review = draft?.flags?.review ?? true
@@ -686,6 +783,7 @@ export function NewTaskForm({ board, group }: { board: BoardData; group?: string
       <Select label="Group" value={v.group} options={board.groups.map((g) => ({ value: g.id, label: `${g.prefix} · ${g.name}` }))} onChange={edit('group')} />
       <Input label="Title" value={v.title} placeholder="What needs doing, without an id" invalid={draft?.error?.code === 'invalid_title'} onChange={edit('title')} />
       <Textarea label="Description" value={v.description} rows={4} onChange={edit('description')} />
+      <Input label="GitHub issue (optional)" value={v.issue} placeholder={ISSUE_FORMS} invalid={issueRefused(draft?.error)} onChange={edit('issue')} />
       <Checkbox
         label="Requires review"
         description="Finishing it puts it in review until someone accepts it."
@@ -698,7 +796,7 @@ export function NewTaskForm({ board, group }: { board: BoardData; group?: string
           icon="add"
           disabled={busy() || v.title.trim() === ''}
           onPress={() =>
-            submitForm(dir, 'new-task', { kind: 'create', group: v.group, title: v.title, description: v.description, noReview: !review }, (a) => {
+            submitForm(dir, 'new-task', { kind: 'create', group: v.group, title: v.title, description: v.description, ...(v.issue.trim() ? { issue: v.issue } : {}), noReview: !review }, (a) => {
               if (a.result.task) {
                 openTask(a.board ?? board, a.result.task)
                 setOutcome(dir, `task:${a.result.task}`, { ok: true, text: describeResult(a.result) })
@@ -713,7 +811,7 @@ export function NewTaskForm({ board, group }: { board: BoardData; group?: string
         </Button>
       </Row>
       <Text muted size="xs">
-        Runs dispatch task add as actor user. New tasks start as proposed.
+        Runs dispatch task add as actor user. New tasks start as proposed. Dispatch checks the issue's form, not that it exists.
       </Text>
     </Stack>
   )

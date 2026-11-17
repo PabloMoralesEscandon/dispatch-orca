@@ -6,6 +6,7 @@ import { defineCheck } from 'orca/testing'
 import { parseTaskDetail } from './board.ts'
 import { LIST_RICH, RECORDED, SHOW_RICH, STATUS_RICH } from './fixtures-actions.ts'
 import { LIST_DONE, LIST_EMPTY, LIST_MIXED, recordedBoard, STATUS_DONE, STATUS_EMPTY, STATUS_MIXED } from './fixtures.ts'
+import { LIST_ISSUE, RECORDED_ISSUES, SHOW_ISSUE, STATUS_ISSUE } from './fixtures-issues.ts'
 import type { BoardData, BoardView, TaskDetail } from './protocol.ts'
 
 const repo = { id: 'repo-id', name: 'dispatch-orca', path: '/Users/me/orca/dispatch-orca', slug: 'PabloMoralesEscandon/dispatch-orca' }
@@ -26,6 +27,16 @@ const titleError = (() => {
   const doc = JSON.parse(RECORDED.task_add_bad_title.stderr) as { error: { code: string; message: string; task_id: string | null } }
   return { code: doc.error.code, message: doc.error.message, command: 'dispatch task add DE DE-09 Fix it --actor user --json', taskId: doc.error.task_id }
 })()
+
+const ISSUES = recordedBoard(LIST_ISSUE, STATUS_ISSUE, DIR)
+/** Dispatch's recorded refusal of a recorded run, as the worker passes it on. */
+const refusalOf = (name: string) => {
+  const run = RECORDED_ISSUES[name]
+  const doc = JSON.parse(run.stderr) as { error: { code: string; message: string; task_id: string | null } }
+  return { code: doc.error.code, message: doc.error.message, command: `dispatch ${run.argv.join(' ')}`, taskId: doc.error.task_id }
+}
+/** DE-01 of the issue board, with its link cleared: what Link issue starts from. */
+const UNLINKED = { ...(parseTaskDetail(LIST_ISSUE.tasks[0]) as TaskDetail), issue: null }
 
 export default defineCheck({
   /** Right after `dispatch init`: no groups, no tasks. */
@@ -59,6 +70,40 @@ export default defineCheck({
       }
     },
     requests: answer(bound(RICH))
+  },
+  /** DE-02 linked to #6 of the board's own repo (recorded `task add --issue #6`): badge, Open issue, Unlink, Replace. */
+  'linked-task': {
+    events: focused,
+    persisted: inspectorOn('DE-02'),
+    requests: {
+      'board.current': () => bound(ISSUES),
+      'task.show': () => ({ ok: true, task: parseTaskDetail(SHOW_ISSUE.tasks[0]) as TaskDetail, stamp: 'stamp-1' })
+    }
+  },
+  /** Link issue on DE-01 with a pull request URL Dispatch refused (invalid_issue): the error under the field, the field marked. */
+  'link-issue-error': {
+    events: focused,
+    persisted: {
+      plugin: {
+        screens: { [DIR]: { kind: 'task', id: 'DE-01' } },
+        formDrafts: { [`${DIR}\nissue:DE-01`]: { values: { issue: 'https://github.com/acme/widgets/pull/7' }, error: refusalOf('task_edit_bad_issue') } }
+      }
+    },
+    requests: {
+      'board.current': () => bound(ISSUES),
+      'task.show': () => ({ ok: true, task: UNLINKED, stamp: 'stamp-1' })
+    }
+  },
+  /** New task with an issue reference Dispatch refused: the issue field marked, the error under the form. */
+  'new-task-issue-error': {
+    events: focused,
+    persisted: {
+      plugin: {
+        screens: { [DIR]: { kind: 'new-task' } },
+        formDrafts: { [`${DIR}\nnew-task`]: { values: { group: 'DE', title: 'Nowhere to link', description: '', issue: 'issue six' }, error: refusalOf('task_add_bad_issue') } }
+      }
+    },
+    requests: answer(bound(ISSUES))
   },
   /** The inspector reopened on a task deleted since: Dispatch's error inline, with the way back. */
   'inspector-missing': {
