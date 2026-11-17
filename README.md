@@ -4,7 +4,7 @@ An Orca plugin that brings [Dispatch](https://github.com/PabloMoralesEscandon/Di
 into an Orca sidebar panel. Dispatch stays the backend: the worker runs the `dispatch` CLI with
 `--json` in the board's directory and never touches `dispatch.json` itself (see [`docs/adr/`](docs/adr)).
 
-## What it does now (DO-06)
+## What it does now (DO-07)
 
 The **Dispatch** panel follows the focused workspace and shows its repo's board, titled with the
 repo's name:
@@ -33,6 +33,20 @@ repo's name:
   the reference (`invalid_issue`, `issue_unresolvable`), and its error shows under the field. Each
   board row's `#12` badge has a button that opens the issue. "New task from issue" waits for
   [Dispatch#5](https://github.com/PabloMoralesEscandon/Dispatch/issues/5) and is not offered.
+- **Run with an agent** ([ADR 0010](docs/adr/0010-run-with-agent.md)): on a ready, unassigned task,
+  pick claude or codex and press Run. The worker then:
+  - creates an Orca worktree `<agent>-<task>` with the task's issue;
+  - records it with `dispatch workspace adopt --external orca:<worktree id>`;
+  - starts the task as the agent;
+  - launches the agent with `orca agent launch --prompt`, giving it a brief: the task, the issue,
+    and the Dispatch protocol (commit on the branch, never push, `dispatch finish`).
+
+  The panel shows each step. If a step fails, the run is undone: the agent's terminal closed, the
+  task unassigned, the workspace record removed, and the worktree removed if it is still clean. The
+  panel then says what was undone and what was left. "Whole sequence" covers a chain of no-review
+  tasks with one worktree (`--sequence`). Running needs a Dispatch with `workspace adopt`
+  ([Dispatch#4](https://github.com/PabloMoralesEscandon/Dispatch/issues/4), on master), and the
+  plugin's storage keeps each run's terminal for DO-08.
 
 Actions need a Dispatch with JSON mutation results
 ([Dispatch#10](https://github.com/PabloMoralesEscandon/Dispatch/pull/10)), and issue links need
@@ -63,9 +77,13 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/panel.tsx` | The components panel. |
 | `src/inspector.tsx` | The task inspector, the task and group forms, and running actions. |
 | `src/actions.ts` | Actions → dispatch argv, Dispatch's results, which actions a task offers (pure). |
-| `src/worktree.ts` | The `orca worktree create` argv that links a task's issue, for DO-07 (pure). |
+| `src/worktree.ts` | The `orca worktree create` argv that links a task's issue (pure). |
+| `src/run-task.ts` | "Run with agent": worktree, adopt, start, launch, and the rollback. |
+| `src/run-plan.ts` | The agents, the worktree name, the `--external` id, the brief, orca output parsing (pure). |
+| `src/run-panel.tsx` | The inspector's "Run with an agent" block: picker, progress, outcome. |
+| `src/acting.ts` | The one panel action running now, shared by the inspector and the run block. |
 | `src/filters.ts` | The board's filters, search and grouping (pure; the panel uses them). |
-| `src/worker.ts` | `board.current`, `board.create`, `board.watch`, `board.act` and `task.show` handlers. |
+| `src/worker.ts` | `board.current`, `board.create`, `board.watch`, `board.act`, `task.show` and `task.run` handlers. |
 | `src/board.ts` | Dispatch's task JSON → the board the panel draws. |
 | `src/watch.ts` | Watches `dispatch.json` in each shown board directory. |
 | `src/protocol.ts` | The panel ↔ worker contract. |
@@ -78,12 +96,13 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/fixtures.ts` | Recorded `dispatch … --json` output for tests and check scenarios. |
 | `src/fixtures-actions.ts` | Recorded mutation results and errors (Dispatch#10 build), and the old build's refusals. |
 | `src/fixtures-issues.ts` | Recorded issue link, unlink and refusal output (Dispatch#1 build), and the old build's refusals. |
+| `src/fixtures-run.ts` | Recorded `workspace adopt`/`start`/`unassign`/`workspace remove` and orca worktree, reference, agent launch and terminal output. |
 
 ## Develop
 
 ```sh
 orca plugin test .        # unit tests; worker tests use stub dispatch/orca binaries (src/test-stubs.ts)
-orca plugin check .       # renders the panel per scenario in src/panel.check.ts (empty, mixed, inspector, linked-task, link-issue-error, …)
+orca plugin check .       # renders the panel per scenario in src/panel.check.ts (empty, mixed, inspector, linked-task, run-ready, run-sequence, …)
 orca plugin validate .
 npx tsc -p .              # after `orca plugin types .`
 orca plugin dev watch .   # loads the folder into Orca, streams logs and reloads; Ctrl-C unloads

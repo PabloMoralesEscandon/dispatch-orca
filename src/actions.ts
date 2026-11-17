@@ -259,6 +259,23 @@ export function actionErrorTitle(code: string): string {
       return 'Board is busy'
     case 'not_installed':
       return 'dispatch is not installed'
+    case 'orca_not_found':
+      return 'The orca CLI was not found'
+    case 'adopt_unsupported':
+      return 'This dispatch cannot adopt worktrees'
+    case 'prompt_not_delivered':
+      return 'The agent did not get its brief'
+    case 'not_a_worktree':
+    case 'workspace_conflict':
+    case 'workspace_exists':
+    case 'invalid_external_id':
+      return 'Dispatch refused the worktree'
+    case 'selector_not_found':
+    case 'repo_not_found':
+    case 'unknown_repo':
+      return 'Orca does not know that worktree or repo'
+    case 'board_mismatch':
+      return 'The board is for another repo'
     case 'invalid_state':
       return 'Not possible in this state'
     case 'has_dependents':

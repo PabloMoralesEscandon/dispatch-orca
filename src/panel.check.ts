@@ -7,6 +7,7 @@ import { parseTaskDetail } from './board.ts'
 import { LIST_RICH, RECORDED, SHOW_RICH, STATUS_RICH } from './fixtures-actions.ts'
 import { LIST_DONE, LIST_EMPTY, LIST_MIXED, recordedBoard, STATUS_DONE, STATUS_EMPTY, STATUS_MIXED } from './fixtures.ts'
 import { LIST_ISSUE, RECORDED_ISSUES, SHOW_ISSUE, STATUS_ISSUE } from './fixtures-issues.ts'
+import { RUN_DISPATCH } from './fixtures-run.ts'
 import type { BoardData, BoardView, TaskDetail } from './protocol.ts'
 
 const repo = { id: 'repo-id', name: 'dispatch-orca', path: '/Users/me/orca/dispatch-orca', slug: 'PabloMoralesEscandon/dispatch-orca' }
@@ -37,6 +38,12 @@ const refusalOf = (name: string) => {
 }
 /** DE-01 of the issue board, with its link cleared: what Link issue starts from. */
 const UNLINKED = { ...(parseTaskDetail(LIST_ISSUE.tasks[0]) as TaskDetail), issue: null }
+
+/** The board recorded for DO-07 (src/fixtures-run.ts) and its tasks as Dispatch printed them. */
+const runDoc = (name: string) => JSON.parse(RUN_DISPATCH[name].stdout) as { tasks: { id: string }[] }
+const RUN_BOARD = recordedBoard(runDoc('list_all'), runDoc('status'), DIR)
+const RUN_READY = parseTaskDetail(runDoc('show_ready').tasks[0]) as TaskDetail
+const RUN_CHAIN = { ...(parseTaskDetail(runDoc('list_all').tasks.find((t) => t.id === 'DE-03')) as TaskDetail), state: 'ready', assignedTo: null, startedBy: null, workspace: null }
 
 export default defineCheck({
   /** Right after `dispatch init`: no groups, no tasks. */
@@ -112,6 +119,24 @@ export default defineCheck({
     requests: {
       'board.current': () => bound(RICH),
       'task.show': () => ({ ok: false, error: { code: 'task_not_found', message: 'No task with id DE-07', command: 'dispatch show DE-07 --json' } })
+    }
+  },
+  /** DE-01 ready, unassigned and linked to #7: Run with an agent, with the agent picked last time (codex). */
+  'run-ready': {
+    events: focused,
+    persisted: { plugin: { screens: { [DIR]: { kind: 'task', id: 'DE-01' } }, runAgent: 'codex' } },
+    requests: {
+      'board.current': () => bound(RUN_BOARD),
+      'task.show': () => ({ ok: true, task: RUN_READY, stamp: 'stamp-1' })
+    }
+  },
+  /** DE-03, a no-review task with no-review dependents: Run offers the whole sequence. */
+  'run-sequence': {
+    events: focused,
+    persisted: inspectorOn('DE-03'),
+    requests: {
+      'board.current': () => bound(RUN_BOARD),
+      'task.show': () => ({ ok: true, task: RUN_CHAIN, stamp: 'stamp-1' })
     }
   },
   unbound: {

@@ -14,6 +14,7 @@ edited once accepted; a later record supersedes an earlier one and both say so.
 | [0007](0007-board-view.md) | The board view: one full read, filtered in the panel with the TUI's rules | Accepted | 2026-11-16 |
 | [0008](0008-panel-actions.md) | Panel actions: one Dispatch mutation with --json each, as actor `user` | Accepted | 2026-11-16 |
 | [0009](0009-issue-links.md) | GitHub issue per task: linked through Dispatch, opened from a press, passed to the worktree | Accepted | 2026-11-17 |
+| [0010](0010-run-with-agent.md) | Run with agent: one synchronous request that launches or rolls back | Accepted | 2026-11-17 |
 
 Evidence for these decisions: [`docs/spike-worker.md`](../spike-worker.md) (DO-02, issue #2).
 
