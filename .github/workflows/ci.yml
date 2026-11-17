@@ -1,0 +1,67 @@
+# Type-checks the plugin and runs its offline checks (orca plugin validate, test, check) with the
+# orca CLI from Orca's Linux release. What this covers and what it cannot: docs/adr/0011-ci.md.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Orca release whose CLI runs the checks. Bump all three together: the .deb's sha512 is in that
+  # release's latest-linux.yml (base64) or from `sha512sum` of the downloaded file (hex, used here).
+  PIN_ORCA_VERSION: 1.4.256
+  PIN_ORCA_DEB_SHA512: ecc166629c0fa564d001809d4459dd683e739a592b55a1b1d2cd488ca04400e0822016f2f7bb3adfe564e00ac8607649f18a165c22f5bc88a3c2a31cc868c422
+  # The Node inside Orca 1.4.256 (Electron 43.8.6). The orca CLI runs plugin tests on `node` from
+  # PATH when it is 20.6 or newer, so this is the Node the tests run on.
+  PIN_NODE_VERSION: 24.22.1
+  PIN_TYPESCRIPT_VERSION: 5.9.3
+
+jobs:
+  check:
+    name: Type-check and plugin tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.PIN_NODE_VERSION }}
+
+      - name: Install the orca CLI (Orca ${{ env.PIN_ORCA_VERSION }}, unpacked, not installed)
+        run: |
+          set -euo pipefail
+          deb="$RUNNER_TEMP/orca-ide_${PIN_ORCA_VERSION}_amd64.deb"
+          curl -fsSL --retry 3 -o "$deb" \
+            "https://github.com/stablyai/orca/releases/download/v${PIN_ORCA_VERSION}/orca-ide_${PIN_ORCA_VERSION}_amd64.deb"
+          echo "${PIN_ORCA_DEB_SHA512}  $deb" | sha512sum -c -
+          # Unpack only: no root, no maintainer scripts, nothing on the system PATH.
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/orca"
+          rm -f "$deb"
+          app="$RUNNER_TEMP/orca/opt/Orca"
+          missing=$(ldd "$app/orca-ide" | grep 'not found' || true)
+          if [ -n "$missing" ]; then
+            echo "::error::Orca's Electron binary is missing shared libraries:"
+            echo "$missing"
+            exit 1
+          fi
+          cli="$app/resources/bin/orca-ide"
+          version=$("$cli" --version)
+          [ "$version" = "$PIN_ORCA_VERSION" ] || { echo "::error::orca --version printed $version"; exit 1; }
+          echo "DISPATCH_ORCA_CLI=$cli" >> "$GITHUB_ENV"
+
+      - name: Write Orca's plugin typings (.orca/types)
+        run: '"$DISPATCH_ORCA_CLI" plugin types .'
+
+      - name: Type-check (tsc ${{ env.PIN_TYPESCRIPT_VERSION }})
+        run: npx --yes --package="typescript@${PIN_TYPESCRIPT_VERSION}" -- tsc -p .
+
+      - name: orca plugin validate, test and check (test/run.sh)
+        run: test/run.sh
