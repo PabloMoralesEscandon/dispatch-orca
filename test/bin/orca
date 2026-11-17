@@ -1,0 +1,33 @@
+#!/bin/sh
+# Stand-in `orca` for the tests: answers worktree list, terminal list and repo list from the
+# orca-*.json files the sandbox writes, and any command with a run recorded by orcaAnswerWith().
+# Calls are logged one per record, ended by RS and a newline, so an argument with newlines stays one.
+#
+# src/test-stubs.ts copies this file into each test's sandbox with the placeholder in root set to the
+# sandbox directory, and the tests name that copy in the plugin's settings. Run from here (as when
+# test/run.sh puts test/bin first on PATH), root is not a path: a test reached `orca` through PATH
+# instead of its sandbox, so this refuses, records the call in $DISPATCH_ORCA_TRIPWIRE and exits 97.
+root='@STUB_ROOT@'
+case "$root" in
+  /*) ;;
+  *)
+    echo "test/bin/orca: a test ran 'orca $*' from PATH; tests must use their sandbox's stub (src/test-stubs.ts)" >&2
+    [ -n "${DISPATCH_ORCA_TRIPWIRE:-}" ] && printf 'orca %s\n' "$*" >> "$DISPATCH_ORCA_TRIPWIRE"
+    exit 97
+    ;;
+esac
+printf '%s\036\n' "$*" >> "$root/orca-calls.log"
+# Recorded answers written by orcaAnswerWith(): orca-answer-<a>_<b>.{out,err,code}. They win.
+key="$1_$2"
+if [ -f "$root/orca-answer-$key.code" ]; then
+  [ -f "$root/orca-answer-$key.out" ] && cat "$root/orca-answer-$key.out"
+  [ -f "$root/orca-answer-$key.err" ] && cat "$root/orca-answer-$key.err" >&2
+  exit "$(cat "$root/orca-answer-$key.code")"
+fi
+case "$1 $2" in
+  "worktree list") f=worktrees ;;
+  "terminal list") f=terminals ;;
+  "repo list") f=repos ;;
+  *) echo '{"ok":false,"error":{"code":"unknown_command","message":"stub"}}'; exit 1 ;;
+esac
+cat "$root/orca-$f.json"
