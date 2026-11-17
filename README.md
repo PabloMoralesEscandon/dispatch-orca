@@ -4,7 +4,7 @@ An Orca plugin that brings [Dispatch](https://github.com/PabloMoralesEscandon/Di
 into an Orca sidebar panel. Dispatch stays the backend: the worker runs the `dispatch` CLI with
 `--json` in the board's directory and never touches `dispatch.json` itself (see [`docs/adr/`](docs/adr)).
 
-## What it does now (DO-05)
+## What it does now (DO-06)
 
 The **Dispatch** panel follows the focused workspace and shows its repo's board, titled with the
 repo's name:
@@ -27,10 +27,18 @@ repo's name:
   - group: New group, and per group "Ready N proposed" with or without review.
   Dispatch's own errors (`invalid_state`, `dependency_cycle`, …) show next to the action or under
   the form.
+- **GitHub issue per task** ([ADR 0009](docs/adr/0009-issue-links.md)): the inspector shows the
+  linked issue's badge, opens it (Open issue), unlinks it, and links or replaces one from a field
+  that takes `#12`, `12`, `owner/repo#12` or the issue URL. New task takes one too. Dispatch checks
+  the reference (`invalid_issue`, `issue_unresolvable`), and its error shows under the field. Each
+  board row's `#12` badge has a button that opens the issue. "New task from issue" waits for
+  [Dispatch#5](https://github.com/PabloMoralesEscandon/Dispatch/issues/5) and is not offered.
 
 Actions need a Dispatch with JSON mutation results
-([Dispatch#10](https://github.com/PabloMoralesEscandon/Dispatch/pull/10)). With an older
-`dispatch` the board still reads, and each action says to update Dispatch and changes nothing.
+([Dispatch#10](https://github.com/PabloMoralesEscandon/Dispatch/pull/10)), and issue links need
+[Dispatch#1](https://github.com/PabloMoralesEscandon/Dispatch/pull/9); both are on Dispatch's
+master. With an older `dispatch` the board still reads, and each action says to update Dispatch
+and changes nothing.
 
 A repo with no board gets a **Create board** form that runs `dispatch init <repo path>` in a
 directory you choose and binds it. Data comes from `dispatch list all --json` and
@@ -55,6 +63,7 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/panel.tsx` | The components panel. |
 | `src/inspector.tsx` | The task inspector, the task and group forms, and running actions. |
 | `src/actions.ts` | Actions → dispatch argv, Dispatch's results, which actions a task offers (pure). |
+| `src/worktree.ts` | The `orca worktree create` argv that links a task's issue, for DO-07 (pure). |
 | `src/filters.ts` | The board's filters, search and grouping (pure; the panel uses them). |
 | `src/worker.ts` | `board.current`, `board.create`, `board.watch`, `board.act` and `task.show` handlers. |
 | `src/board.ts` | Dispatch's task JSON → the board the panel draws. |
@@ -68,12 +77,13 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/node.d.ts` | The Node typings the plugin uses, so `tsc` needs no `@types/node`. |
 | `src/fixtures.ts` | Recorded `dispatch … --json` output for tests and check scenarios. |
 | `src/fixtures-actions.ts` | Recorded mutation results and errors (Dispatch#10 build), and the old build's refusals. |
+| `src/fixtures-issues.ts` | Recorded issue link, unlink and refusal output (Dispatch#1 build), and the old build's refusals. |
 
 ## Develop
 
 ```sh
 orca plugin test .        # unit tests; worker tests use stub dispatch/orca binaries (src/test-stubs.ts)
-orca plugin check .       # renders the panel per scenario in src/panel.check.ts (empty, mixed, inspector, new-task-error, …)
+orca plugin check .       # renders the panel per scenario in src/panel.check.ts (empty, mixed, inspector, linked-task, link-issue-error, …)
 orca plugin validate .
 npx tsc -p .              # after `orca plugin types .`
 orca plugin dev watch .   # loads the folder into Orca, streams logs and reloads; Ctrl-C unloads
