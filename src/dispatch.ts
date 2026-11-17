@@ -28,6 +28,8 @@ export type DispatchErrorCode =
   | 'rejected'
   /** The binary does not take --json on this mutation: it predates Dispatch#10. Nothing changed. */
   | 'json_unsupported'
+  /** The binary does not know `--issue` / `--clear-issue`: it predates issue links (Dispatch#1). Nothing changed. */
+  | 'issue_unsupported'
 
 export type DispatchError = {
   code: DispatchErrorCode
@@ -158,7 +160,8 @@ function parseEnvelope(
  * `result` object. A failure Dispatch reports is a JSON error document on stderr: `board_locked`
  * becomes `busy`, `board_missing` `no_board`, anything else `rejected` with Dispatch's code in
  * `reason`. A binary from before #10 refuses `--json` on mutations with a usage line and changes
- * nothing; that is `json_unsupported`, so the panel can say to update Dispatch.
+ * nothing; that is `json_unsupported`, so the panel can say to update Dispatch. One from before
+ * issue links (Dispatch#1) refuses `--issue` the same way: `issue_unsupported`.
  */
 export async function runMutation(args: readonly string[], options: DispatchOptions): Promise<DispatchResult<ActionResult>> {
   const bin = expandHome(options.bin.trim() || 'dispatch')
@@ -177,6 +180,13 @@ export async function runMutation(args: readonly string[], options: DispatchOpti
   if (outcome.kind === 'exit' && outcome.code !== 0) {
     const stderr = outcome.stderr.trim()
     const doc = errorDocument(stderr)
+    // A build without issue links says so as text, or (with JSON results) as a `usage` error document.
+    if (NO_ISSUE_FLAG.test(doc?.code === 'usage' ? doc.message : doc ? '' : stderr))
+      return fail(
+        'issue_unsupported',
+        `This dispatch (${bin}) does not know issue links, so it cannot run "${commandName(args)}" with an issue. Update Dispatch to a build with issue links (PabloMoralesEscandon/Dispatch#1), or run the command in a terminal. Nothing was changed.`,
+        { exitCode: outcome.code, stderr }
+      )
     if (doc) {
       const extra = { exitCode: outcome.code, stderr, taskId: doc.taskId }
       if (doc.code === 'board_locked') return fail('busy', 'The board is being updated; retry shortly.', extra)
@@ -192,7 +202,8 @@ export async function runMutation(args: readonly string[], options: DispatchOpti
   }
   const result = classify(outcome, bin, true, fail)
   if (!result.ok) return result
-  const parsed = parseActionResult((result.value as Record<string, unknown>).result, command)
+  const doc = result.value as Record<string, unknown>
+  const parsed = parseActionResult(doc.result, command, doc.tasks)
   if (!parsed)
     return fail(
       'bad_output',
@@ -200,6 +211,9 @@ export async function runMutation(args: readonly string[], options: DispatchOpti
     )
   return { ok: true, value: parsed }
 }
+
+/** What a Dispatch from before issue links (Dispatch#1) says to `--issue` and `--clear-issue`. */
+const NO_ISSUE_FLAG = /^Unknown task (?:edit )?option: --(?:clear-)?issue$/m
 
 /** `task add`, `dep remove`, `start`: the command words Dispatch names a mutation by. */
 function commandName(args: readonly string[]): string {

@@ -1,7 +1,8 @@
 // The panel's actions as Dispatch commands (ADR 0008). Pure: no Node imports, so the panel uses the
 // same labels and wording the worker's tests pin. The worker runs what `actionArgs` builds with
 // `--json` appended (src/dispatch.ts, `runMutation`), in the board's directory.
-import type { ActionKind, ActionResult, TaskAction } from './protocol.ts'
+import { parseIssue } from './board.ts'
+import type { ActionKind, ActionResult, IssueLink, TaskAction } from './protocol.ts'
 
 /** Who the panel's actions are recorded as: a person, not an agent (Dispatch's own default). */
 export const ACTOR = 'user'
@@ -51,8 +52,30 @@ function buildArgs(action: TaskAction): ArgsResult {
       if (!text(action.title) || action.title.trim() === '') return bad('A task needs a title.')
       return {
         ok: true,
-        args: ['task', 'add', action.group, action.title.trim(), ...opt(action.description, '--description'), ...actor, ...flag(action.noReview, '--no-review')]
+        args: [
+          'task',
+          'add',
+          action.group,
+          action.title.trim(),
+          ...opt(action.description, '--description'),
+          ...opt(text(action.issue) ? (action.issue as string).trim() : '', '--issue'),
+          ...actor,
+          ...flag(action.noReview, '--no-review')
+        ]
       }
+    }
+    case 'link-issue': {
+      // Any form Dispatch accepts (#12, 12, owner/repo#12, an issue URL) goes through as typed, trimmed:
+      // Dispatch parses and resolves it, and its invalid_issue or issue_unresolvable comes back inline.
+      const p = id(action.id)
+      if (p) return bad(p)
+      const ref = text(action.issue) ? action.issue.trim() : ''
+      if (ref === '') return bad('Type an issue: #12, 12, owner/repo#12 or its URL.')
+      return { ok: true, args: ['task', 'edit', action.id, '--issue', ref, ...actor] }
+    }
+    case 'unlink-issue': {
+      const p = id(action.id)
+      return p ? bad(p) : { ok: true, args: ['task', 'edit', action.id, '--clear-issue', ...actor] }
     }
     case 'edit': {
       const p = id(action.id)
@@ -100,10 +123,13 @@ function buildArgs(action: TaskAction): ArgsResult {
 
 /**
  * Dispatch's mutation `result` object (Dispatch#10). Null when it is missing or has no `action`,
- * which means the binary did not run the JSON form.
+ * which means the binary did not run the JSON form. `tasks` is the envelope's task list, printed
+ * as the change left it: the result's own task there gives its linked issue.
  */
-export function parseActionResult(raw: unknown, command: string): ActionResult | null {
+export function parseActionResult(raw: unknown, command: string, tasks: unknown = []): ActionResult | null {
   if (!isObject(raw) || typeof raw.action !== 'string') return null
+  const id = str(raw.task)
+  const own = id && Array.isArray(tasks) ? tasks.find((t) => isObject(t) && t.id === id) : undefined
   const targets = Array.isArray(raw.targets)
     ? raw.targets.filter(isObject).map((t) => ({ task: str(t.task) ?? '', previousState: str(t.previous_state), newState: str(t.new_state) }))
     : []
@@ -122,6 +148,7 @@ export function parseActionResult(raw: unknown, command: string): ActionResult |
     reviewRequired: typeof raw.review_required === 'boolean' ? raw.review_required : null,
     previousAssignee: str(raw.previous_assignee),
     force: typeof raw.force === 'boolean' ? raw.force : null,
+    issue: isObject(own) ? parseIssue(own.issue) : null,
     command
   }
 }
@@ -140,11 +167,28 @@ export const ACTION_LABELS: Record<ActionKind, string> = {
   'dep-add': 'Add dependency',
   'dep-remove': 'Remove dependency',
   'group-add': 'Add group',
-  'group-ready': 'Ready group'
+  'group-ready': 'Ready group',
+  'link-issue': 'Link issue',
+  'unlink-issue': 'Unlink issue'
 }
 
-/** One sentence saying what an action did, from Dispatch's result: `Started DE-01 (ready → doing).` */
-export function describeResult(r: ActionResult): string {
+/** `owner/repo#12`, the canonical form Dispatch stores. */
+export function issueRef(issue: IssueLink): string {
+  return `${issue.repo}#${issue.number}`
+}
+
+/**
+ * One sentence saying what an action did, from Dispatch's result: `Started DE-01 (ready → doing).`
+ * `sent` is the action the panel asked for: Dispatch names every `task edit` `task_edit`, so only
+ * the request tells a link from a title change.
+ */
+export function describeResult(r: ActionResult, sent?: TaskAction): string {
+  if (sent?.kind === 'link-issue') {
+    const ref = r.issue ? issueRef(r.issue) : 'the issue'
+    return r.changed ? `Linked ${r.task ?? sent.id} to ${ref}.` : `${r.task ?? sent.id} already links ${ref}. Nothing changed.`
+  }
+  if (sent?.kind === 'unlink-issue')
+    return r.changed ? `Unlinked the issue from ${r.task ?? sent.id}.` : `${r.task ?? sent.id} has no linked issue. Nothing changed.`
   const move = r.previousState && r.newState && r.previousState !== r.newState ? ` (${r.previousState} → ${r.newState})` : ''
   const task = r.task ?? ''
   let text: string
@@ -165,7 +209,7 @@ export function describeResult(r: ActionResult): string {
       text = `Unassigned ${task}${r.previousAssignee ? ` from ${r.previousAssignee}` : ''}${move}.`
       break
     case 'task_add':
-      text = `Created ${task}${r.newState ? ` (${r.newState})` : ''}.`
+      text = `Created ${task}${r.newState ? ` (${r.newState})` : ''}${r.issue ? `, linked to ${issueRef(r.issue)}` : ''}.`
       break
     case 'task_edit':
       text = `Saved ${task}.`
@@ -203,6 +247,14 @@ export function actionErrorTitle(code: string): string {
   switch (code) {
     case 'json_unsupported':
       return 'This dispatch is too old for panel actions'
+    case 'issue_unsupported':
+      return 'This dispatch cannot link issues'
+    case 'invalid_issue':
+      return 'Not a GitHub issue'
+    case 'issue_unresolvable':
+      return 'Which repo is that issue in?'
+    case 'open_failed':
+      return 'Could not open the issue'
     case 'busy':
       return 'Board is busy'
     case 'not_installed':
