@@ -2,11 +2,11 @@
 // worker does the rest (`task.run`): an Orca worktree with the task's issue, `dispatch workspace
 // adopt` and `start` as the agent, and `orca agent launch` with the brief. While it runs the panel
 // says which step it is on; afterwards it shows where the agent works, or what failed and what the
-// run undid.
+// run undid. A run whose brief Orca did not confirm is kept and says so, with its terminal (AG-10).
 import { atom, Badge, Button, Callout, Checkbox, Code, plugin, read, Row, Select, set, Stack, Text } from 'orca'
 import { actionErrorTitle, requestError } from './actions.ts'
 import { acting, applied, isActing, scopeKey } from './acting.ts'
-import type { AgentRun, BoardData, RollbackStep, RunAnswer, RunError, RunStep, TaskDetail } from './protocol.ts'
+import type { AgentRun, BoardData, RollbackStep, RunAnswer, RunError, RunStep, TaskDetail, TerminalSwitchAnswer } from './protocol.ts'
 import { RUN_AGENTS, runWorktreeName } from './run-plan.ts'
 
 /** The agent last picked; kept across runs. */
@@ -141,20 +141,63 @@ function RunForm({ dir, task, repoId }: { dir: string; task: TaskDetail; repoId:
   )
 }
 
+/** Why the last "Open terminal" failed, per `<dir>\n<id>`. */
+const switchErrors = atom<Record<string, string>>('runSwitchErrors', {})
+
+/** Brings the agent's terminal to the front (`orca terminal switch`, through the worker). */
+export async function openTerminal(dir: string, id: string, handle: string): Promise<void> {
+  const k = scopeKey(dir, id)
+  let problem: string | null
+  try {
+    const answer = (await plugin.request('terminal.switch', { handle }, { timeoutMs: 20_000 })) as TerminalSwitchAnswer
+    problem = answer.ok ? null : answer.error.message
+  } catch (e) {
+    problem = requestError(e).message
+  }
+  const all = { ...read(switchErrors) }
+  if (problem) all[k] = problem
+  else delete all[k]
+  set(switchErrors, all)
+}
+
 function RunOutcomeNote({ dir, id, outcome }: { dir: string; id: string; outcome: RunOutcome }) {
   if (outcome.ok) {
     const r = outcome.run
+    // Any prompt outcome but handed-to-terminal: the agent runs, but may not have the brief (AG-10).
+    const confirmed = r.prompt.confirmed
+    const switchError = read(switchErrors)[scopeKey(dir, id)]
     return (
-      <Callout tone="success" title={`${r.agent} is working on ${r.taskId}`}>
+      <Callout
+        tone={confirmed ? 'success' : 'warning'}
+        title={confirmed ? `${r.agent} is working on ${r.taskId}` : "Brief not confirmed: check the agent's terminal"}
+      >
         <Stack gap="xs">
-          <Text size="sm">{`The brief was handed to ${r.agent} in terminal ${r.terminal}.`}</Text>
+          <Text size="sm">
+            {confirmed
+              ? `The brief was handed to ${r.agent} in terminal ${r.terminal}.`
+              : `${r.agent} is running on ${r.taskId} in terminal ${r.terminal}, but Orca did not confirm it got the brief (prompt outcome: ${r.prompt.outcome ?? 'none'}). The run is kept: look at the terminal, and paste the brief there if ${r.agent} is waiting.`}
+          </Text>
           <Text size="xs">
             Worktree <Code>{r.worktree.name || r.worktree.path}</Code> on branch <Code>{r.worktree.branch}</Code>
           </Text>
           {r.tasks.length > 1 ? (
             <Text size="xs">{`Sequence: ${r.tasks.join(' → ')}${r.reviewGate ? ` (stops for review at ${r.reviewGate})` : ''}.`}</Text>
           ) : null}
-          <Row justify="end">
+          {switchError ? (
+            <Text size="xs" tone="danger">
+              {switchError}
+            </Text>
+          ) : null}
+          <Row justify="end" gap="xs">
+            <Button
+              variant={confirmed ? 'ghost' : 'outline'}
+              size="xs"
+              icon="terminal"
+              tooltip={`orca terminal switch --terminal ${r.terminal}`}
+              onPress={() => openTerminal(dir, id, r.terminal)}
+            >
+              Open terminal
+            </Button>
             <Button variant="ghost" size="xs" onPress={() => dismiss(dir, id)}>
               Dismiss
             </Button>

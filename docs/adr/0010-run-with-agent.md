@@ -83,8 +83,13 @@ can never leave a half-done run.
    - If neither fits, there is no external id. DO-08 matches by path anyway (ADR 0003).
 4. `dispatch start <task> --actor <agent>`.
 5. `orca agent launch --agent <agent> --surface terminal --worktree id:<id> --prompt <brief>`.
-   - The run counts only if `prompt.outcome` is `handed-to-terminal` and the outcome is a
-     terminal. Any other outcome is a failure (`prompt_not_delivered`), not a warning.
+   - The outcome must be a terminal. The brief counts as confirmed only if `prompt.outcome` is
+     `handed-to-terminal`.
+   - *Amended by AG-10 (2026-11-25):* any other prompt outcome, or none, no longer fails the run.
+     The agent is already running, so nothing is rolled back. The run is kept with
+     `prompt.confirmed: false`, the worker logs the outcome, and the panel shows "Brief not
+     confirmed: check the agent's terminal" with an Open terminal button. That button calls
+     `terminal.switch { handle }`, which runs `orca terminal switch --terminal <handle>`.
    - The host's `agent.launch` is not used (ADR 0002).
 
 **Rollback.** On a failure at any step, what was done is undone newest first. Every rollback

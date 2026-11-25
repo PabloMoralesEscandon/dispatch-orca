@@ -31,6 +31,7 @@ import type {
   RunRequest,
   TaskAction,
   TaskDetailAnswer,
+  TerminalSwitchAnswer,
   ViewError,
   WorkspaceContext
 } from './protocol.ts'
@@ -47,6 +48,8 @@ const REPO_CACHE_MS = 30_000
 export const RUNS_KEY = 'runs'
 /** How many runs storage keeps; the oldest go first. */
 const RUNS_LIMIT = 100
+/** An Orca terminal handle, as `orca agent launch` gives it; never read as an option. */
+const TERMINAL_HANDLE = /^term_[A-Za-z0-9-]{1,100}$/
 /** How many focused contexts the worker remembers the repo of, for `board.current` with `reuse`. */
 const RESOLVED_LIMIT = 32
 
@@ -289,6 +292,25 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
+  /**
+   * Brings a run's agent terminal to the front (`orca terminal switch`): the link a run whose brief
+   * is not confirmed shows, so the person can check the agent (AG-10).
+   */
+  async function switchTerminal(input: unknown, signal?: AbortSignal): Promise<TerminalSwitchAnswer> {
+    const raw = typeof input === 'object' && input !== null ? (input as { handle?: unknown }).handle : undefined
+    const handle = typeof raw === 'string' ? raw : ''
+    if (!TERMINAL_HANDLE.test(handle)) return { ok: false, error: { code: 'invalid_action', message: `Not a terminal handle: ${handle || String(raw)}` } }
+    const cfg = await config()
+    const out = await runOrca(['terminal', 'switch', '--terminal', handle], { bin: resolveOrcaBin(cfg.orcaPath), timeoutMs: 15_000, signal })
+    if (out.ok) return { ok: true }
+    orca.log(`${out.error.command}: ${out.error.orcaCode ?? out.error.code}`)
+    const gone = out.error.orcaCode === 'terminal_handle_stale' || out.error.orcaCode === 'terminal_not_found'
+    return {
+      ok: false,
+      error: gone ? { ...fromOrca(out.error), message: `Orca no longer has the terminal ${handle}: the agent's tab was closed.` } : fromOrca(out.error)
+    }
+  }
+
   async function watchBoard(rawDir: string): Promise<{ stamp: string | null }> {
     const dir = path.normalize(rawDir)
     if (!path.isAbsolute(dir)) return { stamp: null }
@@ -308,6 +330,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('task.show', async ({ dir, id }, { signal }) => json(await show(dir, id, signal)))
   // No signal: a run that has begun finishes or rolls back, even if the panel stops waiting.
   orca.panels.handle('task.run', async (input) => json(await runWithAgent(input)))
+  orca.panels.handle('terminal.switch', async (input, { signal }) => json(await switchTerminal(input, signal)))
   orca.settings.onDidChange(() => {
     repoCache = null
     resolved.clear()

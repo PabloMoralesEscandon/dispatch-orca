@@ -5,7 +5,7 @@ import * as panel from './panel'
 import { parseTaskDetail } from './board.ts'
 import { recordedBoard } from './fixtures.ts'
 import { RUN_DISPATCH } from './fixtures-run.ts'
-import type { AgentRun, BoardData, BoardView, RunAnswer, RunRequest, TaskDetail } from './protocol.ts'
+import type { AgentRun, BoardData, BoardView, RunAnswer, RunRequest, TaskDetail, TerminalSwitchAnswer } from './protocol.ts'
 
 let view: TestPanel | undefined
 afterEach(() => view?.unmount())
@@ -33,17 +33,26 @@ const RUN: AgentRun = {
   tasks: ['DE-01'],
   reviewGate: null,
   issueUrl: 'https://github.com/PabloMoralesEscandon/dispatch-orca/issues/7',
-  prompt: { delivery: 'submit', outcome: 'handed-to-terminal' },
+  prompt: { delivery: 'submit', outcome: 'handed-to-terminal', confirmed: true },
   startedAt: 1794924554820
 }
 
 const tree = () => JSON.stringify(view?.tree())
 const shows = (part: string) => tree().includes(part)
 
-async function open(task: TaskDetail, answer: (req: RunRequest) => RunAnswer | Promise<RunAnswer> = () => ({ ok: true, run: RUN, board: null })) {
+async function open(
+  task: TaskDetail,
+  answer: (req: RunRequest) => RunAnswer | Promise<RunAnswer> = () => ({ ok: true, run: RUN, board: null }),
+  switchAnswer: () => TerminalSwitchAnswer = () => ({ ok: true })
+) {
   const runs: RunRequest[] = []
+  const switches: unknown[] = []
   const host = mockHost({
     requests: {
+      'terminal.switch': (req: unknown) => {
+        switches.push(req)
+        return switchAnswer()
+      },
       'board.current': () => bound(BOARD),
       'task.show': () => ({ ok: true, task, stamp: 'stamp-1' }),
       'task.run': async (req: RunRequest) => {
@@ -54,7 +63,7 @@ async function open(task: TaskDetail, answer: (req: RunRequest) => RunAnswer | P
   })
   view = await mount(panel, { host, persisted: { plugin: { screens: { [DIR]: { kind: 'task', id: task.id } } } } })
   await view.emit('workspace.changed', { context: { displayName: 'main', branch: 'main', terminals: [] } })
-  return { runs }
+  return { runs, switches }
 }
 
 test('a ready task offers Run with claude; it sends task.run and then says where the agent works', async () => {
@@ -155,4 +164,31 @@ test('a no-review task with dependents offers the whole sequence', async () => {
   await view?.toggle({ label: 'Whole sequence' })
   await view?.press({ text: 'Run with claude' })
   assert.deepEqual(runs, [{ dir: DIR, repoId: REPO.id, id: 'DE-03', agent: 'claude', sequence: true }])
+})
+
+test('a run whose brief Orca did not confirm is shown as kept, with a link to the agent\'s terminal', async () => {
+  const unconfirmed: AgentRun = { ...RUN, prompt: { delivery: 'submit', outcome: 'not-ready', confirmed: false } }
+  const { switches } = await open(READY, () => ({ ok: true, run: unconfirmed, board: null }))
+  await view?.press({ text: 'Run with claude' })
+  assert.ok(shows("Brief not confirmed: check the agent's terminal"))
+  assert.ok(shows('prompt outcome: not-ready'))
+  assert.ok(shows('The run is kept'))
+  assert.ok(!shows('claude is working on DE-01'), 'not shown as a confirmed run')
+  assert.ok(!shows('Rolled back'))
+  await view?.press({ text: 'Open terminal' })
+  assert.deepEqual(switches, [{ handle: 'term_567f4a07-6976-4bb0-9e94-18eb922c8adb' }])
+  assert.deepEqual(view?.errors, [])
+})
+
+test('when the terminal cannot be opened, the run says why', async () => {
+  const unconfirmed: AgentRun = { ...RUN, prompt: { delivery: null, outcome: null, confirmed: false } }
+  await open(
+    READY,
+    () => ({ ok: true, run: unconfirmed, board: null }),
+    () => ({ ok: false, error: { code: 'orca_failed', message: 'Orca no longer has the terminal term_567f4a07-6976-4bb0-9e94-18eb922c8adb: the agent\'s tab was closed.' } })
+  )
+  await view?.press({ text: 'Run with claude' })
+  assert.ok(shows('prompt outcome: none'))
+  await view?.press({ text: 'Open terminal' })
+  assert.ok(shows("the agent's tab was closed"))
 })
