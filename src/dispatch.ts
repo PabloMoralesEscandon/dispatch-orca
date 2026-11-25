@@ -337,7 +337,8 @@ export async function dispatchInit(repoPath: string, options: DispatchOptions): 
   return result.ok ? { ok: true, value: String(result.value) } : result
 }
 
-async function checkCwd(cwd: string): Promise<string | null> {
+/** Why `cwd` cannot be a board directory (relative, missing, not a directory), or null. */
+export async function checkCwd(cwd: string): Promise<string | null> {
   if (!cwd || !path.isAbsolute(cwd)) return `The board directory must be an absolute path (got "${cwd}").`
   try {
     const s = await stat(cwd)
