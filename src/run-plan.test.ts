@@ -4,6 +4,7 @@ import { assert, test } from 'orca/testing'
 import { RUN_ORCA } from './fixtures-run.ts'
 import {
   agentBrief,
+  boardAgentsPath,
   BRIEF_DESCRIPTION_LIMIT,
   externalIdFor,
   isRunAgent,
@@ -68,7 +69,11 @@ test('the brief is self-contained: task, place, and the protocol with the agent 
     'dispatch commit add DE-02 <sha> --actor codex',
     '5. Finish: dispatch finish DE-02 --actor codex',
     'stop and wait for the user',
-    'never edit dispatch.json'
+    'Dispatch rules (always):',
+    'Change workflow state only with dispatch commands.',
+    'Never read or edit dispatch.json',
+    'Pass --actor codex on every dispatch command that changes something.',
+    "The board's full rules are in /Users/Jo Smith/board/AGENTS.md. Read it before planning or creating tasks"
   ])
     assert.ok(b.includes(part), `has: ${part}`)
   assert.ok(!b.includes('GitHub issue'), 'no issue, no issue line')
@@ -82,6 +87,19 @@ test('the brief links the issue, cuts a long description, and says when there is
   assert.ok(long.includes(`${'x'.repeat(BRIEF_DESCRIPTION_LIMIT)}… (cut: dispatch show DE-02 prints all of it)`))
   assert.ok(!long.includes('x'.repeat(BRIEF_DESCRIPTION_LIMIT + 1)))
   assert.ok(agentBrief({ ...BASE, task: { ...BASE.task, description: '  ' } }).includes('Description:\n(none)'))
+})
+
+test('the rules and the AGENTS.md path are in every brief: a cut description and a sequence too', () => {
+  const rules = "The board's full rules are in /Users/Jo Smith/board/AGENTS.md."
+  const long = agentBrief({ ...BASE, task: { ...BASE.task, description: 'x'.repeat(BRIEF_DESCRIPTION_LIMIT + 50) } })
+  const seq = agentBrief({ ...BASE, next: [{ id: 'DE-03', title: 'Seq B' }], reviewGate: null })
+  for (const b of [long, seq]) {
+    assert.ok(b.includes(rules), 'AGENTS.md path')
+    assert.ok(b.includes('Never read or edit dispatch.json'), 'dispatch.json rule')
+    assert.ok(b.includes('Pass --actor codex'), 'actor rule')
+  }
+  assert.ok(agentBrief({ ...BASE, boardDir: '/b/' }).includes('rules are in /b/AGENTS.md.'), 'no doubled slash')
+  assert.equal(boardAgentsPath('/Users/Jo Smith/board'), '/Users/Jo Smith/board/AGENTS.md')
 })
 
 test('a sequence brief names the chain, the review stop and how to start each next task', () => {

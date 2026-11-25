@@ -94,7 +94,8 @@ repo's name:
   - records it with `dispatch workspace adopt --external orca:<worktree id>`;
   - starts the task as the agent;
   - launches the agent with `orca agent launch --prompt`, giving it a brief: the task, the issue,
-    and the Dispatch protocol (commit on the branch, never push, `dispatch finish`).
+    the Dispatch protocol (commit on the branch, never push, `dispatch finish`), Dispatch's
+    critical rules and the path of the board's AGENTS.md.
 
   The panel shows each step. If a step fails, the run is undone: the agent's terminal closed, the
   task unassigned, the workspace record removed, and the worktree removed if it is still clean. The
