@@ -145,6 +145,7 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/protocol.ts` | The panel ↔ worker contract. |
 | `src/dispatch.ts` | Runs `dispatch` with `--json` and an explicit cwd; parsed JSON or a typed error. |
 | `src/setup-dispatch.ts` | Setup check of the dispatch binary: where it is, its version, and probes for JSON reads and mutations, `workspace adopt` and issue links. |
+| `src/setup-cli.ts` | Setup check of the orca CLI (setting, bundled or PATH; its version) and gh (installed, logged in; which issue features need it). |
 | `src/orca-cli.ts` | Runs `orca … --json`; resolves the binary from the app bundle. |
 | `src/resolve.ts` | Focused workspace → Orca repo. |
 | `src/bindings.ts` | Parses and edits the Boards setting. |
@@ -155,6 +156,7 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/fixtures-issues.ts` | Recorded issue link, unlink and refusal output (Dispatch#1 build), and the old build's refusals. |
 | `src/fixtures-run.ts` | Recorded `workspace adopt`/`start`/`unassign`/`workspace remove` and orca worktree, reference, agent launch and terminal output. |
 | `src/fixtures-setup.ts` | Recorded Setup probe output from five Dispatch builds, from before JSON output to master. |
+| `src/fixtures-setup-cli.ts` | Recorded `orca --version`, `gh --version` and `gh auth status` output (logged in, logged out, bad token). |
 | `src/test-stubs.ts` | Test sandboxes: a temp directory with copies of the `test/bin` stubs. |
 | `test/bin/dispatch`, `test/bin/orca` | Stand-in binaries the tests run (copied per sandbox); run from `test/bin` itself, a tripwire. |
 | `test/run.sh` | `orca plugin validate`, `test` and `check`, failing if a test reaches `dispatch` or `orca` on PATH. |
