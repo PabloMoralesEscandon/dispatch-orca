@@ -19,6 +19,10 @@ declare module 'node:os' {
   export function tmpdir(): string
 }
 
+declare module 'node:url' {
+  export function fileURLToPath(url: URL | string): string
+}
+
 declare module 'node:fs' {
   export function existsSync(p: string): boolean
   export type FSWatcher = { close(): void; on(event: 'error', listener: (error: unknown) => void): FSWatcher }

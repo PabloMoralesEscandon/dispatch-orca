@@ -1,9 +1,10 @@
-// Test helpers: stand-in `dispatch` and `orca` binaries written as shell scripts into a temporary
-// directory, so worker tests never touch a real board or the running Orca. Only *.test.ts files
-// import this; Orca never loads it.
+// Test helpers: a sandbox per test with copies of the stand-in `dispatch` and `orca` from test/bin,
+// so worker tests never touch a real board or the running Orca. Only *.test.ts files import this;
+// Orca never loads it.
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 export type Sandbox = {
   root: string
@@ -23,80 +24,22 @@ export type Sandbox = {
   dir(...parts: string[]): Promise<string>
 }
 
-// Messages copied from Dispatch (ba42f53) so error classification is tested against real text.
-// Calls are logged one per record, ended by RS and a newline, so an argument with newlines stays one.
-const DISPATCH_STUB = `#!/bin/sh
-printf '%s | %s\\036\\n' "$PWD" "$*" >> "$STUB_ROOT/dispatch-calls.log"
-cmd="$1"
-json=no
-for a in "$@"; do [ "$a" = "--json" ] && json=yes; done
-# Recorded answers written by answerWith(): answer-<command>.{out,err,code} next to the board, keyed
-# by the command words (start, task_add, dep_remove, …). They win over everything below.
-case "$cmd" in task|group|dep|workspace) key="$1_$2" ;; *) key="$1" ;; esac
-if [ -f "answer-$key.code" ]; then
-  [ -f "answer-$key.out" ] && cat "answer-$key.out"
-  [ -f "answer-$key.err" ] && cat "answer-$key.err" >&2
-  exit "$(cat "answer-$key.code")"
-fi
-case "$cmd" in
-  init)
-    [ "$json" = yes ] && { echo "Usage: dispatch init [repo-path]" >&2; exit 1; }
-    if [ -f dispatch.json ]; then echo "dispatch.json already exists"; exit 0; fi
-    [ -d "$2" ] || { echo "Repo path $2 does not exist" >&2; exit 1; }
-    printf '%s' "$2" > dispatch.json
-    echo "Created dispatch.json for repo $2"
-    ;;
-  status|list)
-    [ -f "$STUB_ROOT/busy" ] && { echo "Could not load dispatch.json: Dispatch board is being updated; retry shortly." >&2; exit 1; }
-    [ -f "$STUB_ROOT/garbage" ] && { echo "Dispatch board overview"; exit 0; }
-    [ -f "$STUB_ROOT/schema2" ] && { echo '{"schema_version":2}'; exit 0; }
-    [ -f dispatch.json ] || { echo "No dispatch board in this directory; run dispatch init <repo-path> or cd to the workflow directory" >&2; exit 1; }
-    repo=$(cat dispatch.json)
-    # Recorded output written next to the board by writeBoard() wins over the built-in answers.
-    [ -f "$STUB_ROOT/fail-$cmd" ] && { echo "stub: $cmd failed" >&2; exit 1; }
-    [ -f "$cmd.json" ] && { cat "$cmd.json"; exit 0; }
-    if [ "$cmd" = list ]; then
-      printf '{"schema_version":1,"command":"list","board":{"name":"Dispatch","repo_path":"%s","groups":[]},"query":{"task_id":null,"group":null,"include_done":true,"states":[]},"summary":{"total":0,"returned":0,"states":{"proposed":0,"ready":0,"blocked":0,"doing":0,"review":0,"done":0,"paused":0},"agents":{"enabled":0,"archived":0,"with_current_task":0},"workspaces":{"active":0,"removed":0}},"tasks":[],"warnings":[]}\n' "$repo"
-      exit 0
-    fi
-    printf '{"schema_version":1,"command":"status","board":{"name":"Dispatch","repo_path":"%s","groups":[]},"query":{"task_id":null,"group":null,"include_done":null,"states":["ready","review"]},"summary":{"total":4,"returned":1,"states":{"proposed":0,"ready":1,"blocked":1,"doing":1,"review":0,"done":1,"paused":0},"agents":{"enabled":0,"archived":0,"with_current_task":0},"workspaces":{"active":0,"removed":0}},"tasks":[],"warnings":[{"code":"missing_commit","message":"x","task_id":"DE-01","agent":null}]}\\n' "$repo"
-    ;;
-  *)
-    echo "Unknown Dispatch command: $cmd" >&2; exit 1
-    ;;
-esac
-`
-
-const ORCA_STUB = `#!/bin/sh
-printf '%s\\036\\n' "$*" >> "$STUB_ROOT/orca-calls.log"
-# Recorded answers written by orcaAnswerWith(): orca-answer-<a>_<b>.{out,err,code}. They win.
-key="$1_$2"
-if [ -f "$STUB_ROOT/orca-answer-$key.code" ]; then
-  [ -f "$STUB_ROOT/orca-answer-$key.out" ] && cat "$STUB_ROOT/orca-answer-$key.out"
-  [ -f "$STUB_ROOT/orca-answer-$key.err" ] && cat "$STUB_ROOT/orca-answer-$key.err" >&2
-  exit "$(cat "$STUB_ROOT/orca-answer-$key.code")"
-fi
-case "$1 $2" in
-  "worktree list") f=worktrees ;;
-  "terminal list") f=terminals ;;
-  "repo list") f=repos ;;
-  *) echo '{"ok":false,"error":{"code":"unknown_command","message":"stub"}}'; exit 1 ;;
-esac
-cat "$STUB_ROOT/orca-$f.json"
-`
+/** test/bin, where the stub scripts live. Each sandbox gets a copy with its own root filled in. */
+const STUB_DIR = fileURLToPath(new URL('../test/bin/', import.meta.url))
 
 export async function sandbox(): Promise<Sandbox> {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), 'dispatch-orca-test-')))
   const bin = path.join(root, 'bin')
   await mkdir(bin)
-  const write = async (name: string, body: string) => {
+  const write = async (name: string) => {
     const file = path.join(bin, name)
-    await writeFile(file, body.replaceAll('$STUB_ROOT', root))
+    const body = await readFile(path.join(STUB_DIR, name), 'utf8')
+    await writeFile(file, body.replaceAll('@STUB_ROOT@', root))
     await chmod(file, 0o755)
     return file
   }
-  const dispatch = await write('dispatch', DISPATCH_STUB)
-  const orca = await write('orca', ORCA_STUB)
+  const dispatch = await write('dispatch')
+  const orca = await write('orca')
   const lines = async (file: string) => {
     try {
       return (await readFile(path.join(root, file), 'utf8')).split('\x1e\n').filter(Boolean)

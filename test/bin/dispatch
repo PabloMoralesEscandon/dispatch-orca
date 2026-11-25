@@ -1,0 +1,59 @@
+#!/bin/sh
+# Stand-in `dispatch` for the tests: keeps its board in <cwd>/dispatch.json like the real one and
+# answers init, status and list (and recorded answers). Messages are copied from Dispatch (ba42f53)
+# so error classification is tested against real text. Calls are logged one per record, ended by RS
+# and a newline, so an argument with newlines (a brief) stays one.
+#
+# src/test-stubs.ts copies this file into each test's sandbox with the placeholder in root set to the
+# sandbox directory, and the tests name that copy in the plugin's settings. Run from here (as when
+# test/run.sh puts test/bin first on PATH), root is not a path: a test reached `dispatch` through PATH
+# instead of its sandbox, so this refuses, records the call in $DISPATCH_ORCA_TRIPWIRE and exits 97.
+root='@STUB_ROOT@'
+case "$root" in
+  /*) ;;
+  *)
+    echo "test/bin/dispatch: a test ran 'dispatch $*' from PATH; tests must use their sandbox's stub (src/test-stubs.ts)" >&2
+    [ -n "${DISPATCH_ORCA_TRIPWIRE:-}" ] && printf 'dispatch %s\n' "$*" >> "$DISPATCH_ORCA_TRIPWIRE"
+    exit 97
+    ;;
+esac
+printf '%s | %s\036\n' "$PWD" "$*" >> "$root/dispatch-calls.log"
+cmd="$1"
+json=no
+for a in "$@"; do [ "$a" = "--json" ] && json=yes; done
+# Recorded answers written by answerWith(): answer-<command>.{out,err,code} next to the board, keyed
+# by the command words (start, task_add, dep_remove, …). They win over everything below.
+case "$cmd" in task|group|dep|workspace) key="$1_$2" ;; *) key="$1" ;; esac
+if [ -f "answer-$key.code" ]; then
+  [ -f "answer-$key.out" ] && cat "answer-$key.out"
+  [ -f "answer-$key.err" ] && cat "answer-$key.err" >&2
+  exit "$(cat "answer-$key.code")"
+fi
+case "$cmd" in
+  init)
+    [ "$json" = yes ] && { echo "Usage: dispatch init [repo-path]" >&2; exit 1; }
+    if [ -f dispatch.json ]; then echo "dispatch.json already exists"; exit 0; fi
+    [ -d "$2" ] || { echo "Repo path $2 does not exist" >&2; exit 1; }
+    printf '%s' "$2" > dispatch.json
+    echo "Created dispatch.json for repo $2"
+    ;;
+  status|list)
+    [ -f "$root/busy" ] && { echo "Could not load dispatch.json: Dispatch board is being updated; retry shortly." >&2; exit 1; }
+    [ -f "$root/garbage" ] && { echo "Dispatch board overview"; exit 0; }
+    [ -f "$root/schema2" ] && { echo '{"schema_version":2}'; exit 0; }
+    [ -f dispatch.json ] || { echo "No dispatch board in this directory; run dispatch init <repo-path> or cd to the workflow directory" >&2; exit 1; }
+    repo=$(cat dispatch.json)
+    # Recorded output written next to the board by writeBoard() wins over the built-in answers.
+    [ -f "$root/fail-$cmd" ] && { echo "stub: $cmd failed" >&2; exit 1; }
+    [ -f "$cmd.json" ] && { cat "$cmd.json"; exit 0; }
+    if [ "$cmd" = list ]; then
+      printf '{"schema_version":1,"command":"list","board":{"name":"Dispatch","repo_path":"%s","groups":[]},"query":{"task_id":null,"group":null,"include_done":true,"states":[]},"summary":{"total":0,"returned":0,"states":{"proposed":0,"ready":0,"blocked":0,"doing":0,"review":0,"done":0,"paused":0},"agents":{"enabled":0,"archived":0,"with_current_task":0},"workspaces":{"active":0,"removed":0}},"tasks":[],"warnings":[]}
+' "$repo"
+      exit 0
+    fi
+    printf '{"schema_version":1,"command":"status","board":{"name":"Dispatch","repo_path":"%s","groups":[]},"query":{"task_id":null,"group":null,"include_done":null,"states":["ready","review"]},"summary":{"total":4,"returned":1,"states":{"proposed":0,"ready":1,"blocked":1,"doing":1,"review":0,"done":1,"paused":0},"agents":{"enabled":0,"archived":0,"with_current_task":0},"workspaces":{"active":0,"removed":0}},"tasks":[],"warnings":[{"code":"missing_commit","message":"x","task_id":"DE-01","agent":null}]}\n' "$repo"
+    ;;
+  *)
+    echo "Unknown Dispatch command: $cmd" >&2; exit 1
+    ;;
+esac
