@@ -116,7 +116,9 @@ test('run: worktree with the issue, adopt, start as the agent, launch with the b
     `cd ${t.dir} && ${t.box.dispatch} <command>`,
     'Do not push',
     'dispatch commit add DE-01 <sha> --actor claude',
-    'dispatch finish DE-01 --actor claude'
+    'dispatch finish DE-01 --actor claude',
+    'Never read or edit dispatch.json',
+    `The board's full rules are in ${t.dir}/AGENTS.md.`
   ])
     assert.ok(brief.includes(part), `the brief has: ${part}`)
   const r = answer.run

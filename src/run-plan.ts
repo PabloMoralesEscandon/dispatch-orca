@@ -41,6 +41,15 @@ export function shellQuote(s: string): string {
   return /^[A-Za-z0-9_@%+=:,./~-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`
 }
 
+/**
+ * The board's AGENTS.md: Dispatch's full rules for agents. The worktree lives in Orca's workspaces
+ * folder, outside the board directory, so the agent's own CLAUDE.md / AGENTS.md loading never finds
+ * it; the brief names it by absolute path.
+ */
+export function boardAgentsPath(boardDir: string): string {
+  return `${boardDir.replace(/\/+$/, '')}/AGENTS.md`
+}
+
 /** A brief longer than this is cut in its description; the agent reads the rest with `dispatch show`. */
 export const BRIEF_DESCRIPTION_LIMIT = 4000
 
@@ -58,8 +67,9 @@ export type BriefInput = {
 }
 
 /**
- * The prompt `orca agent launch --prompt` hands the agent. Self-contained: what to do, where, and
- * Dispatch's protocol (ADR 0003: the agent finishes the task itself; commit, never push).
+ * The prompt `orca agent launch --prompt` hands the agent. Self-contained: what to do, where,
+ * Dispatch's critical rules with the path of the board's AGENTS.md, and the protocol (ADR 0003: the
+ * agent finishes the task itself; commit, never push).
  */
 export function agentBrief(b: BriefInput): string {
   const { id } = b.task
@@ -100,7 +110,12 @@ export function agentBrief(b: BriefInput): string {
     `4. Record the commit: dispatch commit add ${id} <sha> --actor ${b.agent}   (<sha> from git rev-parse HEAD)`,
     `5. Finish: dispatch finish ${id} --actor ${b.agent}`,
     `6. If finish says the task needs review, stop and wait for the user.`,
-    'Change task state only with dispatch commands; never edit dispatch.json.'
+    '',
+    'Dispatch rules (always):',
+    '- Change workflow state only with dispatch commands.',
+    '- Never read or edit dispatch.json, and never infer task state from it.',
+    `- Pass --actor ${b.agent} on every dispatch command that changes something.`,
+    `- The board's full rules are in ${boardAgentsPath(b.boardDir)}. Read it before planning or creating tasks or groups.`
   )
   return lines.join('\n')
 }

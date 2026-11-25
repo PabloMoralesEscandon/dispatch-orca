@@ -110,6 +110,10 @@ appear. Its id is unknown, so it cannot be rolled back.
 - that the task is already started;
 - the protocol: read the task, do the work, commit on the branch, never push or open a PR,
   `dispatch commit add`, `dispatch finish --actor <agent>`, and stop if review is needed;
+- Dispatch's critical rules (state only through the CLI; never read or edit `dispatch.json`;
+  `--actor <agent>` on every change) and the absolute path of the board's AGENTS.md, to read
+  before planning or creating tasks. The worktree is outside the board directory, so the agent
+  never loads that file on its own (AG-05);
 - for a sequence, the chain with titles, where it stops for review, and how to start each next
   task.
 
