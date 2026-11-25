@@ -6,6 +6,7 @@ import path from 'node:path'
 import { parseActionResult } from './actions.ts'
 import type { ActionResult } from './protocol.ts'
 import { expandHome, runProcess, type RunOutcome } from './run.ts'
+import { parseAdoptProbe } from './setup-dispatch.ts'
 
 export type DispatchErrorCode =
   /** The binary was not found (PATH or the configured path). */
@@ -228,7 +229,7 @@ export async function runMutationDocument(
  * Whether this dispatch has `workspace adopt` (Dispatch#4), read from `dispatch workspace --help`
  * before a run creates anything. A build whose workspace usage lists `workspace create` but not
  * `adopt` predates it; anything else (a usage text this does not recognise) is left to the real
- * command, whose error is shown.
+ * command, whose error is shown. The Setup check reads the same text (src/setup-dispatch.ts).
  */
 export async function dispatchKnowsAdopt(options: DispatchOptions): Promise<DispatchResult<boolean>> {
   const bin = expandHome(options.bin.trim() || 'dispatch')
@@ -237,8 +238,7 @@ export async function dispatchKnowsAdopt(options: DispatchOptions): Promise<Disp
   if (cwdProblem) return { ok: false, error: { code: 'invalid_cwd', message: cwdProblem, command } }
   const outcome = await runProcess(bin, ['workspace', '--help'], { cwd: options.cwd, timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS, signal: options.signal })
   if (outcome.kind !== 'exit') return classify(outcome, bin, false, (code, message, extra = {}) => ({ ok: false, error: { code, message, command, ...extra } })) as DispatchResult<boolean>
-  const text = `${outcome.stdout}\n${outcome.stderr}`
-  return { ok: true, value: !(/workspace create/.test(text) && !/workspace adopt/.test(text)) }
+  return { ok: true, value: parseAdoptProbe(outcome).state !== 'no' }
 }
 
 /** What a Dispatch from before issue links (Dispatch#1) says to `--issue` and `--clear-issue`. */

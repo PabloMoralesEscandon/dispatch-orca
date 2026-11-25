@@ -64,4 +64,4 @@ declare module 'node:child_process' {
   ): unknown
 }
 
-declare const process: { readonly execPath: string }
+declare const process: { readonly execPath: string; readonly env: Record<string, string | undefined> }
