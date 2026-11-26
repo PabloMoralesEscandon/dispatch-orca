@@ -122,6 +122,17 @@ test('in the inspector, a build without workspace adopt turns only Run off', asy
   assert.equal(button('Unlink')?.disabled, false)
 })
 
+test('in the inspector, a build without issue links turns only issue linking off', async () => {
+  const base = recordedDispatch('master')
+  if (base.status !== 'found') throw new Error('found')
+  await inspect(recordedReport({ dispatch: { ...base, ok: false, features: { ...base.features, issue_links: { state: 'no', detail: 'old' } } } }))
+  assert.equal(button('Unlink')?.disabled, true)
+  assert.equal(view?.find({ type: 'Input', label: 'Replace the linked issue' })?.disabled, true)
+  assert.ok(shows('This dispatch has no issue links (PabloMoralesEscandon/Dispatch#1): update Dispatch. See Setup.'))
+  assert.equal(button('Edit')?.disabled, false)
+  assert.equal(button(/^Run with/)?.disabled, false)
+})
+
 test('a dispatch path that is not found offers a button that resets the setting', async () => {
   const { host } = await show(recordedReport({ dispatch: { ...DISPATCH_MISSING, bin: '/nowhere/dispatch', source: 'setting' } }), {
     state: 'error',

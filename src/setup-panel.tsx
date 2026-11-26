@@ -2,7 +2,7 @@
 // check fails and collapsed when all pass. Each problem names its cause, what it turns off, and the
 // command or button that fixes it. `blockedReason` tells the inspector and the board which actions
 // a missing feature turns off, with the reason drawn next to them.
-import { atom, Badge, Box, Button, Code, Collapsible, plugin, read, Row, set, settings, shell, Stack, Text } from 'orca'
+import { atom, Badge, Box, Button, Code, Collapsible, plugin, read, RelativeTime, Row, set, settings, shell, Stack, Text } from 'orca'
 import { requestError } from './actions.ts'
 import type { SetupCheckView, SetupFix, SetupGate, SetupProblem, SetupReport, SetupStatus } from './protocol.ts'
 
@@ -126,9 +126,15 @@ export function SetupSection() {
         ) : null}
         <Row gap="xs" align="center">
           <CheckAgain dir={report.dir} />
-          <Text muted size="xs">
-            {state.status === 'loading' ? 'Checking…' : 'Results are kept until a setting changes or you press Refresh.'}
-          </Text>
+          {state.status === 'loading' ? (
+            <Text muted size="xs">
+              Checking…
+            </Text>
+          ) : (
+            <Text muted size="xs">
+              Checked <RelativeTime at={report.checkedAt} />; kept until a setting changes or you press Refresh.
+            </Text>
+          )}
         </Row>
       </Stack>
     </Collapsible>

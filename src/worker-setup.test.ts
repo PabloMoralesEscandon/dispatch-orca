@@ -2,7 +2,7 @@
 // answered as a recorded build did, doctor on the bound board, the stub orca and a stub gh. The
 // results are cached until a setting changes or the panel forces a run.
 import { settings } from 'orca'
-import { assert, mockHost, mount, mountWorker, test } from 'orca/testing'
+import { afterEach, assert, mockHost, mount, mountWorker, test } from 'orca/testing'
 import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import * as main from './worker.ts'
@@ -11,6 +11,11 @@ import { SETUP_DISPATCH, type SetupBuild } from './fixtures-setup.ts'
 import { SETUP_GH } from './fixtures-setup-cli.ts'
 import type { SetupReport } from './protocol.ts'
 import { answerWith, ghStub, probeAnswers, sandbox, writeBoard, type Sandbox } from './test-stubs.ts'
+
+// Each test points the worker at its own gh stub; put the default back so no later test runs it.
+afterEach(() => {
+  main.setupTesting.ghBin = 'gh'
+})
 
 async function world(build: SetupBuild, auth: 'json_logged_in' | 'json_logged_out' = 'json_logged_in') {
   const box = await sandbox()
