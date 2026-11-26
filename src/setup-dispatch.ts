@@ -115,7 +115,7 @@ export async function checkDispatchBinary(options: CheckOptions): Promise<Dispat
     runProcess(bin, argv, { cwd: dir, timeoutMs: options.timeoutMs ?? PROBE_TIMEOUT_MS, signal: options.signal })
   try {
     const versionRun = await run(['--version'])
-    if (versionRun.kind !== 'exit') return { status: 'missing', bin, source, error: notRun(versionRun, bin) }
+    if (versionRun.kind !== 'exit') return { status: 'missing', bin, source, error: notRun(versionRun, bin, 'dispatch --version') }
     const runs = await Promise.all(DISPATCH_FEATURES.map((f) => run(PROBES[f].argv)))
     const features = {} as Record<DispatchFeature, FeatureResult>
     DISPATCH_FEATURES.forEach((f, i) => {
@@ -191,9 +191,8 @@ export function parseIssueProbe(run: ProbeRun): FeatureResult {
   return { state: 'unknown', detail: unrecognised(run) }
 }
 
-/** Why the binary is missing, from a `--version` run that did not exit. */
-function notRun(outcome: Exclude<RunOutcome, { kind: 'exit' }>, bin: string): DispatchError {
-  const command = 'dispatch --version'
+/** Why `command` (run as `bin`) gave no answer, from a run that did not exit. The doctor check shares it. */
+export function notRun(outcome: Exclude<RunOutcome, { kind: 'exit' }>, bin: string, command: string): DispatchError {
   switch (outcome.kind) {
     case 'spawn_error':
       if (outcome.errno === 'ENOENT')
@@ -202,7 +201,7 @@ function notRun(outcome: Exclude<RunOutcome, { kind: 'exit' }>, bin: string): Di
         return { code: 'not_executable', command, message: `The dispatch binary (${bin}) is not executable.` }
       return { code: 'failed', command, message: `Could not run dispatch: ${outcome.message}` }
     case 'timeout':
-      return { code: 'timeout', command, message: `${bin} --version did not answer in time.`, stderr: outcome.stderr.trim() }
+      return { code: 'timeout', command, message: `${command} did not answer in time.`, stderr: outcome.stderr.trim() }
     case 'cancelled':
       return { code: 'cancelled', command, message: 'Cancelled.' }
   }
@@ -232,7 +231,7 @@ function unrecognised(run: ProbeRun): string {
   return `Unrecognised answer (exit ${run.code})${text ? `: ${text.slice(0, 200)}` : ''}.`
 }
 
-function jsonDocument(text: string): Record<string, unknown> | null {
+export function jsonDocument(text: string): Record<string, unknown> | null {
   const t = text.trim()
   if (!t.startsWith('{')) return null
   try {
@@ -243,6 +242,6 @@ function jsonDocument(text: string): Record<string, unknown> | null {
   }
 }
 
-function isObject(v: unknown): v is Record<string, unknown> {
+export function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }

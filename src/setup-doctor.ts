@@ -9,8 +9,8 @@
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { checkCwd, SUPPORTED_SCHEMA, type DispatchError } from './dispatch.ts'
-import { expandHome, runProcess, type RunOutcome } from './run.ts'
-import type { ProbeRun } from './setup-dispatch.ts'
+import { expandHome, runProcess } from './run.ts'
+import { isObject, jsonDocument, notRun, type ProbeRun } from './setup-dispatch.ts'
 
 export type DoctorWarning = {
   /**
@@ -184,39 +184,10 @@ function reword(kind: string | null, subject: string | null, message: string): s
   return message
 }
 
-function notRun(outcome: Exclude<RunOutcome, { kind: 'exit' }>, bin: string, command: string): DispatchError {
-  switch (outcome.kind) {
-    case 'spawn_error':
-      if (outcome.errno === 'ENOENT')
-        return { code: 'not_installed', command, message: `Could not find the dispatch binary (${bin}). Install Dispatch or set its path in Settings.` }
-      if (outcome.errno === 'EACCES') return { code: 'not_executable', command, message: `The dispatch binary (${bin}) is not executable.` }
-      return { code: 'failed', command, message: `Could not run dispatch: ${outcome.message}` }
-    case 'timeout':
-      return { code: 'timeout', command, message: 'dispatch doctor did not answer in time.', stderr: outcome.stderr.trim() }
-    case 'cancelled':
-      return { code: 'cancelled', command, message: 'Cancelled.' }
-  }
-}
-
 function badOutput(message: string, run: ProbeRun): TextParse {
   return { kind: 'error', error: { code: 'bad_output', message, exitCode: run.code, stderr: (run.stderr.trim() || run.stdout.trim()).slice(0, 500) } }
 }
 
 function stringOr(v: unknown): string | null {
   return typeof v === 'string' ? v : null
-}
-
-function jsonDocument(text: string): Record<string, unknown> | null {
-  const t = text.trim()
-  if (!t.startsWith('{')) return null
-  try {
-    const doc = JSON.parse(t) as unknown
-    return isObject(doc) ? doc : null
-  } catch {
-    return null
-  }
-}
-
-function isObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v)
 }

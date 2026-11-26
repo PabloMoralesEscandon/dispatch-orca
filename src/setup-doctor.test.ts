@@ -1,7 +1,7 @@
 // ST-02: the Setup check of board health, over `dispatch doctor` output recorded from two Dispatch
 // builds (src/fixtures-doctor.ts) and against the stub dispatch from src/test-stubs.ts.
 import { assert, test } from 'orca/testing'
-import { writeFile } from 'node:fs/promises'
+import { chmod, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { DOCTOR, type DoctorScenario } from './fixtures-doctor.ts'
 import { checkBoardDoctor, parseDoctorJson, parseDoctorText, type DoctorWarning } from './setup-doctor.ts'
@@ -85,6 +85,48 @@ test('the text report of a build before doctor --json parses to its warnings and
     [null, null, false]
   ])
   assert.equal(parseDoctorText({ code: 0, stdout: 'hello\n', stderr: '' }).kind, 'error')
+})
+
+test('the text report says when the board did not load, and names missing completions', () => {
+  const text = [
+    'Dispatch doctor',
+    '[warn] could not load Dispatch board',
+    '       fix: run dispatch normalize after resolving the load error',
+    'Summary: 1 warning',
+    ''
+  ].join('\n')
+  const failed = parseDoctorText({ code: 1, stdout: text, stderr: '' })
+  assert.ok(failed.kind === 'report' && !failed.boardLoaded)
+  if (failed.kind !== 'report') return
+  assert.deepEqual(failed.warnings.map((w) => w.kind), ['board_load_failed'])
+  const fish = parseDoctorText({
+    code: 0,
+    stdout: '[warn] fish completion installed at /h/dispatch.fish\n       fix: dispatch completion install fish\nSummary: 1 warning\n',
+    stderr: ''
+  })
+  assert.ok(fish.kind === 'report')
+  if (fish.kind !== 'report') return
+  assert.deepEqual(fish.warnings, [
+    {
+      kind: 'completion_missing',
+      subject: 'fish',
+      message: 'fish completion not installed (expected at /h/dispatch.fish)',
+      fix: 'dispatch completion install fish',
+      shellOnly: true
+    }
+  ])
+})
+
+test('a doctor that does not answer in time is a timeout naming the command', async () => {
+  const { box, dir } = await board({ json: 'clean' })
+  const slow = path.join(box.root, 'slow-dispatch')
+  await writeFile(slow, '#!/bin/sh\nsleep 5\n')
+  await chmod(slow, 0o755)
+  const check = await checkBoardDoctor({ bin: slow, cwd: dir, timeoutMs: 200 })
+  assert.ok(check.status === 'error')
+  if (check.status !== 'error') return
+  assert.equal(check.error.code, 'timeout')
+  assert.equal(check.error.message, 'dispatch doctor --json did not answer in time.')
 })
 
 /** A sandbox with a board in `<root>/board` whose stub dispatch answers doctor as recorded. */
