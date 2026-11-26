@@ -19,6 +19,8 @@ const runProgress = atom<{ dir: string; id: string; step: RunStep } | null>('run
 type RunOutcome = { ok: true; run: AgentRun } | { ok: false; error: RunError; rollback: RollbackStep[]; settled: boolean }
 /** The last run's outcome per `<dir>\n<id>`; this panel run only. */
 const runOutcomes = atom<Record<string, RunOutcome>>('runOutcomes', {})
+/** Why the last "Open terminal" failed, per `<dir>\n<id>`; cleared with the outcome it belongs to. */
+const switchErrors = atom<Record<string, string>>('runSwitchErrors', {})
 
 export const STEP_LABELS: Record<RunStep, string> = {
   check: 'Checking the task, Dispatch and the repo',
@@ -44,6 +46,7 @@ export async function runWithAgent(dir: string, repoId: string, id: string, agen
   if (isActing()) return
   const k = scopeKey(dir, id)
   set(acting, scopeKey(dir, `run:${id}`))
+  clearSwitchError(dir, id)
   set(runProgress, { dir, id, step: 'check' })
   let answer: RunAnswer
   let settled = true
@@ -71,6 +74,13 @@ function dismiss(dir: string, id: string): void {
   const all = { ...read(runOutcomes) }
   delete all[scopeKey(dir, id)]
   set(runOutcomes, all)
+  clearSwitchError(dir, id)
+}
+
+function clearSwitchError(dir: string, id: string): void {
+  const errors = { ...read(switchErrors) }
+  delete errors[scopeKey(dir, id)]
+  set(switchErrors, errors)
 }
 
 /** The inspector's "Run with an agent" block: the form on a runnable task, then the outcome. */
@@ -141,9 +151,6 @@ function RunForm({ dir, task, repoId }: { dir: string; task: TaskDetail; repoId:
   )
 }
 
-/** Why the last "Open terminal" failed, per `<dir>\n<id>`. */
-const switchErrors = atom<Record<string, string>>('runSwitchErrors', {})
-
 /** Brings the agent's terminal to the front (`orca terminal switch`, through the worker). */
 export async function openTerminal(dir: string, id: string, handle: string): Promise<void> {
   const k = scopeKey(dir, id)
@@ -175,7 +182,7 @@ function RunOutcomeNote({ dir, id, outcome }: { dir: string; id: string; outcome
           <Text size="sm">
             {confirmed
               ? `The brief was handed to ${r.agent} in terminal ${r.terminal}.`
-              : `${r.agent} is running on ${r.taskId} in terminal ${r.terminal}, but Orca did not confirm it got the brief (prompt outcome: ${r.prompt.outcome ?? 'none'}). The run is kept: look at the terminal, and paste the brief there if ${r.agent} is waiting.`}
+              : `${r.agent} is running on ${r.taskId} in terminal ${r.terminal}, but Orca did not confirm it got the brief (prompt outcome: ${r.prompt.outcome ?? 'none'}). The run is kept: open the terminal to see whether ${r.agent} has the brief.`}
           </Text>
           <Text size="xs">
             Worktree <Code>{r.worktree.name || r.worktree.path}</Code> on branch <Code>{r.worktree.branch}</Code>
