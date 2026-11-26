@@ -70,18 +70,19 @@ test('a result carries the issue its task links after the change', () => {
   assert.equal(parseActionResult({ action: 'task_edit', task: 'DE-01' }, 'x')?.issue, null, 'no tasks printed: no issue')
 })
 
-test('link and unlink results read as what happened, no-ops included', () => {
+test('routine link and unlink results are quiet; no-ops explain why nothing changed', () => {
   const link = (issue: string): TaskAction => ({ kind: 'link-issue', id: 'DE-01', issue })
-  assert.equal(describeResult(recorded('task_edit_link'), link('12')), 'Linked DE-01 to PabloMoralesEscandon/dispatch-orca#12.')
-  assert.equal(describeResult(recorded('task_edit_relink'), link('https://github.com/acme/widgets/issues/7')), 'Linked DE-01 to acme/widgets#7.')
+  assert.equal(describeResult(recorded('task_edit_link'), link('12')), null)
+  assert.equal(describeResult(recorded('task_edit_relink'), link('https://github.com/acme/widgets/issues/7')), null)
   assert.equal(
     describeResult(recorded('task_edit_link_same'), link('PabloMoralesEscandon/dispatch-orca#12')),
     'DE-01 already links PabloMoralesEscandon/dispatch-orca#12. Nothing changed.'
   )
-  assert.equal(describeResult(recorded('task_edit_unlink'), { kind: 'unlink-issue', id: 'DE-01' }), 'Unlinked the issue from DE-01.')
+  assert.equal(describeResult(recorded('task_edit_unlink'), { kind: 'unlink-issue', id: 'DE-01' }), null)
   assert.equal(describeResult(recorded('task_edit_unlink_none'), { kind: 'unlink-issue', id: 'DE-01' }), 'DE-01 has no linked issue. Nothing changed.')
-  assert.equal(describeResult(recorded('task_add_issue')), 'Created DE-02 (proposed), linked to PabloMoralesEscandon/dispatch-orca#6.')
-  assert.equal(describeResult(recorded('task_edit_link')), 'Saved DE-01.', 'without the request, a task edit is a save')
+  assert.equal(describeResult(recorded('task_add_issue')), null)
+  assert.equal(describeResult(recorded('task_edit_link')), null)
+  assert.equal(describeResult(recorded('task_edit_link_same')), 'Nothing changed.')
 })
 
 test('Dispatch\'s issue errors get their own titles', () => {

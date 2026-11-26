@@ -7,10 +7,16 @@ import { parseActionResult } from './actions.ts'
 import { parseTaskDetail } from './board.ts'
 import { recordedBoard } from './fixtures.ts'
 import { LIST_ISSUE, RECORDED_ISSUES, SHOW_ISSUE, STATUS_ISSUE } from './fixtures-issues.ts'
+import { setNoticeTimeout } from './inspector.tsx'
 import type { ActionAnswer, ActionError, BoardData, BoardView, TaskAction, TaskDetail } from './protocol.ts'
 
 let view: TestPanel | undefined
-afterEach(() => view?.unmount())
+afterEach(async () => {
+  await view?.unmount()
+  setNoticeTimeout()
+})
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 const DIR = '/Users/me/boards/dispatch'
 const REPO = { id: 'd-id', name: 'dispatch-orca', path: '/Users/me/orca/dispatch-orca', slug: 'PabloMoralesEscandon/dispatch-orca' }
@@ -95,16 +101,16 @@ test('an issue that cannot be opened from a board row shows at the top of the bo
   assert.equal(showsPart('its window was hidden'), false)
 })
 
-test('Unlink runs --clear-issue and says what happened', async () => {
+test('Unlink runs --clear-issue quietly', async () => {
   const { acts } = await open(LINKED, () => success('task_edit_unlink'))
   assert.equal(view?.find({ type: 'Button', text: 'Unlink' })?.props.tooltip, 'dispatch task edit DE-02 --clear-issue --actor user --json')
   await view?.press({ text: 'Unlink' })
   assert.deepEqual(acts, [{ kind: 'unlink-issue', id: 'DE-02' }])
-  // The recorded run unlinked DE-01; the sentence names the task Dispatch reported.
-  assert.ok(showsPart('Unlinked the issue from DE-01.'))
+  assert.equal(view?.find({ type: 'Callout' }), null)
+  assert.equal(showsPart('Unlinked the issue'), false)
 })
 
-test('a task without an issue links one as typed; the result names the canonical reference', async () => {
+test('a task without an issue links one as typed and leaves no success message', async () => {
   const { acts } = await open(UNLINKED)
   assert.ok(showsPart('No linked issue.'))
   assert.equal(view?.find({ type: 'Button', text: 'Link' })?.props.disabled, true, 'nothing typed yet')
@@ -112,8 +118,21 @@ test('a task without an issue links one as typed; the result names the canonical
   assert.equal(view?.find({ type: 'Button', text: 'Link' })?.props.tooltip, 'dispatch task edit DE-01 --issue 12 --actor user --json')
   await view?.press({ text: 'Link' })
   assert.deepEqual(acts, [{ kind: 'link-issue', id: 'DE-01', issue: '12' }])
-  assert.ok(showsPart('Linked DE-01 to PabloMoralesEscandon/dispatch-orca#12.'))
+  assert.equal(view?.find({ type: 'Callout' }), null)
+  assert.equal(showsPart('Linked DE-01'), false)
   assert.deepEqual(view?.persisted.plugin.formDrafts, {}, 'the typed reference is cleared once linked')
+})
+
+test('linking an issue that is already linked briefly reports Nothing changed', async () => {
+  setNoticeTimeout(40)
+  await open(LINKED, () => success('task_edit_link_same'))
+  await view?.type({ label: 'Replace the linked issue' }, 'PabloMoralesEscandon/dispatch-orca#12')
+  await view?.press({ text: 'Replace' })
+  assert.ok(showsPart('DE-01 already links PabloMoralesEscandon/dispatch-orca#12. Nothing changed.'))
+  assert.equal(view?.find({ type: 'Callout' }), null)
+  await wait(80)
+  await view?.settled()
+  assert.equal(showsPart('Nothing changed.'), false)
 })
 
 test('Enter in the issue field links too', async () => {
@@ -158,7 +177,9 @@ test('New task sends the issue typed, and its refusal marks the issue field', as
   await view?.type({ label: 'GitHub issue (optional)' }, '#6', { replace: true })
   await view?.press({ text: 'Create task' })
   assert.deepEqual(acts[1], { kind: 'create', group: 'DE', title: 'Link issues from the panel', description: '', issue: '#6', noReview: false })
-  assert.ok(showsPart('Created DE-02 (proposed), linked to PabloMoralesEscandon/dispatch-orca#6.'))
+  assert.deepEqual(view?.persisted.plugin.screens, { [DIR]: { kind: 'task', id: 'DE-02' } })
+  assert.equal(view?.find({ type: 'Callout' }), null)
+  assert.equal(showsPart('Created DE-02'), false)
 })
 
 test('New task from an issue is not offered: it needs Dispatch#5', async () => {

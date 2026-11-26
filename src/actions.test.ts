@@ -40,21 +40,72 @@ test('offered actions carry the exact command as their tooltip', () => {
   assert.deepEqual(start, { action: { kind: 'start', id: 'DE-01' }, label: 'Start', primary: true, tooltip: 'dispatch start DE-01 --actor user --json' })
 })
 
-test('recorded results read as one sentence, with what became ready', () => {
-  assert.equal(describeResult(result('start')), 'Started DE-01 (ready → doing).')
-  assert.equal(describeResult(result('finish')), 'Finished DE-01 (doing → review). It waits for review.')
-  assert.equal(describeResult(result('review')), 'Accepted DE-01 (review → done). Now ready: DE-02.')
-  assert.equal(describeResult(result('ready')), 'Readied DE-01 (proposed → ready).', 'the readied task itself is not repeated')
-  assert.equal(describeResult(result('unassign')), 'Unassigned DE-01 from user (doing → ready).')
-  assert.equal(describeResult(result('task_add')), 'Created DE-01 (proposed).')
-  assert.equal(describeResult(result('task_move')), 'Moved DE-03 from DE to DO.')
-  assert.equal(describeResult(result('task_delete_force')), 'Deleted DE-01 and removed it from its dependents.')
-  assert.equal(describeResult(result('dep_add')), 'DE-02 now depends on DE-01.')
-  assert.equal(describeResult(result('dep_add_again')), 'DE-02 now depends on DE-01. Nothing changed.')
-  assert.equal(describeResult(result('dep_remove')), 'DO-01 no longer depends on DE-03.')
-  assert.equal(describeResult(result('group_add')), 'Added group DE.')
-  assert.equal(describeResult(result('group_ready')), 'Readied 1 task in DO.')
+test('routine results return null; only non-obvious results return a short message', () => {
+  for (const name of [
+    'start',
+    'finish',
+    'ready',
+    'ready_no_review',
+    'unassign',
+    'task_add',
+    'task_edit',
+    'task_move',
+    'task_delete',
+    'task_delete_force',
+    'dep_add',
+    'dep_remove',
+    'group_ready',
+    'group_ready_no_review'
+  ]) {
+    assert.equal(describeResult(result(name)), null, name)
+  }
+  assert.equal(
+    describeResult({ ...result('review'), newlyReady: [] }),
+    null,
+    'review that unblocks nothing is routine'
+  )
+  assert.equal(
+    describeResult({
+      ...result('group_ready'),
+      task: null,
+      previousState: null,
+      newState: null,
+      targets: [
+        { task: 'ST-01', previousState: 'proposed', newState: 'ready' },
+        { task: 'ST-02', previousState: 'proposed', newState: 'blocked' },
+        { task: 'ST-03', previousState: 'proposed', newState: 'ready' }
+      ],
+      newlyReady: ['ST-01', 'ST-03']
+    }),
+    null,
+    'multi-task group ready does not repeat its own readied targets'
+  )
+  assert.equal(
+    describeResult({
+      ...result('dep_remove'),
+      task: 'DO-01',
+      previousState: 'blocked',
+      newState: 'ready',
+      targets: [{ task: 'DO-01', previousState: 'blocked', newState: 'ready' }],
+      newlyReady: ['DO-01']
+    }),
+    null,
+    'dep remove that makes its own target ready is already visible in the inspector'
+  )
+
+  assert.equal(describeResult(result('review')), 'Now ready: DE-02.')
+  assert.equal(
+    describeResult({ ...result('finish'), newState: 'done', reviewRequired: false, newlyReady: ['ST-04', 'MV-05'] }),
+    'Now ready: ST-04, MV-05.'
+  )
+  assert.equal(
+    describeResult({ ...result('task_delete_force'), newlyReady: ['DO-01'] }),
+    'Now ready: DO-01.'
+  )
+  assert.equal(describeResult(result('dep_add_again')), 'Nothing changed.')
   assert.equal(describeResult(result('group_ready_noop')), 'Nothing to ready in DO.')
+  assert.equal(describeResult(result('group_add')), 'Added group DE.')
+  assert.equal(describeResult({ ...result('group_add'), group: null }), 'Added group.')
 })
 
 test('a result without an action is not a result', () => {

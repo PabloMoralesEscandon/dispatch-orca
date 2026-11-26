@@ -78,13 +78,32 @@ decides which buttons to offer, and Dispatch decides what is allowed.
 - **Delete always asks first.** With dependents, the confirmation names them, says what
   `--force` does, and sends it. A `has_dependents` refusal (the board was stale) offers the
   forced delete.
-- **Where results show.** Next to what caused them: under the inspector's actions, in the group
-  section, or under the form. Lifecycle outcomes are kept for the panel run only. A form's error
-  is stored with its unsent draft (`formDrafts`, `persist: 'plugin'`) and cleared by the next
-  edit or by Dismiss (which keeps the draft), so a reopened panel still says why the draft was
-  refused. Results and errors alike have Dismiss (#24). Which screen is open (a task,
-  its edit form, New task, New group) is kept per board (`screens`, `persist: 'plugin'`). These
-  two atoms are also what lets `orca plugin check` draw the inspector and an inline error.
+- **Where results show (#24, #35).** Next to what caused them: under the inspector's actions, in
+  the group section, or under the form.
+  - **Routine successes show no message (#35).** When the action succeeds and the board or inspector
+    already shows the change (`ready`, `start`, `finish`, `review`, `unassign`, `create`, `edit`,
+    `link-issue`, `unlink-issue`, `move`, `delete`, `dep-add`, `dep-remove`, and `group-ready` when
+    tasks changed and no other tasks were unblocked), no success callout is shown and any earlier
+    error or notice at that scope is cleared. Forms still close on success.
+  - **Non-obvious successes show a short self-clearing notice (#35).** Only results the board does
+    not show at a glance render a compact muted note (not a `Callout`, which Orca labels "Tip") that
+    clears itself after 5 seconds (`NOTICE_TIMEOUT_MS`), or on the next action at that scope:
+    - **Unblocked tasks** (`Now ready: <ids>.`): when `newly_ready` names tasks beyond the action's
+      direct target(s) that transitioned to `ready` (for example accepting review, finishing a
+      no-review task, or deleting a task with `--force`).
+    - **No-ops** (`changed: false`, or `group_ready` with no targets): `Nothing changed.`,
+      `Nothing to ready in <group>.`, `<task> already links <owner/repo#N>. Nothing changed.`, or
+      `<task> has no linked issue. Nothing changed.`.
+    - **New empty group** (`Added group <prefix>.`): `group_add`, because empty groups are omitted
+      from the board's task sections (`visibleSections`) and Dispatch may have chosen the prefix.
+  - **Errors stay until Dismiss (#24).** Action refusals and open failures show in an `ErrorCallout`
+    with Dismiss (kept for the panel run only, and cleared by Dismiss or the next action at that
+    scope). A form's error is stored with its unsent draft (`formDrafts`, `persist: 'plugin'`) and
+    cleared by the next edit or by Dismiss (which keeps the draft), so a reopened panel still says
+    why the draft was refused.
+  - **Persisted screen.** Which screen is open (a task, its edit form, New task, New group) is kept
+    per board (`screens`, `persist: 'plugin'`). Together with `formDrafts`, that is also what lets
+    `orca plugin check` draw the inspector and an inline error.
 - **The board's title is the repo's name**, not the board name (often just "Dispatch").
 
 ## Consequences
