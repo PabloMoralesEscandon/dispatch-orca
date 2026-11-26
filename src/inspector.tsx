@@ -952,7 +952,7 @@ export function EditTaskForm({ board, id }: { board: BoardData; id: string }) {
   )
 }
 
-/** Where the board shows a whole-board outcome (a new group, a deleted task). */
+/** Where the board shows a whole-board outcome (a new group, unblocked tasks after delete, or a board-row error). */
 export function BoardOutcome({ dir }: { dir: string }) {
   return <OutcomeNote dir={dir} scope="board" />
 }

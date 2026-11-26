@@ -18,6 +18,15 @@ afterEach(async () => {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
+async function until(check: () => boolean, ms = 1500): Promise<boolean> {
+  const end = Date.now() + ms
+  while (Date.now() < end && !check()) {
+    await wait(20)
+    await view?.settled()
+  }
+  return check()
+}
+
 const DIR = '/Users/me/boards/dispatch'
 const REPO = { id: 'd-id', name: 'dispatch-orca', path: '/Users/me/orca/dispatch-orca', slug: 'PabloMoralesEscandon/dispatch-orca' }
 const RICH = recordedBoard(LIST_RICH, STATUS_RICH, DIR, 'stamp-1')
@@ -123,7 +132,7 @@ test('a doing task offers Finish and Unassign; routine Finish runs as user and l
 })
 
 test('a Now ready result shows a short message (not a Callout) that clears after its timeout', async () => {
-  setNoticeTimeout(40)
+  setNoticeTimeout(150)
   const inReview = { ...DETAIL, state: 'review', storedState: 'review', assignedTo: null }
   const calls = await open(
     { act: () => success('review'), show: () => ({ ok: true, task: inReview, stamp: 'stamp-1' }) },
@@ -136,13 +145,30 @@ test('a Now ready result shows a short message (not a Callout) that clears after
   assert.equal(view?.find({ type: 'Button', text: 'Dismiss' }), null)
   assert.deepEqual(view?.errors, [])
   assert.deepEqual(view?.warnings, [])
+  assert.ok(await until(() => !shows('Now ready: DE-02.')), 'clears itself after its timeout')
+})
+
+test('a newer notice at the same scope replaces the first and resets its timeout', async () => {
+  setNoticeTimeout(160)
+  let step = 0
+  await inspect({
+    act: () => (++step === 1 ? success('review') : success('dep_add_again'))
+  })
+  await view?.press({ text: 'Finish' })
+  assert.ok(shows('Now ready: DE-02.'))
   await wait(80)
+  await view?.press({ text: 'Unassign' })
+  assert.equal(shows('Now ready: DE-02.'), false)
+  assert.ok(shows('Nothing changed.'))
+  // Past the first notice's original 160ms deadline, the replacement notice must still be visible.
+  await wait(100)
   await view?.settled()
-  assert.equal(shows('Now ready: DE-02.'), false, 'clears itself after its timeout')
+  assert.ok(shows('Nothing changed.'), 'first timer was cancelled and did not clear the newer notice')
+  assert.ok(await until(() => !shows('Nothing changed.')), 'replacement notice clears after its own timeout')
 })
 
 test('a Nothing changed result clears after its timeout, and a routine success clears an earlier error', async () => {
-  setNoticeTimeout(40)
+  setNoticeTimeout(150)
   let step = 0
   await inspect({
     act: () => {
@@ -162,9 +188,7 @@ test('a Nothing changed result clears after its timeout, and a routine success c
   await view?.press({ text: 'Add' })
   assert.ok(shows('Nothing changed.'))
   assert.equal(view?.find({ type: 'Callout' }), null)
-  await wait(80)
-  await view?.settled()
-  assert.equal(shows('Nothing changed.'), false)
+  assert.ok(await until(() => !shows('Nothing changed.')))
 })
 
 test('a refusal from Dispatch is shown inline, with its code and command, and the board stays', async () => {
@@ -177,7 +201,7 @@ test('a refusal from Dispatch is shown inline, with its code and command, and th
 })
 
 test('an error stays past the notice timeout until Dismiss, and nothing is run again', async () => {
-  setNoticeTimeout(40)
+  setNoticeTimeout(120)
   let step = 0
   const calls = await inspect({
     act: () => (++step === 1 ? success('review') : refusal('start_blocked'))
@@ -187,7 +211,7 @@ test('an error stays past the notice timeout until Dismiss, and nothing is run a
   assert.ok(shows('Now ready: DE-02.'))
   await view?.press({ text: 'Unassign' })
   assert.ok(shows('Cannot start DE-02: task is blocked, not ready'))
-  await wait(80)
+  await wait(200)
   await view?.settled()
   assert.ok(shows('Cannot start DE-02: task is blocked, not ready'), 'the error stays past the timeout')
   await view?.press({ text: 'Dismiss' })
@@ -227,7 +251,7 @@ test('delete asks first and uses --force when other tasks depend on it', async (
 })
 
 test('a forced delete that unblocks tasks shows Now ready on the board and clears after its timeout', async () => {
-  setNoticeTimeout(40)
+  setNoticeTimeout(150)
   const base = success('task_delete_force') as Extract<ActionAnswer, { ok: true }>
   await inspect({ act: () => ({ ...base, result: { ...base.result, newlyReady: ['DO-01'] } }) })
   await view?.press({ text: 'Delete' })
@@ -235,9 +259,7 @@ test('a forced delete that unblocks tasks shows Now ready on the board and clear
   assert.ok(view?.find({ type: 'Button', text: 'New task' }), 'back on the board')
   assert.ok(shows('Now ready: DO-01.'))
   assert.equal(view?.find({ type: 'Callout' }), null)
-  await wait(80)
-  await view?.settled()
-  assert.equal(shows('Now ready: DO-01.'), false)
+  assert.ok(await until(() => !shows('Now ready: DO-01.')))
 })
 
 test('a delete Dispatch refuses for dependents offers the forced one', async () => {
@@ -328,7 +350,7 @@ test('Dismiss clears a refused form\'s reason and keeps what was typed', async (
 })
 
 test('New group adds a group and briefly says so on the board (empty groups are not listed)', async () => {
-  setNoticeTimeout(40)
+  setNoticeTimeout(150)
   const calls = await open({ act: () => success('group_add') })
   await view?.press({ text: 'New group' })
   await view?.type({ label: 'Name' }, 'Release')
@@ -337,13 +359,11 @@ test('New group adds a group and briefly says so on the board (empty groups are 
   assert.deepEqual(calls.acts, [{ kind: 'group-add', name: 'Release', prefix: 'RE', description: '' }])
   assert.ok(shows('Added group DE.'))
   assert.equal(view?.find({ type: 'Callout' }), null)
-  await wait(80)
-  await view?.settled()
-  assert.equal(shows('Added group DE.'), false)
+  assert.ok(await until(() => !shows('Added group DE.')))
 })
 
 test('a group section readies its proposed tasks quietly, and briefly reports a no-op', async () => {
-  setNoticeTimeout(40)
+  setNoticeTimeout(150)
   const proposed = recordedBoard(
     { ...LIST_RICH, tasks: LIST_RICH.tasks.map((t) => (t.id === 'DO-01' ? { ...t, state: 'proposed' } : t)) },
     STATUS_RICH,
@@ -375,9 +395,7 @@ test('a group section readies its proposed tasks quietly, and briefly reports a 
   await view.press({ text: 'Ready 1 proposed' })
   assert.ok(shows('Nothing to ready in DO.'))
   assert.equal(view.find({ type: 'Callout' }), null)
-  await wait(80)
-  await view.settled()
-  assert.equal(shows('Nothing to ready in DO.'), false)
+  assert.ok(await until(() => !shows('Nothing to ready in DO.')))
 })
 
 test('a board change the panel already shows is not read again; another one is', async () => {

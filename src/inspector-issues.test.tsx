@@ -18,6 +18,15 @@ afterEach(async () => {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
+async function until(check: () => boolean, ms = 1500): Promise<boolean> {
+  const end = Date.now() + ms
+  while (Date.now() < end && !check()) {
+    await wait(20)
+    await view?.settled()
+  }
+  return check()
+}
+
 const DIR = '/Users/me/boards/dispatch'
 const REPO = { id: 'd-id', name: 'dispatch-orca', path: '/Users/me/orca/dispatch-orca', slug: 'PabloMoralesEscandon/dispatch-orca' }
 const BOARD = recordedBoard(LIST_ISSUE, STATUS_ISSUE, DIR, 'stamp-1')
@@ -124,15 +133,13 @@ test('a task without an issue links one as typed and leaves no success message',
 })
 
 test('linking an issue that is already linked briefly reports Nothing changed', async () => {
-  setNoticeTimeout(40)
+  setNoticeTimeout(150)
   await open(LINKED, () => success('task_edit_link_same'))
   await view?.type({ label: 'Replace the linked issue' }, 'PabloMoralesEscandon/dispatch-orca#12')
   await view?.press({ text: 'Replace' })
   assert.ok(showsPart('DE-01 already links PabloMoralesEscandon/dispatch-orca#12. Nothing changed.'))
   assert.equal(view?.find({ type: 'Callout' }), null)
-  await wait(80)
-  await view?.settled()
-  assert.equal(showsPart('Nothing changed.'), false)
+  assert.ok(await until(() => !showsPart('Nothing changed.')))
 })
 
 test('Enter in the issue field links too', async () => {
