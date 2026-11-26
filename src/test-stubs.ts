@@ -161,3 +161,32 @@ export async function orcaAnswerWith(box: Sandbox, key: string, run: { code: num
   await writeFile(path.join(box.root, `orca-answer-${key}.err`), run.stderr)
   await writeFile(path.join(box.root, `orca-answer-${key}.code`), String(run.code))
 }
+
+/**
+ * Makes the fake dispatch answer the Setup probes (run in a fresh empty directory) with recorded
+ * runs, keyed as `answerWith` keys them (`--version`, `status`, `start`, `task_--help`,
+ * `workspace_--help`). They apply only in directories with no board and no answer of their own.
+ */
+export async function probeAnswers(box: Sandbox, runs: Record<string, { code: number; stdout: string; stderr: string }>): Promise<void> {
+  const dir = await box.dir('probe-answers')
+  for (const [k, run] of Object.entries(runs)) await answerWith(dir, k, run)
+}
+
+/** A stand-in `gh` in the sandbox printing `version` for `gh --version` and `auth` for `gh auth status …`. */
+export async function ghStub(box: Sandbox, version: { code: number; stdout: string; stderr: string }, auth: { code: number; stdout: string; stderr: string }): Promise<string> {
+  const file = path.join(box.root, 'bin', 'gh')
+  const out = (name: string, run: { code: number; stdout: string; stderr: string }) =>
+    Promise.all([
+      writeFile(path.join(box.root, `gh-${name}.out`), run.stdout),
+      writeFile(path.join(box.root, `gh-${name}.err`), run.stderr),
+      writeFile(path.join(box.root, `gh-${name}.code`), String(run.code))
+    ])
+  await out('version', version)
+  await out('auth', auth)
+  await writeFile(
+    file,
+    `#!/bin/sh\nprintf '%s\\036\\n' "$*" >> '${box.root}/gh-calls.log'\nk=auth; [ "$1" = --version ] && k=version\ncat '${box.root}'/gh-$k.out; cat '${box.root}'/gh-$k.err >&2; exit "$(cat '${box.root}'/gh-$k.code)"\n`
+  )
+  await chmod(file, 0o755)
+  return file
+}

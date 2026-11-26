@@ -7,7 +7,8 @@
 // one `dispatch … --json` mutation each, as actor `user` (ADR 0008). "Run with agent" gives a ready
 // task an Orca worktree and a launched agent (src/run-task.ts, ADR 0010). `agent.status.changed` and
 // `workspace.removed` are matched to launched runs by worktree path with repeats dropped, as
-// plugin-side progress hints that never write dispatch.json (src/agent-events.ts, ADR 0003). Orca
+// plugin-side progress hints that never write dispatch.json (src/agent-events.ts, ADR 0003).
+// `setup.check` runs the Setup checks and caches them until a setting changes (src/setup.ts). Orca
 // transpiles this file on load.
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
 import { mkdir, realpath, stat } from 'node:fs/promises'
@@ -69,8 +70,15 @@ import {
   type StatusBarPatch
 } from './status-bar.ts'
 import { BoardWatchers, boardStamp } from './watch.ts'
+import { defaultRunners, SetupChecker } from './setup.ts'
 
 export { PROGRESS_KEY }
+
+/**
+ * For tests only: the gh the Setup check runs. The plugin has no gh setting and finds `gh` on
+ * PATH; worker tests point this at a stub before mounting the worker.
+ */
+export const setupTesting = { ghBin: 'gh' }
 
 type Config = { boards: string; dispatchPath: string; orcaPath: string }
 type Repo = RepoSummary & { canonicalKey: string | null }
@@ -125,6 +133,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   let statusSeq = 0
   let statusBusyTimer: ReturnType<typeof setTimeout> | null = null
   let suppressSettingsSync = false
+  const setup = new SetupChecker(defaultRunners(setupTesting.ghBin))
 
   function clearBusyTimer(): void {
     if (statusBusyTimer !== null) {
@@ -820,6 +829,11 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('task.run', async (input) => json(await runWithAgent(input)))
   orca.panels.handle('terminal.switch', async (input, { signal }) => json(await switchTerminal(input, signal)))
   orca.panels.handle('agent.progress', async (input) => json(await readProgress(input?.dir)))
+  orca.panels.handle('setup.check', async (input) => {
+    const cfg = await config()
+    const dir = boardDir(input?.dir)
+    return json(await setup.report(cfg, dir, input?.force === true))
+  })
 
   const subscriptions: Disposable[] = [
     orca.events.on('agent.status.changed', (event) => enqueueEvent(() => onAgentStatus(event))),
@@ -843,6 +857,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       repoCache = null
       pluginKeyCache = null
       resolved.clear()
+      setup.clear()
       orca.panels.post('board.changed', { reason: 'settings' })
       if (!suppressSettingsSync && focusedContext !== undefined) void syncStatusForContext(focusedContext)
     })

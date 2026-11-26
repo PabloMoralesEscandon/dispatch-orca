@@ -24,6 +24,7 @@ if [ -f "$root/orca-answer-$key.code" ]; then
   [ -f "$root/orca-answer-$key.err" ] && cat "$root/orca-answer-$key.err" >&2
   exit "$(cat "$root/orca-answer-$key.code")"
 fi
+[ "$1" = --version ] && { echo '1.4.256'; exit 0; }
 case "$1 $2" in
   "worktree list") f=worktrees ;;
   "terminal list") f=terminals ;;

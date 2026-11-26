@@ -286,6 +286,58 @@ export type AgentProgress = {
 
 export type AgentProgressEvent = { kind: 'status' | 'workspace-removed'; progress: AgentProgress }
 
+/**
+ * One Setup check's verdict (ST-04, issue #21). `fail`: something the panel uses is missing, and
+ * what needs it is turned off. `warn`: something is wrong or could not be told, but nothing is
+ * turned off. `skip`: there was nothing to check (no board bound, or no dispatch to run doctor with).
+ */
+export type SetupStatus = 'ok' | 'warn' | 'fail' | 'skip'
+
+/** How a problem is fixed. */
+export type SetupFix =
+  /** A command to run in a terminal; `cwd` when it has to run in a particular directory. */
+  | { kind: 'command'; command: string; cwd?: string }
+  /** A button that writes one of the plugin's settings. */
+  | { kind: 'setting'; key: 'dispatchPath' | 'orcaPath'; value: string; label: string }
+  /** A button that opens a page (an install guide, the Dispatch change a feature needs). */
+  | { kind: 'link'; url: string; label: string }
+
+export type SetupProblem = {
+  /** What is wrong, in a sentence. */
+  cause: string
+  /** What it turns off or affects, when anything. */
+  affects?: string
+  fixes: SetupFix[]
+  /** How to fix it when there is no command or button for it. */
+  note?: string
+}
+
+export type SetupCheckView = {
+  id: 'dispatch' | 'board' | 'orca' | 'gh'
+  title: string
+  status: SetupStatus
+  /** One line: what was found, or the main problem. */
+  summary: string
+  problems: SetupProblem[]
+  /** What was found, line by line (path, version, features, …). */
+  details: string[]
+}
+
+/** What a failed check turns off in the panel; each with the reason shown next to it. */
+export type SetupGate = 'actions' | 'run' | 'issues'
+
+export type SetupReport = {
+  /** Unix ms of the oldest check in the report (results are cached until settings change or Refresh). */
+  checkedAt: number
+  /** The board directory doctor ran in, or null when none is bound. */
+  dir: string | null
+  /** Every check is `ok` or `skip`. */
+  ok: boolean
+  checks: SetupCheckView[]
+  /** Only gates that are closed are present. */
+  blocked: Partial<Record<SetupGate, string>>
+}
+
 export type BoardView =
   /** No workspace is focused. */
   | { state: 'no-workspace' }
@@ -344,6 +396,12 @@ declare module 'orca' {
      * `<dir>\n<taskId>`. Pass `{ dir }` to read one board, or omit for all boards.
      */
     'agent.progress': { input: { dir?: string } | undefined; output: { progress: Record<string, AgentProgress> } }
+    /**
+     * The Setup checks (ST-04): the dispatch binary and its features, `dispatch doctor` on the
+     * board in `dir` (none when null), the orca CLI and gh. Results are cached until a setting
+     * changes; `force` (Refresh, Check again) runs them all again.
+     */
+    'setup.check': { input: { dir: string | null; force?: boolean }; output: SetupReport }
   }
   interface PluginPanelEvents {
     /**

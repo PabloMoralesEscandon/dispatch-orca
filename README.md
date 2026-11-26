@@ -129,6 +129,26 @@ Actions need a Dispatch with JSON mutation results
 master. With an older `dispatch` the board still reads, and each action says to update Dispatch
 and changes nothing.
 
+**Setup** ([#21](https://github.com/PabloMoralesEscandon/dispatch-orca/issues/21)): a section at the top of
+the panel, open when a check fails and collapsed when all pass. It checks:
+
+- **Dispatch:** found (the dispatch binary setting or PATH), its version, and probes for JSON reads,
+  JSON mutation results, `workspace adopt` and issue links (features are probed, not read off the
+  version);
+- **Board health:** the warnings of `dispatch doctor --json` for the bound board, plus a missing
+  CLAUDE.md (shell completions and the workflow `dispatch` entry are only counted);
+- **orca CLI:** found (the setting, inside Orca, or PATH) and its version;
+- **gh:** installed and logged in, naming the issue features that need it (only Run with agent on a
+  task with an issue; nothing in the panel is turned off).
+
+Each problem names its cause, what it affects, and the command to run (with the directory to run it
+in) or a button that fixes it: put the dispatch or orca setting back to its default, or open the
+install guide or the Dispatch change a feature needs. Actions that need a missing feature are
+disabled with the reason next to them: every action without JSON mutation results, Run with agent
+without `workspace adopt` or the orca CLI, and the issue field and Unlink without issue links. The
+checks run when the panel opens, when a setting changes and on Refresh (or Check again); the worker
+keeps their results until then. Dispatch skills are not checked yet (ST-05).
+
 A repo with no board gets a **Create board** form that runs `dispatch init <repo path>` in a
 directory you choose and binds it. Data comes from `dispatch list all --json` and
 `dispatch status --json` ([ADR 0007](docs/adr/0007-board-view.md)).
@@ -160,7 +180,7 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/filters.ts` | The board's filters, search and grouping (pure; the panel uses them). |
 | `src/tiers.ts` | Task tiers from dependencies for the graph view, with cycles and unknown ids reported (pure). |
 | `src/status-bar.ts` | Status bar counts formatting, tones, tooltips and plugin key selection (pure). |
-| `src/worker.ts` | `board.current`, `board.create`, `board.watch`, `board.act`, `task.show`, `task.run`, `terminal.switch` and `agent.progress` handlers, `agent.status.changed`, `workspace.removed` and `workspace.changed` listeners, status bar updates and `open-panel` command. |
+| `src/worker.ts` | `board.current`, `board.create`, `board.watch`, `board.act`, `task.show`, `task.run`, `terminal.switch`, `agent.progress` and `setup.check` handlers, `agent.status.changed`, `workspace.removed` and `workspace.changed` listeners, status bar updates and `open-panel` command. |
 | `src/agent-events.ts` | Matches `agent.status.changed` and `workspace.removed` to launched runs by worktree path, drops repeats and classifies progress hints (pure). |
 | `src/board.ts` | Dispatch's task JSON → the board the panel draws. |
 | `src/watch.ts` | Watches `dispatch.json` in each shown board directory. |
@@ -170,6 +190,8 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/setup-doctor.ts` | Setup check of board health: the warnings of `dispatch doctor --json` (the text report on older builds), plus a missing CLAUDE.md. |
 | `src/orca-cli.ts` | Runs `orca … --json`; resolves the binary from the app bundle. |
 | `src/setup-cli.ts` | Setup check of the orca CLI (setting, bundled or PATH; its version) and gh (installed, logged in; which issue features need it). |
+| `src/setup.ts` | The Setup report: each check's cause and fix, which actions a missing feature turns off, and the worker's cache of the checks. |
+| `src/setup-panel.tsx` | The panel's Setup section, its fix buttons, and the reasons the inspector shows next to actions Setup turned off. |
 | `src/resolve.ts` | Focused workspace → Orca repo. |
 | `src/bindings.ts` | Parses and edits the Boards setting. |
 | `src/run.ts` | The child-process runner both use. |
@@ -180,10 +202,12 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/fixtures-run.ts` | Recorded `workspace adopt`/`start`/`unassign`/`workspace remove` and orca worktree, reference, agent launch and terminal output. |
 | `src/fixtures-setup-cli.ts` | Recorded `orca --version`, `gh --version` and `gh auth status` output (logged in, logged out, bad token). |
 | `src/fixtures-setup.ts` | Recorded Setup probe output from five Dispatch builds, from before JSON output to master. |
+| `src/fixtures-setup-report.ts` | Setup reports built from the recorded Setup output, for tests and check scenarios. |
 | `src/fixtures-doctor.ts` | Recorded `dispatch doctor` output: master boards (fresh, clean, missing or old instructions, no board) and a build before `doctor --json`. |
 | `src/test-stubs.ts` | Test sandboxes: a temp directory with copies of the `test/bin` stubs. |
 | `test/bin/dispatch`, `test/bin/orca` | Stand-in binaries the tests run (copied per sandbox); run from `test/bin` itself, a tripwire. |
-| `test/run.sh` | `orca plugin validate`, `test` and `check`, failing if a test reaches `dispatch` or `orca` on PATH. |
+| `test/bin/gh` | Only a tripwire: Setup tests write their own gh stub (`ghStub`). |
+| `test/run.sh` | `orca plugin validate`, `test` and `check`, failing if a test reaches `dispatch`, `orca` or `gh` on PATH. |
 | `.github/workflows/ci.yml` | CI ([ADR 0011](docs/adr/0011-ci.md)). |
 
 ## Develop and test

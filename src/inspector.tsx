@@ -33,6 +33,7 @@ import { ACTION_LABELS, actionArgs, actionErrorTitle, describeResult, issueRef, 
 import { acting, applied, isActing, scopeKey } from './acting.ts'
 import { issueLabel } from './filters.ts'
 import { RunSection } from './run-panel.tsx'
+import { BlockedNote, blockedReason } from './setup-panel.tsx'
 import type { ActionAnswer, ActionError, ActionResult, BoardData, TaskAction, TaskDetail, TaskView, ViewError } from './protocol.ts'
 
 /** What the board area shows instead of the task list, per board directory. */
@@ -313,8 +314,14 @@ export function OutcomeNote({ dir, scope, children }: { dir: string; scope: stri
   )
 }
 
+/** An action is running, or Setup found the dispatch build cannot run actions (ST-04). */
 function busy(): boolean {
-  return read(acting) !== null
+  return read(acting) !== null || blockedReason('actions') !== null
+}
+
+/** Linking issues also needs a dispatch with `--issue` (Dispatch#1). */
+function issuesOff(): boolean {
+  return busy() || blockedReason('issues') !== null
 }
 
 // --- Group actions (in each group section) -----------------------------------------------------
@@ -418,6 +425,7 @@ function TaskBody({ board, task, slug, repoId }: { board: BoardData; task: TaskD
         {issueText ? <Badge tone="accent">{issueText}</Badge> : null}
       </Row>
 
+      <BlockedNote gate="actions" />
       {offered.length > 0 ? (
         <Row gap="xs" wrap>
           {offered.map((o) => (
@@ -554,7 +562,7 @@ function IssueSection({ board, task, slug }: { board: BoardData; task: TaskDetai
           <Button size="xs" variant="outline" icon="open-external" tooltip={issue.url} onPress={() => openIssue(dir, scope, issue.url)}>
             Open issue
           </Button>
-          <Button size="xs" variant="ghost" icon="remove" disabled={busy()} tooltip={unlinkArgs.ok ? `dispatch ${unlinkArgs.args.join(' ')} --json` : undefined} onPress={() => act(dir, scope, unlink)}>
+          <Button size="xs" variant="ghost" icon="remove" disabled={issuesOff()} tooltip={unlinkArgs.ok ? `dispatch ${unlinkArgs.args.join(' ')} --json` : undefined} onPress={() => act(dir, scope, unlink)}>
             Unlink
           </Button>
         </Row>
@@ -569,6 +577,7 @@ function IssueSection({ board, task, slug }: { board: BoardData; task: TaskDetai
           labelHidden
           placeholder={issue ? `Replace with ${ISSUE_FORMS}` : ISSUE_FORMS}
           value={ref}
+          disabled={issuesOff()}
           invalid={issueRefused(draft?.error)}
           onChange={(value) => editDraft(dir, form, { issue: '' }, { value: ['issue', value] })}
           onSubmit={submit}
@@ -577,13 +586,14 @@ function IssueSection({ board, task, slug }: { board: BoardData; task: TaskDetai
           size="sm"
           variant="outline"
           icon="link"
-          disabled={busy() || ref.trim() === ''}
+          disabled={issuesOff() || ref.trim() === ''}
           tooltip={built.ok ? `dispatch ${built.args.join(' ')} --json` : undefined}
           onPress={() => submit(ref)}
         >
           {issue ? 'Replace' : 'Link'}
         </Button>
       </Row>
+      {blockedReason('actions') ? null : <BlockedNote gate="issues" />}
       <FormError dir={dir} form={form} draft={draft} />
     </Stack>
   )
@@ -823,14 +833,17 @@ export function NewTaskForm({ board, group }: { board: BoardData; group?: string
   const v = { ...initial, ...draft?.values }
   const review = draft?.flags?.review ?? true
   const edit = (name: string) => (value: string) => editDraft(dir, 'new-task', initial, { value: [name, value] })
+  const issueOk = blockedReason('issues') === null
   return (
     <Stack gap="md">
       <BackButton dir={dir} />
       <Heading level={3}>New task</Heading>
+      <BlockedNote gate="actions" />
       <Select label="Group" value={v.group} options={board.groups.map((g) => ({ value: g.id, label: `${g.prefix} · ${g.name}` }))} onChange={edit('group')} />
       <Input label="Title" value={v.title} placeholder="What needs doing, without an id" invalid={draft?.error?.code === 'invalid_title'} onChange={edit('title')} />
       <Textarea label="Description" value={v.description} rows={4} onChange={edit('description')} />
-      <Input label="GitHub issue (optional)" value={v.issue} placeholder={ISSUE_FORMS} invalid={issueRefused(draft?.error)} onChange={edit('issue')} />
+      <Input label="GitHub issue (optional)" value={issueOk ? v.issue : ''} placeholder={ISSUE_FORMS} disabled={!issueOk} invalid={issueRefused(draft?.error)} onChange={edit('issue')} />
+      {blockedReason('actions') ? null : <BlockedNote gate="issues" />}
       <Checkbox
         label="Requires review"
         description="Finishing it puts it in review until someone accepts it."
@@ -843,7 +856,7 @@ export function NewTaskForm({ board, group }: { board: BoardData; group?: string
           icon="add"
           disabled={busy() || v.title.trim() === ''}
           onPress={() =>
-            submitForm(dir, 'new-task', { kind: 'create', group: v.group, title: v.title, description: v.description, ...(v.issue.trim() ? { issue: v.issue } : {}), noReview: !review }, (a) => {
+            submitForm(dir, 'new-task', { kind: 'create', group: v.group, title: v.title, description: v.description, ...(issueOk && v.issue.trim() ? { issue: v.issue } : {}), noReview: !review }, (a) => {
               if (a.result.task) {
                 openTask(a.board ?? board, a.result.task)
                 setResultOutcome(dir, `task:${a.result.task}`, a.result)
@@ -877,6 +890,7 @@ export function NewGroupForm({ board }: { board: BoardData }) {
     <Stack gap="md">
       <BackButton dir={dir} />
       <Heading level={3}>New group</Heading>
+      <BlockedNote gate="actions" />
       <Input label="Name" value={v.name} placeholder="Development" invalid={draft?.error?.code === 'invalid_group' || draft?.error?.code === 'group_exists'} onChange={edit('name')} />
       <Input label="Prefix" value={v.prefix} placeholder="DE (optional: Dispatch picks one)" invalid={draft?.error?.code === 'invalid_prefix'} onChange={edit('prefix')} />
       <Textarea label="Description" value={v.description} rows={3} placeholder="What belongs in this group" onChange={edit('description')} />
@@ -928,6 +942,7 @@ export function EditTaskForm({ board, id }: { board: BoardData; id: string }) {
       <Heading level={3}>
         Edit <Code>{id}</Code>
       </Heading>
+      <BlockedNote gate="actions" />
       <Input label="Title" value={v.title} invalid={draft?.error?.code === 'invalid_title'} onChange={edit('title')} />
       <Textarea label="Description" value={v.description} rows={6} onChange={edit('description')} />
       <FormError dir={dir} form={form} draft={draft} />

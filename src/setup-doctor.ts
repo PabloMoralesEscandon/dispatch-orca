@@ -59,7 +59,7 @@ const SHELL_ONLY_KINDS = new Set([
   'workflow_entry_unexpected_type'
 ])
 
-const CLAUDE_MD_MISSING: DoctorWarning = {
+export const CLAUDE_MD_MISSING: DoctorWarning = {
   kind: 'claude_md_missing',
   subject: 'CLAUDE.md',
   message: 'CLAUDE.md missing in workflow directory',

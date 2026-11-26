@@ -1,0 +1,238 @@
+// The panel's Setup section (ST-04, issue #21): the worker's `setup.check` report, open when a
+// check fails and collapsed when all pass. Each problem names its cause, what it turns off, and the
+// command or button that fixes it. `blockedReason` tells the inspector and the board which actions
+// a missing feature turns off, with the reason drawn next to them.
+import { atom, Badge, Box, Button, Code, Collapsible, plugin, read, Row, set, settings, shell, Stack, Text } from 'orca'
+import { requestError } from './actions.ts'
+import type { SetupCheckView, SetupFix, SetupGate, SetupProblem, SetupReport, SetupStatus } from './protocol.ts'
+
+type SetupState =
+  | { status: 'idle' }
+  | { status: 'loading'; report: SetupReport | null }
+  | { status: 'ok'; report: SetupReport }
+  | { status: 'error'; message: string; report: SetupReport | null }
+
+export const setupState = atom<SetupState>('setupState', { status: 'idle' })
+/**
+ * The person's open/closed choice, kept only while the failing checks stay the same: a new failure
+ * opens the section again.
+ */
+const setupToggle = atom<{ signature: string; open: boolean } | null>('setupToggle', null)
+/** Why the last fix button failed. */
+const fixError = atom<string | null>('setupFixError', null)
+
+let seq = 0
+/** The board directory of the last check, so a re-read of the same board does not ask again. */
+let lastDir: string | null | undefined = undefined
+
+/**
+ * Asks the worker for the Setup report. The worker caches the checks; `force` runs them again
+ * (Refresh, Check again). Without `force`, a check for the same board as last time is skipped
+ * unless `always` is set (the panel opened, or a setting changed).
+ */
+export async function checkSetup(dir: string | null, { force = false, always = false }: { force?: boolean; always?: boolean } = {}): Promise<void> {
+  if (!force && !always && dir === lastDir && read(setupState).status !== 'idle') return
+  lastDir = dir
+  const mine = ++seq
+  const before = currentReport()
+  set(setupState, { status: 'loading', report: before })
+  try {
+    // Probing dispatch, doctor and gh auth status can take several seconds on a cold start.
+    const report = await plugin.request('setup.check', { dir, ...(force ? { force: true } : {}) }, { timeoutMs: 60_000 })
+    if (mine === seq) set(setupState, { status: 'ok', report })
+  } catch (e) {
+    if (mine === seq) set(setupState, { status: 'error', message: requestError(e).message, report: before })
+  }
+}
+
+function currentReport(): SetupReport | null {
+  const s = read(setupState)
+  return s.status === 'idle' ? null : s.report
+}
+
+/** Why `gate` is off, or null when it is not (or Setup has not answered yet). */
+export function blockedReason(gate: SetupGate): string | null {
+  return currentReport()?.blocked[gate] ?? null
+}
+
+/** A one-line note of why something is off, for next to the controls it turns off. */
+export function BlockedNote({ gate }: { gate: SetupGate }) {
+  const why = blockedReason(gate)
+  return why ? (
+    <Text size="xs" tone="warning">
+      {why}
+    </Text>
+  ) : null
+}
+
+const STATUS_TONE: Record<SetupStatus, 'success' | 'warning' | 'danger' | 'neutral'> = {
+  ok: 'success',
+  warn: 'warning',
+  fail: 'danger',
+  skip: 'neutral'
+}
+const STATUS_WORD: Record<SetupStatus, string> = { ok: 'ok', warn: 'check', fail: 'missing', skip: 'skipped' }
+
+function signature(report: SetupReport): string {
+  return report.checks
+    .filter((c) => c.status === 'warn' || c.status === 'fail')
+    .map((c) => `${c.id}:${c.status}:${c.summary}`)
+    .join('|')
+}
+
+export function SetupSection() {
+  const state = read(setupState)
+  if (state.status === 'idle') return null
+  const report = state.report
+  if (!report)
+    return state.status === 'error' ? (
+      <Collapsible title="Setup" description="Could not run the checks" defaultOpen={false}>
+        <Stack gap="xs">
+          <Text size="sm" tone="warning">
+            {state.message}
+          </Text>
+          <CheckAgain dir={lastDir ?? null} />
+        </Stack>
+      </Collapsible>
+    ) : (
+      <Text muted size="xs">
+        Checking setup…
+      </Text>
+    )
+  const sig = signature(report)
+  const toggle = read(setupToggle)
+  const open = toggle && toggle.signature === sig ? toggle.open : !report.ok
+  const failing = report.checks.filter((c) => c.status === 'warn' || c.status === 'fail')
+  return (
+    <Collapsible
+      title="Setup"
+      description={report.ok ? 'All checks pass' : `${failing.length} ${failing.length === 1 ? 'check needs' : 'checks need'} attention`}
+      open={open}
+      onChange={(next) => set(setupToggle, { signature: sig, open: next })}
+    >
+      <Stack gap="sm">
+        {report.checks.map((c) => (
+          <CheckBlock key={c.id} check={c} />
+        ))}
+        {state.status === 'error' ? (
+          <Text size="xs" tone="warning">
+            {`Could not check again: ${state.message}`}
+          </Text>
+        ) : null}
+        {read(fixError) ? (
+          <Text size="xs" tone="danger">
+            {read(fixError) as string}
+          </Text>
+        ) : null}
+        <Row gap="xs" align="center">
+          <CheckAgain dir={report.dir} />
+          <Text muted size="xs">
+            {state.status === 'loading' ? 'Checking…' : 'Results are kept until a setting changes or you press Refresh.'}
+          </Text>
+        </Row>
+      </Stack>
+    </Collapsible>
+  )
+}
+
+function CheckAgain({ dir }: { dir: string | null }) {
+  return (
+    <Button size="xs" variant="outline" icon="refresh" disabled={read(setupState).status === 'loading'} onPress={() => checkSetup(dir, { force: true })}>
+      Check again
+    </Button>
+  )
+}
+
+function CheckBlock({ check }: { check: SetupCheckView }) {
+  return (
+    <Box border radius="sm" paddingX="sm" paddingY="xs">
+      <Stack gap="xs">
+        <Row gap="xs" align="center" wrap>
+          <Text size="sm" weight="semibold">
+            {check.title}
+          </Text>
+          <Badge tone={STATUS_TONE[check.status]}>{STATUS_WORD[check.status]}</Badge>
+        </Row>
+        <Text size="xs" muted={check.status === 'ok' || check.status === 'skip'}>
+          {check.summary}
+        </Text>
+        {check.problems.map((p, i) => (
+          <ProblemBlock key={`${i}:${p.cause}`} problem={p} />
+        ))}
+        {check.details.map((d) => (
+          <Text key={d} size="xs" muted>
+            {d}
+          </Text>
+        ))}
+      </Stack>
+    </Box>
+  )
+}
+
+function ProblemBlock({ problem }: { problem: SetupProblem }) {
+  const commands = problem.fixes.filter((f): f is Extract<SetupFix, { kind: 'command' }> => f.kind === 'command')
+  const buttons = problem.fixes.filter((f): f is Exclude<SetupFix, { kind: 'command' }> => f.kind !== 'command')
+  return (
+    <Stack gap="xs">
+      <Text size="sm">{problem.cause}</Text>
+      {problem.affects ? (
+        <Text size="xs" muted>
+          {`Affects: ${problem.affects}.`}
+        </Text>
+      ) : null}
+      {commands.map((c) => (
+        <Stack key={c.command} gap="xs">
+          <Code block>{c.command}</Code>
+          {c.cwd ? (
+            <Text size="xs" muted>
+              {`Run it in ${c.cwd}`}
+            </Text>
+          ) : null}
+        </Stack>
+      ))}
+      {problem.note ? <Text size="xs">{problem.note}</Text> : null}
+      {buttons.length > 0 ? (
+        <Row gap="xs" wrap>
+          {buttons.map((b) => (
+            <FixButton key={b.kind === 'link' ? b.url : `${b.key}=${b.value}`} fix={b} />
+          ))}
+        </Row>
+      ) : null}
+    </Stack>
+  )
+}
+
+function FixButton({ fix }: { fix: Exclude<SetupFix, { kind: 'command' }> }) {
+  if (fix.kind === 'link')
+    return (
+      <Button size="xs" variant="ghost" icon="open-external" tooltip={fix.url} onPress={() => openLink(fix.url)}>
+        {fix.label}
+      </Button>
+    )
+  return (
+    <Button size="xs" variant="outline" icon="settings" tooltip={`Sets ${fix.key} to ${fix.value === '' ? 'empty' : fix.value}`} onPress={() => applySetting(fix.key, fix.value)}>
+      {fix.label}
+    </Button>
+  )
+}
+
+/** Writes the setting; the worker hears the change, drops its cached checks and the panel asks again. */
+async function applySetting(key: string, value: string): Promise<void> {
+  set(fixError, null)
+  try {
+    await settings.set(key, value)
+  } catch (e) {
+    set(fixError, `Could not change ${key}: ${requestError(e).message}`)
+  }
+}
+
+async function openLink(url: string): Promise<void> {
+  set(fixError, null)
+  try {
+    const r = await shell.openExternal(url)
+    if (!r.opened && r.reason !== 'cancelled') set(fixError, `Orca could not open ${url}. Try again with Orca in front.`)
+  } catch (e) {
+    set(fixError, `Could not open ${url}: ${requestError(e).message}`)
+  }
+}
+
