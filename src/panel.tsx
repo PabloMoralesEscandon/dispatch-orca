@@ -1,7 +1,8 @@
 // The Dispatch panel: the focused workspace's board, tasks grouped by Dispatch group with the TUI's
 // filters, or the Create board prompt when the repo has none. A task's title opens the inspector,
 // where its lifecycle and task actions run (src/inspector.tsx, ADR 0008). The board re-reads
-// itself when dispatch.json changes on disk (ADR 0006).
+// itself when dispatch.json changes on disk (ADR 0006). The Setup section above it shows the
+// worker's Setup checks (src/setup-panel.tsx, ST-04), open when one fails.
 // No build step: Orca strips the types and compiles the JSX when the panel loads.
 import {
   atom,
@@ -48,6 +49,7 @@ import { requestError } from './actions.ts'
 import { BoardOutcome, clearOutcomeTimers, GroupActions, isActing, openIssue, openScreen, openTask, ScreenView, screenOf, setActionHooks, StateBadge, syncDetail } from './inspector.tsx'
 import type { BoardData, BoardView, StateCounts, TaskView, WorkspaceContext } from './protocol.ts'
 import { onRunProgress } from './run-panel.tsx'
+import { BlockedNote, blockedReason, checkSetup, SetupSection } from './setup-panel.tsx'
 
 /** The focused workspace; undefined until the first `workspace.changed`. */
 const context = atom<WorkspaceContext | null | undefined>(undefined)
@@ -84,7 +86,7 @@ let heardDuring: { stamp: string | null | undefined } | null = null
  * disk: the worker skips finding the repo, and a busy board keeps the current view and is retried
  * once (after that, the next change or watch tick reads it).
  */
-async function refresh({ reuse = false, retried = false }: { reuse?: boolean; retried?: boolean } = {}): Promise<void> {
+async function refresh({ reuse = false, retried = false, forceSetup = false }: { reuse?: boolean; retried?: boolean; forceSetup?: boolean } = {}): Promise<void> {
   const ctx = read(context)
   if (ctx === undefined) return
   const mine = ++seq
@@ -105,9 +107,13 @@ async function refresh({ reuse = false, retried = false }: { reuse?: boolean; re
     }
     set(view, answer)
     if (answer.state === 'bound') syncDetail(answer.board)
+    // A re-read of the same board keeps its Setup results; a new focus, a setting or Refresh asks
+    // again (the worker answers from its cache unless forced).
+    void checkSetup(setupDir(answer), { always: !reuse, force: forceSetup })
   } catch (e) {
     if (mine !== seq || controller.signal.aborted) return
     set(view, { state: 'error', repo: null, dir: null, error: requestError(e) })
+    void checkSetup(null, { always: !reuse, force: forceSetup })
   } finally {
     if (mine === seq) set(loading, false)
   }
@@ -126,6 +132,18 @@ function applyBoard(board: BoardData | null): void {
   const heard = heardDuring
   heardDuring = null
   if (heard && (!board || heard.stamp === undefined || heard.stamp !== board.stamp)) void refresh({ reuse: true })
+}
+
+/** Refresh: the board and every Setup check, run again. */
+function refreshAll(): Promise<void> {
+  return refresh({ forceSetup: true })
+}
+
+/** The board directory Setup runs doctor in: a bound board's, or the one an error names. */
+function setupDir(v: BoardView): string | null {
+  if (v.state === 'bound') return v.board.dir
+  if (v.state === 'error') return v.dir
+  return null
 }
 
 /** The stamp of the board on screen, if one is. */
@@ -172,6 +190,8 @@ async function createBoard(repoId: string, dir: string): Promise<void> {
   } finally {
     set(creating, false)
   }
+  const v = read(view)
+  if (v) void checkSetup(setupDir(v))
 }
 
 /** Same workspace (name and branch) as before: only terminals changed. */
@@ -277,7 +297,7 @@ function Problems({ problems }: { problems: string[] }) {
 
 function RefreshButton() {
   return (
-    <Button variant="ghost" size="sm" icon="refresh" disabled={read(loading)} onPress={refresh}>
+    <Button variant="ghost" size="sm" icon="refresh" disabled={read(loading)} onPress={refreshAll}>
       Refresh
     </Button>
   )
@@ -299,7 +319,7 @@ function Board({ v }: { v: BoundView }) {
         <Heading level={2}>{v.repo.name || board.name || 'Dispatch board'}</Heading>
         <Row gap="xs" align="center">
           <Badge tone="success">{v.source === 'setting' ? 'Bound' : 'Found'}</Badge>
-          <IconButton icon="refresh" label="Refresh" tooltip="Read the board again" size="sm" variant="ghost" disabled={read(loading)} onPress={() => refresh()} />
+          <IconButton icon="refresh" label="Refresh" tooltip="Read the board again" size="sm" variant="ghost" disabled={read(loading)} onPress={refreshAll} />
         </Row>
       </Row>
       <Text muted size="xs" truncate>
@@ -312,17 +332,19 @@ function Board({ v }: { v: BoundView }) {
 
 function BoardList({ v, filters }: { v: BoundView; filters: Filters }) {
   const board = v.board
+  const actionsOff = blockedReason('actions') !== null
   return (
     <Stack gap="md">
       <Counts counts={board.counts} total={board.total} />
       <Row gap="xs" wrap>
-        <Button size="sm" variant="outline" icon="add" disabled={board.groups.length === 0} onPress={() => openScreen(board.dir, { kind: 'new-task' })}>
+        <Button size="sm" variant="outline" icon="add" disabled={board.groups.length === 0 || actionsOff} onPress={() => openScreen(board.dir, { kind: 'new-task' })}>
           New task
         </Button>
-        <Button size="sm" variant="outline" icon="layers" onPress={() => openScreen(board.dir, { kind: 'new-group' })}>
+        <Button size="sm" variant="outline" icon="layers" disabled={actionsOff} onPress={() => openScreen(board.dir, { kind: 'new-group' })}>
           New group
         </Button>
       </Row>
+      <BlockedNote gate="actions" />
       <BoardOutcome dir={board.dir} />
       <BoardNotes v={v} />
       {board.total === 0 ? (
@@ -658,11 +680,18 @@ function errorTitle(code: string): string {
 
 export default function Panel() {
   const v = read(view)
-  if (v === null)
-    return read(context) === null ? (
-      <Body v={{ state: 'no-workspace' }} />
-    ) : (
-      <Skeleton lines={3} label="Loading the board" />
-    )
-  return <Body v={v} />
+  return (
+    <Stack gap="md">
+      <SetupSection />
+      {v === null ? (
+        read(context) === null ? (
+          <Body v={{ state: 'no-workspace' }} />
+        ) : (
+          <Skeleton lines={3} label="Loading the board" />
+        )
+      ) : (
+        <Body v={v} />
+      )}
+    </Stack>
+  )
 }

@@ -1,0 +1,7 @@
+#!/bin/sh
+# Tripwire `gh` for the tests: test/run.sh puts test/bin first on PATH, so a test whose Setup check
+# reaches gh by name (instead of the stub ghStub() writes, src/test-stubs.ts) lands here. It refuses,
+# records the call in $DISPATCH_ORCA_TRIPWIRE and exits 97.
+echo "test/bin/gh: a test ran 'gh $*' from PATH; tests must use ghStub() (src/test-stubs.ts)" >&2
+[ -n "${DISPATCH_ORCA_TRIPWIRE:-}" ] && printf 'gh %s\n' "$*" >> "$DISPATCH_ORCA_TRIPWIRE"
+exit 97

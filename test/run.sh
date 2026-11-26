@@ -1,8 +1,8 @@
 #!/bin/sh
 # Runs the plugin's offline checks the way CI does: `orca plugin validate`, `test` and `check`, with
 # test/bin first on PATH. Tests run stubs from their own sandbox (src/test-stubs.ts); a test that
-# reaches `dispatch` or `orca` through PATH hits the copy in test/bin instead, which refuses and
-# records the call, and this script then fails.
+# reaches `dispatch`, `orca` or `gh` through PATH hits the copy in test/bin instead, which refuses
+# and records the call, and this script then fails.
 #
 # Usage: test/run.sh            (from any directory)
 #   DISPATCH_ORCA_CLI   the orca CLI to run; default: `orca` on PATH, looked up before test/bin is
@@ -45,4 +45,4 @@ if [ -n "$failed" ]; then
   echo "test/run.sh: failed:$failed" >&2
   exit 1
 fi
-echo "test/run.sh: validate, test and check passed; no test reached dispatch or orca on PATH"
+echo "test/run.sh: validate, test and check passed; no test reached dispatch, orca or gh on PATH"

@@ -8,6 +8,7 @@ import { actionErrorTitle, requestError } from './actions.ts'
 import { acting, applied, isActing, scopeKey } from './acting.ts'
 import type { AgentRun, BoardData, RollbackStep, RunAnswer, RunError, RunStep, TaskDetail, TerminalSwitchAnswer } from './protocol.ts'
 import { RUN_AGENTS, runWorktreeName } from './run-plan.ts'
+import { BlockedNote, blockedReason } from './setup-panel.tsx'
 
 /** The agent last picked; kept across runs. */
 export const runAgent = atom<string>('runAgent', 'claude', { persist: 'plugin' })
@@ -129,13 +130,14 @@ function RunForm({ dir, task, repoId }: { dir: string; task: TaskDetail; repoId:
         <Button
           size="sm"
           icon="play"
-          disabled={isActing()}
+          disabled={isActing() || blockedReason('run') !== null}
           tooltip={`orca worktree create … --name ${name} --agent ${agent} --surface terminal; dispatch workspace adopt ${task.id} --actor ${agent}${sequence ? ' --sequence' : ''} --external orca:<worktree>; dispatch start ${task.id} --actor ${agent}; orca terminal send --text <brief> --enter --wait-submit`}
           onPress={() => runWithAgent(dir, repoId, task.id, agent, sequence)}
         >
           {`Run with ${agent}`}
         </Button>
       </Row>
+      {blockedReason('actions') ? null : <BlockedNote gate="run" />}
       {canChain ? (
         <Checkbox
           label="Whole sequence"

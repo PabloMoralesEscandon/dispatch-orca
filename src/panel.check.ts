@@ -1,14 +1,17 @@
 // `orca plugin check` renders the panel once per scenario. The worker's answer is stubbed
 // (`requests`) because the real one runs the orca and dispatch binaries of this machine; the
 // worker itself is covered by src/worker.test.ts with stub binaries. The boards are recorded
-// dispatch output (src/fixtures.ts) parsed by the worker's own code.
-import { defineCheck } from 'orca/testing'
+// dispatch output (src/fixtures.ts) parsed by the worker's own code. Every scenario answers
+// `setup.check` with a recorded report (src/fixtures-setup-report.ts): all checks passing unless
+// the scenario names another.
+import { defineCheck, type CheckScenario } from 'orca/testing'
 import { parseTaskDetail } from './board.ts'
 import { LIST_RICH, RECORDED, SHOW_RICH, STATUS_RICH } from './fixtures-actions.ts'
 import { LIST_DONE, LIST_EMPTY, LIST_MIXED, recordedBoard, STATUS_DONE, STATUS_EMPTY, STATUS_MIXED } from './fixtures.ts'
 import { LIST_ISSUE, RECORDED_ISSUES, SHOW_ISSUE, STATUS_ISSUE } from './fixtures-issues.ts'
 import { RUN_DISPATCH } from './fixtures-run.ts'
-import type { BoardData, BoardView, TaskDetail } from './protocol.ts'
+import { DISPATCH_MISSING, recordedDispatch, recordedDoctor, recordedGh, recordedReport } from './fixtures-setup-report.ts'
+import type { BoardData, BoardView, SetupReport, TaskDetail } from './protocol.ts'
 
 const repo = { id: 'repo-id', name: 'dispatch-orca', path: '/Users/me/orca/dispatch-orca', slug: 'PabloMoralesEscandon/dispatch-orca' }
 const focused = [
@@ -45,7 +48,59 @@ const RUN_BOARD = recordedBoard(runDoc('list_all'), runDoc('status'), DIR)
 const RUN_READY = parseTaskDetail(runDoc('show_ready').tasks[0]) as TaskDetail
 const RUN_CHAIN = { ...(parseTaskDetail(runDoc('list_all').tasks.find((t) => t.id === 'DE-03')) as TaskDetail), state: 'ready', assignedTo: null, startedBy: null, workspace: null }
 
-export default defineCheck({
+/** Answers `setup.check` with `report` (all passing by default) where a scenario does not. */
+const withSetup = (scenarios: Record<string, CheckScenario>, report: SetupReport = recordedReport()): Record<string, CheckScenario> =>
+  Object.fromEntries(Object.entries(scenarios).map(([name, sc]) => [name, { ...sc, requests: { 'setup.check': () => report, ...sc.requests } }]))
+const setupAnswer = (report: SetupReport) => ({ 'setup.check': () => report })
+
+export default defineCheck(withSetup({
+  /** Setup all passing: the section is collapsed above the mixed board. */
+  'setup-ok': { events: focused, requests: answer(bound(recordedBoard(LIST_MIXED, STATUS_MIXED, DIR))) },
+  /**
+   * An old Dispatch (ad108b3: JSON reads and issue links, no JSON mutation results or workspace
+   * adopt): Setup open with the cause and the Dispatch changes to update to; on the inspector of a
+   * ready task, the actions and Run with agent are off with the reason.
+   */
+  'setup-old-dispatch': {
+    events: focused,
+    persisted: { plugin: { screens: { [DIR]: { kind: 'task', id: 'DE-01' } } } },
+    requests: {
+      ...setupAnswer(recordedReport({ dispatch: recordedDispatch('issue_links') })),
+      'board.current': () => bound(RUN_BOARD),
+      'task.show': () => ({ ok: true, task: RUN_READY, stamp: 'stamp-1' })
+    }
+  },
+  /** The oldest build with JSON reads (ba42f53): no mutation results, workspace adopt or issue links. */
+  'setup-json-reads-only': {
+    events: focused,
+    requests: { ...setupAnswer(recordedReport({ dispatch: recordedDispatch('ba42f53') })), ...answer(bound(recordedBoard(LIST_MIXED, STATUS_MIXED, DIR))) }
+  },
+  /** The board has no AGENTS.md or CLAUDE.md, and gh is logged out: warnings with their fixes, nothing turned off. */
+  'setup-doctor-warnings': {
+    events: focused,
+    requests: {
+      ...setupAnswer(recordedReport({ doctor: recordedDoctor('no_instructions'), gh: recordedGh('json_logged_out') })),
+      ...answer(bound(recordedBoard(LIST_MIXED, STATUS_MIXED, DIR)))
+    }
+  },
+  /** Outdated AGENTS.md and CLAUDE.md: doctor's fix (dispatch skills install, then shorten them). */
+  'setup-old-instructions': {
+    events: focused,
+    requests: { ...setupAnswer(recordedReport({ doctor: recordedDoctor('old_instructions') })), ...answer(bound(recordedBoard(LIST_MIXED, STATUS_MIXED, DIR))) }
+  },
+  /** No dispatch at all: the board's error and Setup's fix (install it, or set its path). */
+  'setup-no-dispatch': {
+    events: focused,
+    requests: {
+      ...setupAnswer(recordedReport({ dispatch: DISPATCH_MISSING })),
+      ...answer({
+        state: 'error',
+        repo,
+        dir: DIR,
+        error: { code: 'not_installed', message: 'Could not find the dispatch binary (dispatch). Install Dispatch or set its path in Settings.', command: 'dispatch status --json' }
+      })
+    }
+  },
   /** Right after `dispatch init`: no groups, no tasks. */
   empty: { events: focused, requests: answer(bound(recordedBoard(LIST_EMPTY, STATUS_EMPTY, DIR))) },
   /** Every state but ready and paused, three groups (one empty), two linked issues; not-done shown. */
@@ -164,4 +219,4 @@ export default defineCheck({
     events: [{ event: 'workspace.changed', payload: { context: null } }],
     requests: answer({ state: 'no-workspace' })
   }
-})
+}))
