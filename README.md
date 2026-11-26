@@ -139,6 +139,7 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/run-panel.tsx` | The inspector's "Run with an agent" block: picker, progress, outcome. |
 | `src/acting.ts` | The one panel action running now, shared by the inspector and the run block. |
 | `src/filters.ts` | The board's filters, search and grouping (pure; the panel uses them). |
+| `src/tiers.ts` | Task tiers from dependencies for the graph view, with cycles and unknown ids reported (pure). |
 | `src/worker.ts` | `board.current`, `board.create`, `board.watch`, `board.act`, `task.show` and `task.run` handlers. |
 | `src/board.ts` | Dispatch's task JSON → the board the panel draws. |
 | `src/watch.ts` | Watches `dispatch.json` in each shown board directory. |
