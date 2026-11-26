@@ -123,6 +123,17 @@ test('a refusal from Dispatch is shown inline, with its code and command, and th
   assert.ok(view?.find({ type: 'Heading', text: 'DE-02 Task inspector' }), 'still on the task')
 })
 
+test('Dismiss clears a refusal, as it does a success, and nothing is run again', async () => {
+  const calls = await inspect({ act: () => refusal('start_blocked') })
+  await view?.press({ text: 'Unassign' })
+  assert.ok(shows('Cannot start DE-02: task is blocked, not ready'))
+  await view?.press({ text: 'Dismiss' })
+  assert.equal(shows('Cannot start DE-02: task is blocked, not ready'), false)
+  assert.equal(shows('Not possible in this state'), false)
+  assert.equal(calls.acts.length, 1)
+  assert.ok(view?.find({ type: 'Heading', text: 'DE-02 Task inspector' }), 'still on the task')
+})
+
 test('an old dispatch says to update it', async () => {
   await inspect({
     act: () => ({
@@ -216,6 +227,21 @@ test('a refused New task keeps the draft and Dispatch\'s reason until the title 
   assert.equal(drafts[`${DIR}\nnew-task`].error?.code, 'invalid_title', 'kept with the draft')
   await view?.type({ label: 'Title' }, 'Fix it', { replace: true })
   assert.equal(showsPart('Task titles should not include Dispatch IDs'), false)
+})
+
+test('Dismiss clears a refused form\'s reason and keeps what was typed', async () => {
+  const calls = await open({ act: () => refusal('task_add_bad_title') })
+  await view?.press({ text: 'New task' })
+  await view?.type({ label: 'Title' }, 'DE-09 Fix it')
+  await view?.press({ text: 'Create task' })
+  assert.ok(showsPart('Task titles should not include Dispatch IDs'))
+  await view?.press({ text: 'Dismiss' })
+  assert.equal(showsPart('Task titles should not include Dispatch IDs'), false)
+  assert.equal(view?.find({ label: 'Title' })?.props.value, 'DE-09 Fix it')
+  const drafts = view?.persisted.plugin.formDrafts as Record<string, { values: Record<string, string>; error?: ActionError | null }>
+  assert.equal(drafts[`${DIR}\nnew-task`].values.title, 'DE-09 Fix it')
+  assert.equal(drafts[`${DIR}\nnew-task`].error ?? null, null)
+  assert.equal(calls.acts.length, 1)
 })
 
 test('New group adds a group and says so on the board', async () => {

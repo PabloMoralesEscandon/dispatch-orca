@@ -225,7 +225,8 @@ export function StateBadge({ state }: { state: string }) {
   return <Badge tone={STATE_TONE[state] ?? 'neutral'}>{state}</Badge>
 }
 
-export function ErrorCallout({ error, children }: { error: ActionError | ViewError; children?: OrcaNode }) {
+/** An error from Dispatch or the worker. With `onDismiss`, it offers Dismiss, as success outcomes do. */
+export function ErrorCallout({ error, children, onDismiss }: { error: ActionError | ViewError; children?: OrcaNode; onDismiss?: () => void }) {
   return (
     <Callout tone="danger" title={actionErrorTitle(error.code)}>
       <Stack gap="xs">
@@ -237,6 +238,13 @@ export function ErrorCallout({ error, children }: { error: ActionError | ViewErr
           </Text>
         ) : null}
         {children ?? null}
+        {onDismiss ? (
+          <Row justify="end">
+            <Button variant="ghost" size="xs" onPress={onDismiss}>
+              Dismiss
+            </Button>
+          </Row>
+        ) : null}
       </Stack>
     </Callout>
   )
@@ -246,7 +254,12 @@ export function ErrorCallout({ error, children }: { error: ActionError | ViewErr
 export function OutcomeNote({ dir, scope, children }: { dir: string; scope: string; children?: OrcaNode }) {
   const o = read(outcomes)[key(dir, scope)]
   if (!o) return null
-  if (!o.ok) return <ErrorCallout error={o.error}>{children}</ErrorCallout>
+  if (!o.ok)
+    return (
+      <ErrorCallout error={o.error} onDismiss={() => setOutcome(dir, scope, null)}>
+        {children}
+      </ErrorCallout>
+    )
   return (
     <Callout tone="success">
       <Row justify="between" align="center">
@@ -530,7 +543,7 @@ function IssueSection({ board, task, slug }: { board: BoardData; task: TaskDetai
           {issue ? 'Replace' : 'Link'}
         </Button>
       </Row>
-      <FormError draft={draft} />
+      <FormError dir={dir} form={form} draft={draft} />
     </Stack>
   )
 }
@@ -746,8 +759,9 @@ function DeleteConfirm({ board, task }: { board: BoardData; task: TaskDetail }) 
 
 // --- Forms -------------------------------------------------------------------------------------
 
-function FormError({ draft }: { draft: FormDraft | undefined }) {
-  return draft?.error ? <ErrorCallout error={draft.error} /> : null
+/** Dispatch's reason for the last refused submit; Dismiss clears it and keeps what was typed. */
+function FormError({ dir, form, draft }: { dir: string; form: string; draft: FormDraft | undefined }) {
+  return draft?.error ? <ErrorCallout error={draft.error} onDismiss={() => setDraft(dir, form, { ...draft, error: null })} /> : null
 }
 
 export function NewTaskForm({ board, group }: { board: BoardData; group?: string }) {
@@ -782,7 +796,7 @@ export function NewTaskForm({ board, group }: { board: BoardData; group?: string
         checked={review}
         onChange={(checked) => editDraft(dir, 'new-task', initial, { flag: ['review', checked] })}
       />
-      <FormError draft={draft} />
+      <FormError dir={dir} form="new-task" draft={draft} />
       <Row gap="xs">
         <Button
           icon="add"
@@ -822,7 +836,7 @@ export function NewGroupForm({ board }: { board: BoardData }) {
       <Input label="Name" value={v.name} placeholder="Development" invalid={draft?.error?.code === 'invalid_group' || draft?.error?.code === 'group_exists'} onChange={edit('name')} />
       <Input label="Prefix" value={v.prefix} placeholder="DE (optional: Dispatch picks one)" invalid={draft?.error?.code === 'invalid_prefix'} onChange={edit('prefix')} />
       <Textarea label="Description" value={v.description} rows={3} placeholder="What belongs in this group" onChange={edit('description')} />
-      <FormError draft={draft} />
+      <FormError dir={dir} form="new-group" draft={draft} />
       <Row gap="xs">
         <Button
           icon="add"
@@ -872,7 +886,7 @@ export function EditTaskForm({ board, id }: { board: BoardData; id: string }) {
       </Heading>
       <Input label="Title" value={v.title} invalid={draft?.error?.code === 'invalid_title'} onChange={edit('title')} />
       <Textarea label="Description" value={v.description} rows={6} onChange={edit('description')} />
-      <FormError draft={draft} />
+      <FormError dir={dir} form={form} draft={draft} />
       <Row gap="xs">
         <Button
           icon="check"
