@@ -81,7 +81,7 @@ repo's name:
     depend on it), and add or remove dependencies;
   - group: New group, and per group "Ready N proposed" with or without review.
   Dispatch's own errors (`invalid_state`, `dependency_cycle`, …) show next to the action or under
-  the form.
+  the form, and Dismiss clears them as it does a result.
 - **GitHub issue per task** ([ADR 0009](docs/adr/0009-issue-links.md)): the inspector shows the
   linked issue's badge, opens it (Open issue), unlinks it, and links or replaces one from a field
   that takes `#12`, `12`, `owner/repo#12` or the issue URL. New task takes one too. Dispatch checks

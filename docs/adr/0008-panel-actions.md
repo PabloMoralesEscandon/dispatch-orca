@@ -81,7 +81,8 @@ decides which buttons to offer, and Dispatch decides what is allowed.
 - **Where results show.** Next to what caused them: under the inspector's actions, in the group
   section, or under the form. Lifecycle outcomes are kept for the panel run only. A form's error
   is stored with its unsent draft (`formDrafts`, `persist: 'plugin'`) and cleared by the next
-  edit, so a reopened panel still says why the draft was refused. Which screen is open (a task,
+  edit or by Dismiss (which keeps the draft), so a reopened panel still says why the draft was
+  refused. Results and errors alike have Dismiss (#24). Which screen is open (a task,
   its edit form, New task, New group) is kept per board (`screens`, `persist: 'plugin'`). These
   two atoms are also what lets `orca plugin check` draw the inspector and an inline error.
 - **The board's title is the repo's name**, not the board name (often just "Dispatch").

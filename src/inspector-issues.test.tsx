@@ -78,6 +78,18 @@ test('when Orca cannot ask before opening, the inspector says so; a cancel says 
   assert.ok(showsPart('its window was hidden'))
 })
 
+test('an issue that cannot be opened from a board row shows at the top of the board until Dismiss (#24)', async () => {
+  const { host } = await open(null)
+  host.respond('shell.openExternal', { opened: false, reason: 'consent-unavailable' })
+  await view?.press({ label: 'Open issue #6' })
+  assert.deepEqual(host.callsOf('shell.openExternal'), [{ url: URL6 }])
+  assert.ok(showsPart('Could not open the issue'))
+  assert.ok(showsPart('its window was hidden'))
+  await view?.press({ text: 'Dismiss' })
+  assert.equal(showsPart('Could not open the issue'), false)
+  assert.equal(showsPart('its window was hidden'), false)
+})
+
 test('Unlink runs --clear-issue and says what happened', async () => {
   const { acts } = await open(LINKED, () => success('task_edit_unlink'))
   assert.equal(view?.find({ type: 'Button', text: 'Unlink' })?.props.tooltip, 'dispatch task edit DE-02 --clear-issue --actor user --json')
