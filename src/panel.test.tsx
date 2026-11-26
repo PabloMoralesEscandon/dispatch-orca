@@ -97,10 +97,10 @@ test('tasks are grouped by Dispatch group in board order; not-done is the defaul
 
 test('a row shows state, review flag, commits, actor, blockers and the linked issue', async () => {
   await showBoard(MIXED)
-  assert.equal(rowText('DE-01'), 'DE-01 Parse the board JSON review requires review #4 2 commits by codex')
+  assert.equal(rowText('DE-01'), 'DE-01 Parse the board JSON review requires review #4 Open 2 commits by codex')
   assert.equal(rowText('DE-02'), 'DE-02 Group tasks by group blocked requires review waits on DE-01')
   assert.equal(rowText('DE-04'), 'DE-04 Watch dispatch.json proposed requires review', 'no commits, actor or issue: none shown')
-  assert.equal(rowText('DO-01'), 'DO-01 Write the ADR doing requires review acme/widgets#12 @claude')
+  assert.equal(rowText('DO-01'), 'DO-01 Write the ADR doing requires review acme/widgets#12 Open @claude')
   const de01 = view?.find({ text: '#4', type: 'Badge' })
   assert.equal(de01?.props.tone, 'accent', 'the issue is a badge')
 })

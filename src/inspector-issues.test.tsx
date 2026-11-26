@@ -78,10 +78,15 @@ test('when Orca cannot ask before opening, the inspector says so; a cancel says 
   assert.ok(showsPart('its window was hidden'))
 })
 
+/** The row's Open button for issue `label` (its tooltip names the issue). */
+function rowOpen(label: string) {
+  return view?.findAll({ type: 'Button', text: 'Open' }).find((b) => String(b.props.tooltip).startsWith(`Open issue ${label}:`))
+}
+
 test('an issue that cannot be opened from a board row shows at the top of the board until Dismiss (#24)', async () => {
   const { host } = await open(null)
   host.respond('shell.openExternal', { opened: false, reason: 'consent-unavailable' })
-  await view?.press({ label: 'Open issue #6' })
+  await view?.press(rowOpen('#6')!)
   assert.deepEqual(host.callsOf('shell.openExternal'), [{ url: URL6 }])
   assert.ok(showsPart('Could not open the issue'))
   assert.ok(showsPart('its window was hidden'))
@@ -168,7 +173,14 @@ test('each board row with an issue has its badge and a button that opens it', as
   host.respond('shell.openExternal', { opened: true })
   assert.ok(view?.find({ type: 'Badge', text: '#4' }))
   assert.ok(view?.find({ type: 'Badge', text: '#6' }))
-  await view?.press({ label: 'Open issue #6' })
+  const open6 = rowOpen('#6')
+  assert.ok(open6, 'a Button, which Orca grants as a gesture (#24)')
+  assert.deepEqual(
+    view?.findAll({ type: 'IconButton' }).filter((b) => /^Open issue/.test(String(b.props.label))),
+    [],
+    'no row opens its issue from an IconButton'
+  )
+  await view?.press(open6!)
   assert.deepEqual(host.callsOf('shell.openExternal'), [{ url: URL6 }])
   assert.deepEqual(view?.refusals, [])
 })
