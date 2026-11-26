@@ -1,9 +1,11 @@
 // The plugin's worker. The panel sends the focused workspace (from `workspace.changed`); the worker
 // finds its Orca repo with the orca CLI, looks up the repo's board in the Boards setting, and reads
 // it with `dispatch list all --json` and `dispatch status --json`. It watches the board's
-// dispatch.json and tells the panel when it changes (ADR 0006). The panel's actions run one
-// `dispatch … --json` mutation each, as actor `user` (ADR 0008). "Run with agent" gives a ready task
-// an Orca worktree and a launched agent (src/run-task.ts, ADR 0010). `agent.status.changed` and
+// dispatch.json and tells the panel when it changes (ADR 0006). It also keeps the status bar item
+// (`contributes.statusBarItems`) current with the focused board's ready and review counts, and
+// handles its click command (`open-panel`) by opening the Dispatch panel. The panel's actions run
+// one `dispatch … --json` mutation each, as actor `user` (ADR 0008). "Run with agent" gives a ready
+// task an Orca worktree and a launched agent (src/run-task.ts, ADR 0010). `agent.status.changed` and
 // `workspace.removed` are matched to launched runs by worktree path with repeats dropped, as
 // plugin-side progress hints that never write dispatch.json (src/agent-events.ts, ADR 0003). Orca
 // transpiles this file on load.
@@ -44,6 +46,7 @@ import type {
   RepoSummary,
   RunAnswer,
   RunRequest,
+  StateCounts,
   TaskAction,
   TaskDetailAnswer,
   TerminalSwitchAnswer,
@@ -53,14 +56,51 @@ import type {
 import { matchWorkspace, type RepoRow, type TerminalRow, type WorktreeRow } from './resolve.ts'
 import { expandHome } from './run.ts'
 import { runTask } from './run-task.ts'
+import {
+  findPluginKey,
+  OPEN_PANEL_COMMAND_ID,
+  PANEL_ID,
+  PLUGIN_ID,
+  statusBarForBoard,
+  statusBarForError,
+  statusBarHidden,
+  statusBarPatchEqual,
+  type PluginListRow,
+  type StatusBarPatch
+} from './status-bar.ts'
 import { BoardWatchers, boardStamp } from './watch.ts'
 
 export { PROGRESS_KEY }
 
 type Config = { boards: string; dispatchPath: string; orcaPath: string }
 type Repo = RepoSummary & { canonicalKey: string | null }
+type RepoLookup =
+  | { ok: true; repo: Repo }
+  | { ok: false; kind: 'no-repo'; reason: 'ambiguous' | 'unknown'; candidates: string[] }
+  | { ok: false; kind: 'error'; error: ViewError }
+type StatusRead = {
+  dir: string
+  boardName: string
+  repoPath: string
+  total: number
+  counts: StateCounts
+  stamp: string | null
+}
+type StatusOutcome =
+  | { kind: 'unbound' }
+  | { kind: 'bound'; repoName: string; board: StatusRead }
+  | { kind: 'busy'; dir: string; repoName: string }
+  | { kind: 'error'; dir: string; repoName: string; error: ViewError }
+type StatusState =
+  | { kind: 'unset' }
+  | { kind: 'hidden'; reason: 'no-workspace' | 'no-repo' | 'unbound' | 'error' }
+  | { kind: 'bound'; dir: string; repoName: string; stamp: string | null }
+  | { kind: 'error'; dir: string; repoName: string | null }
 
 const REPO_CACHE_MS = 30_000
+/** How often the worker checks dispatch.json's stamp for the status bar while no panel is open. */
+export const STATUS_WATCH_INTERVAL_MS = 30_000
+const STATUS_BUSY_RETRY_MS = 1_000
 /** Plugin storage key of the runs this plugin started, by `<dir>\n<task id>` (for DO-08). */
 export const RUNS_KEY = 'runs'
 /** How many runs storage keeps; the oldest go first. */
@@ -70,22 +110,40 @@ const TERMINAL_HANDLE = /^term_[A-Za-z0-9-]{1,100}$/
 /** How many focused contexts the worker remembers the repo of, for `board.current` with `reuse`. */
 const RESOLVED_LIMIT = 32
 
-let active: BoardWatchers | null = null
-let subscriptions: Disposable[] = []
+let cleanup: (() => void) | null = null
 
 export default function activate(orca: OrcaWorkerApi): void {
+  cleanup?.()
+  let deactivated = false
   let repoCache: { at: number; bin: string; repos: Repo[] } | null = null
+  let pluginKeyCache: { at: number; bin: string; key: string } | null = null
   /** Context key -> repo id, from the last time that context was resolved. */
   const resolved = new Map<string, string>()
+  let focusedContext: WorkspaceContext | null | undefined = undefined
+  let statusState: StatusState = { kind: 'unset' }
+  let lastStatusPatch: StatusBarPatch | null = null
+  let statusSeq = 0
+  let statusBusyTimer: ReturnType<typeof setTimeout> | null = null
+  let suppressSettingsSync = false
+
+  function clearBusyTimer(): void {
+    if (statusBusyTimer !== null) {
+      clearTimeout(statusBusyTimer)
+      statusBusyTimer = null
+    }
+  }
+
   const watchers = new BoardWatchers({
     onChange: (dir, stamp) => {
       orca.log(`dispatch.json changed in ${dir}`)
       orca.panels.post('board.changed', { reason: 'disk', dir, stamp })
+      if ((statusState.kind === 'bound' || statusState.kind === 'error') && statusState.dir === dir) {
+        if (statusState.kind !== 'bound' || statusState.stamp !== stamp)
+          void refreshStatusBoard(dir, statusState.repoName ?? '')
+      }
     },
     log: (m) => orca.log(m)
   })
-  active = watchers
-  subscriptions = []
   const tracker = new AgentEventTracker()
   let eventQueue: Promise<void> = Promise.resolve()
 
@@ -111,44 +169,57 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ok: true, repos: list }
   }
 
-  async function current(context: WorkspaceContext | null, reuse: boolean, signal?: AbortSignal): Promise<BoardView> {
-    if (!context) return { state: 'no-workspace' }
-    const cfg = await config()
-    const bin = resolveOrcaBin(cfg.orcaPath)
+  async function resolveRepo(
+    context: WorkspaceContext,
+    bin: string,
+    reuse: boolean,
+    signal?: AbortSignal
+  ): Promise<RepoLookup> {
     const key = contextKey(context)
     const remembered = reuse ? resolved.get(key) : undefined
     if (remembered) {
       const known = await repos(bin, signal)
       const repo = known.ok ? known.repos.find((r) => r.id === remembered) : undefined
-      if (repo) return viewForRepo(repo, cfg, signal)
+      if (repo) return { ok: true, repo }
     }
     const worktrees = await runOrca<{ worktrees?: WorktreeRow[] }>(['worktree', 'list'], { bin, signal })
-    if (!worktrees.ok) return { state: 'error', repo: null, dir: null, error: fromOrca(worktrees.error) }
+    if (!worktrees.ok) return { ok: false, kind: 'error', error: fromOrca(worktrees.error) }
     const match = await matchWorkspace(context, worktrees.value?.worktrees ?? [], async () => {
       const out = await runOrca<{ terminals?: TerminalRow[] }>(['terminal', 'list'], { bin, signal })
       return out.ok ? (out.value?.terminals ?? []) : null
     })
     if (match.kind !== 'found')
       return {
-        state: 'no-repo',
-        workspace: context.displayName,
+        ok: false,
+        kind: 'no-repo',
         reason: match.kind === 'ambiguous' ? 'ambiguous' : 'unknown',
         candidates: match.kind === 'ambiguous' ? match.candidates.map((c) => c.path) : []
       }
     const known = await repos(bin, signal)
-    if (!known.ok) return { state: 'error', repo: null, dir: null, error: known.error }
+    if (!known.ok) return { ok: false, kind: 'error', error: known.error }
     const repo = known.repos.find((r) => r.id === match.repoId)
     if (!repo)
       return {
-        state: 'error',
-        repo: null,
-        dir: null,
+        ok: false,
+        kind: 'error',
         error: { code: 'unknown_repo', message: `Orca does not list the repo of ${match.worktreePath}.` }
       }
     resolved.delete(key)
     resolved.set(key, repo.id)
     if (resolved.size > RESOLVED_LIMIT) resolved.delete(resolved.keys().next().value as string)
-    return viewForRepo(repo, cfg, signal)
+    return { ok: true, repo }
+  }
+
+  async function current(context: WorkspaceContext | null, reuse: boolean, signal?: AbortSignal): Promise<BoardView> {
+    if (!context) return { state: 'no-workspace' }
+    const cfg = await config()
+    const found = await resolveRepo(context, resolveOrcaBin(cfg.orcaPath), reuse, signal)
+    if (!found.ok) {
+      if (found.kind === 'no-repo')
+        return { state: 'no-repo', workspace: context.displayName, reason: found.reason, candidates: found.candidates }
+      return { state: 'error', repo: null, dir: null, error: found.error }
+    }
+    return viewForRepo(found.repo, cfg, signal)
   }
 
   async function create(repoId: string, rawDir: string, signal?: AbortSignal): Promise<BoardView> {
@@ -181,10 +252,19 @@ export default function activate(orca: OrcaWorkerApi): void {
     const recorded = path.resolve(dir, status.value.board.repo_path)
     if (!(await samePath(recorded, repo.path)))
       return fail({ code: 'board_mismatch', message: `${dir} already holds a board for ${recorded}. Choose another directory.` })
+    const createdFor = focusedContext
+    const focusedMatches = Boolean(createdFor && resolved.get(contextKey(createdFor)) === repo.id)
     const boards = withBinding(cfg.boards, keys(repo), repo.slug ?? repo.id, dir)
-    await orca.settings.set('boards', boards)
+    suppressSettingsSync = true
+    try {
+      await orca.settings.set('boards', boards)
+    } finally {
+      suppressSettingsSync = false
+    }
     orca.log(`bound ${repo.slug ?? repo.id} to ${dir}`)
-    return viewForRepo(repo, { ...cfg, boards }, signal)
+    const view = await viewForRepo(repo, { ...cfg, boards }, signal)
+    if (focusedMatches && sameWorkspace(focusedContext, createdFor)) await syncStatusFromView(view)
+    return view
   }
 
   async function viewForRepo(repo: Repo, cfg: Config, signal?: AbortSignal): Promise<BoardView> {
@@ -242,6 +322,272 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   /**
+   * One-command read (`dispatch status --json`) for the status bar when no panel is open. The stamp
+   * is taken before running Dispatch so a save during the read is still caught.
+   */
+  async function readStatusSummary(dir: string, cfg: Config, signal?: AbortSignal): Promise<DispatchResult<StatusRead>> {
+    const stamp = await boardStamp(dir)
+    const status = await dispatchStatus({ bin: cfg.dispatchPath, cwd: dir, signal })
+    if (!status.ok) return status
+    const repoPath = path.resolve(dir, status.value.board.repo_path)
+    return {
+      ok: true,
+      value: {
+        dir,
+        boardName: status.value.board.name,
+        repoPath,
+        total: status.value.summary.total,
+        counts: status.value.summary.states,
+        stamp
+      }
+    }
+  }
+
+  async function statusForRepo(repo: Repo, cfg: Config): Promise<StatusOutcome> {
+    const parsed = parseBindings(cfg.boards)
+    const binding = findBinding(parsed.bindings, keys(repo))
+    if (binding) {
+      if (!(await exists(binding.dir))) return { kind: 'unbound' }
+      const read = await readStatusSummary(binding.dir, cfg)
+      if (!read.ok) {
+        if (read.error.code === 'no_board') return { kind: 'unbound' }
+        if (read.error.code === 'busy') return { kind: 'busy', dir: binding.dir, repoName: repo.name }
+        return { kind: 'error', dir: binding.dir, repoName: repo.name, error: fromDispatch(read.error) }
+      }
+      watchers.arm(binding.dir, read.value.stamp)
+      return { kind: 'bound', repoName: repo.name, board: read.value }
+    }
+
+    const parent = path.dirname(repo.path)
+    if (await exists(path.join(parent, 'dispatch.json'))) {
+      const read = await readStatusSummary(parent, cfg)
+      if (!read.ok) {
+        if (read.error.code === 'no_board') return { kind: 'unbound' }
+        if (read.error.code === 'busy') return { kind: 'busy', dir: parent, repoName: repo.name }
+        return { kind: 'error', dir: parent, repoName: repo.name, error: fromDispatch(read.error) }
+      }
+      if (await samePath(read.value.repoPath, repo.path)) {
+        watchers.arm(parent, read.value.stamp)
+        return { kind: 'bound', repoName: repo.name, board: read.value }
+      }
+    }
+    return { kind: 'unbound' }
+  }
+
+  async function pushStatusBar(patch: StatusBarPatch): Promise<void> {
+    if (deactivated || !orca.host.has('statusBar.update')) return
+    if (statusBarPatchEqual(lastStatusPatch, patch)) return
+    lastStatusPatch = patch
+    try {
+      await orca.host.call('statusBar.update', patch)
+    } catch (e) {
+      if (lastStatusPatch === patch) lastStatusPatch = null
+      orca.log(`statusBar.update failed: ${(e as Error).message}`)
+    }
+  }
+
+  async function syncStatusFromView(view: BoardView): Promise<void> {
+    clearBusyTimer()
+    statusSeq++
+    switch (view.state) {
+      case 'no-workspace':
+      case 'no-repo':
+      case 'unbound':
+        statusState = { kind: 'hidden', reason: view.state }
+        await pushStatusBar(statusBarHidden())
+        return
+      case 'bound':
+        statusState = { kind: 'bound', dir: view.board.dir, repoName: view.repo.name, stamp: view.board.stamp }
+        await pushStatusBar(
+          statusBarForBoard({
+            repoName: view.repo.name,
+            boardName: view.board.name,
+            dir: view.board.dir,
+            total: view.board.total,
+            counts: view.board.counts
+          })
+        )
+        return
+      case 'error':
+        if (view.error.code === 'busy' && statusState.kind === 'bound' && statusState.dir === view.dir) return
+        if (view.dir) {
+          statusState = { kind: 'error', dir: view.dir, repoName: view.repo?.name ?? null }
+          await pushStatusBar(statusBarForError({ repoName: view.repo?.name ?? null, error: view.error }))
+        } else {
+          statusState = { kind: 'hidden', reason: 'error' }
+          await pushStatusBar(statusBarHidden())
+        }
+    }
+  }
+
+  async function syncStatusFromBoard(board: BoardData): Promise<void> {
+    if ((statusState.kind !== 'bound' && statusState.kind !== 'error') || statusState.dir !== board.dir) return
+    clearBusyTimer()
+    statusSeq++
+    const repoName = statusState.repoName ?? board.name
+    statusState = { kind: 'bound', dir: board.dir, repoName, stamp: board.stamp }
+    await pushStatusBar(
+      statusBarForBoard({
+        repoName,
+        boardName: board.name,
+        dir: board.dir,
+        total: board.total,
+        counts: board.counts
+      })
+    )
+  }
+
+  async function syncStatusForContext(
+    context: WorkspaceContext | null,
+    { reuse = false, retried = false }: { reuse?: boolean; retried?: boolean } = {}
+  ): Promise<void> {
+    clearBusyTimer()
+    const mine = ++statusSeq
+    if (!context) {
+      statusState = { kind: 'hidden', reason: 'no-workspace' }
+      await pushStatusBar(statusBarHidden())
+      return
+    }
+    const cfg = await config()
+    const found = await resolveRepo(context, resolveOrcaBin(cfg.orcaPath), reuse)
+    if (mine !== statusSeq || deactivated) return
+    if (!found.ok) {
+      statusState = { kind: 'hidden', reason: found.kind === 'no-repo' ? 'no-repo' : 'error' }
+      await pushStatusBar(statusBarHidden())
+      return
+    }
+    const out = await statusForRepo(found.repo, cfg)
+    if (mine !== statusSeq || deactivated) return
+    switch (out.kind) {
+      case 'unbound':
+        statusState = { kind: 'hidden', reason: 'unbound' }
+        await pushStatusBar(statusBarHidden())
+        return
+      case 'bound':
+        statusState = { kind: 'bound', dir: out.board.dir, repoName: out.repoName, stamp: out.board.stamp }
+        await pushStatusBar(
+          statusBarForBoard({
+            repoName: out.repoName,
+            boardName: out.board.boardName,
+            dir: out.board.dir,
+            total: out.board.total,
+            counts: out.board.counts
+          })
+        )
+        return
+      case 'busy':
+        if (!retried) {
+          statusBusyTimer = setTimeout(() => {
+            statusBusyTimer = null
+            if (mine === statusSeq && !deactivated) void syncStatusForContext(context, { reuse: true, retried: true })
+          }, STATUS_BUSY_RETRY_MS)
+          unrefTimer(statusBusyTimer)
+        }
+        return
+      case 'error':
+        statusState = { kind: 'error', dir: out.dir, repoName: out.repoName }
+        await pushStatusBar(statusBarForError({ repoName: out.repoName, error: out.error }))
+    }
+  }
+
+  async function refreshStatusBoard(
+    dir: string,
+    repoName: string,
+    { retried = false }: { retried?: boolean } = {}
+  ): Promise<void> {
+    clearBusyTimer()
+    const mine = ++statusSeq
+    const cfg = await config()
+    const read = await readStatusSummary(dir, cfg)
+    if (mine !== statusSeq || deactivated) return
+    if (!read.ok) {
+      if (read.error.code === 'no_board') {
+        statusState = { kind: 'hidden', reason: 'unbound' }
+        await pushStatusBar(statusBarHidden())
+        return
+      }
+      if (read.error.code === 'busy') {
+        if (!retried) {
+          statusBusyTimer = setTimeout(() => {
+            statusBusyTimer = null
+            if (mine === statusSeq && !deactivated) void refreshStatusBoard(dir, repoName, { retried: true })
+          }, STATUS_BUSY_RETRY_MS)
+          unrefTimer(statusBusyTimer)
+        }
+        return
+      }
+      statusState = { kind: 'error', dir, repoName }
+      await pushStatusBar(statusBarForError({ repoName, error: fromDispatch(read.error) }))
+      return
+    }
+    watchers.arm(dir, read.value.stamp)
+    statusState = { kind: 'bound', dir, repoName, stamp: read.value.stamp }
+    await pushStatusBar(
+      statusBarForBoard({
+        repoName,
+        boardName: read.value.boardName,
+        dir,
+        total: read.value.total,
+        counts: read.value.counts
+      })
+    )
+  }
+
+  async function checkStatusStamp(): Promise<void> {
+    if (deactivated || statusState.kind !== 'bound') return
+    const { dir, repoName, stamp: known } = statusState
+    watchers.arm(dir)
+    const stamp = await boardStamp(dir)
+    if (deactivated || statusState.kind !== 'bound' || statusState.dir !== dir) return
+    if (stamp !== known) await refreshStatusBoard(dir, repoName)
+  }
+
+  async function resolvePluginKey(
+    bin: string,
+    force: boolean,
+    signal?: AbortSignal
+  ): Promise<{ ok: true; key: string; cached: boolean } | { ok: false; error: ViewError }> {
+    if (!force && pluginKeyCache && pluginKeyCache.bin === bin && Date.now() - pluginKeyCache.at < REPO_CACHE_MS)
+      return { ok: true, key: pluginKeyCache.key, cached: true }
+    const out = await runOrca<{ plugins?: PluginListRow[] }>(['plugin', 'list'], { bin, signal })
+    if (!out.ok) return { ok: false, error: fromOrca(out.error) }
+    const key = findPluginKey(out.value?.plugins ?? [], { pluginId: PLUGIN_ID, panelId: PANEL_ID })
+    if (!key)
+      return {
+        ok: false,
+        error: { code: 'plugin_not_found', message: 'Could not find the enabled Dispatch Orca plugin to open its panel.' }
+      }
+    pluginKeyCache = { at: Date.now(), bin, key }
+    return { ok: true, key, cached: false }
+  }
+
+  async function openPanel(signal?: AbortSignal): Promise<void> {
+    const cfg = await config()
+    const bin = resolveOrcaBin(cfg.orcaPath)
+    const resolvedKey = await resolvePluginKey(bin, false, signal)
+    if (!resolvedKey.ok) {
+      orca.log(`open-panel: ${resolvedKey.error.message}`)
+      throw new Error(resolvedKey.error.message)
+    }
+    let opened = await runOrca(['plugin', 'open', resolvedKey.key, '--panel', PANEL_ID], { bin, signal })
+    if (!opened.ok && resolvedKey.cached) {
+      pluginKeyCache = null
+      const fresh = await resolvePluginKey(bin, true, signal)
+      if (!fresh.ok) {
+        orca.log(`open-panel: ${fresh.error.message}`)
+        throw new Error(fresh.error.message)
+      }
+      if (fresh.key !== resolvedKey.key)
+        opened = await runOrca(['plugin', 'open', fresh.key, '--panel', PANEL_ID], { bin, signal })
+    }
+    if (!opened.ok) {
+      pluginKeyCache = null
+      orca.log(`open-panel: ${opened.error.message}`)
+      throw new Error(opened.error.message)
+    }
+  }
+
+  /**
    * Runs one panel action in the board directory `dir`, then reads the board again so the panel
    * that asked can draw the change at once. Other panels hear it through `board.changed`, posted
    * with the new stamp (the fresh read leaves the watcher nothing to report).
@@ -260,7 +606,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     orca.log(`${done.value.command}: ${done.value.action}${done.value.changed ? '' : ' (no change)'}`)
     const read = await readBoard(dir, cfg, signal)
     const board = read.ok ? read.value : null
-    if (board) orca.panels.post('board.changed', { reason: 'disk', dir, stamp: board.stamp })
+    if (board) {
+      await syncStatusFromBoard(board)
+      orca.panels.post('board.changed', { reason: 'disk', dir, stamp: board.stamp })
+    }
     return { ok: true, result: done.value, board }
   }
 
@@ -299,7 +648,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     const changed = out.ok || out.rollback.length > 0
     const read = changed ? await readBoard(dir, cfg) : null
     const board = read?.ok ? read.value : null
-    if (board) orca.panels.post('board.changed', { reason: 'disk', dir, stamp: board.stamp })
+    if (board) {
+      await syncStatusFromBoard(board)
+      orca.panels.post('board.changed', { reason: 'disk', dir, stamp: board.stamp })
+    }
     return out.ok ? { ok: true, run: out.run, board } : { ok: false, error: out.error, rollback: out.rollback, board }
   }
 
@@ -441,9 +793,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { stamp }
   }
 
-  orca.panels.handle('board.current', async ({ context, reuse }, { signal }) =>
-    json(await current(context, reuse === true, signal))
-  )
+  orca.panels.handle('board.current', async ({ context, reuse }, { signal }) => {
+    const view = await current(context, reuse === true, signal)
+    if (focusedContext !== undefined && sameWorkspace(focusedContext, context)) await syncStatusFromView(view)
+    return json(view)
+  })
   orca.panels.handle('board.create', async ({ repoId, dir }, { signal }) => json(await create(repoId, dir, signal)))
   orca.panels.handle('board.watch', async ({ dir }) => json(await watchBoard(dir)))
   orca.panels.handle('board.act', async ({ dir, action }, { signal }) => json(await act(dir, action, signal)))
@@ -452,22 +806,62 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('task.run', async (input) => json(await runWithAgent(input)))
   orca.panels.handle('terminal.switch', async (input, { signal }) => json(await switchTerminal(input, signal)))
   orca.panels.handle('agent.progress', async (input) => json(await readProgress(input?.dir)))
-  subscriptions.push(
+
+  const subscriptions: Disposable[] = [
     orca.events.on('agent.status.changed', (event) => enqueueEvent(() => onAgentStatus(event))),
     orca.events.on('workspace.removed', (event) => enqueueEvent(() => onWorkspaceRemoved(event))),
+    orca.commands.register(OPEN_PANEL_COMMAND_ID, async (_args, { signal }) => {
+      await openPanel(signal)
+    }),
+    orca.events.on('workspace.changed', async ({ context: next }) => {
+      const previous = focusedContext
+      focusedContext = next
+      // Terminal changes only matter while the repo is unknown: a terminal can tell it.
+      if (
+        sameWorkspace(previous, next) &&
+        statusState.kind !== 'unset' &&
+        !(statusState.kind === 'hidden' && statusState.reason === 'no-repo')
+      )
+        return
+      await syncStatusForContext(next)
+    }),
     orca.settings.onDidChange(() => {
       repoCache = null
+      pluginKeyCache = null
       resolved.clear()
       orca.panels.post('board.changed', { reason: 'settings' })
+      if (!suppressSettingsSync && focusedContext !== undefined) void syncStatusForContext(focusedContext)
     })
-  )
+  ]
+
+  const statusWatchTimer = setInterval(() => {
+    void checkStatusStamp()
+  }, STATUS_WATCH_INTERVAL_MS)
+  unrefTimer(statusWatchTimer)
+
+  cleanup = () => {
+    deactivated = true
+    clearBusyTimer()
+    clearInterval(statusWatchTimer)
+    for (const sub of subscriptions) sub.dispose()
+    watchers.closeAll()
+  }
 }
 
 export function deactivate(): void {
-  active?.closeAll()
-  active = null
-  for (const sub of subscriptions) sub.dispose()
-  subscriptions = []
+  cleanup?.()
+  cleanup = null
+}
+
+/** Same workspace (name and branch) as before: only terminals changed. */
+function sameWorkspace(a: WorkspaceContext | null | undefined, b: WorkspaceContext | null | undefined): boolean {
+  if (!a || !b) return a === b
+  return a.displayName === b.displayName && a.branch === b.branch
+}
+
+function unrefTimer(timer: unknown): void {
+  if (typeof timer === 'object' && timer !== null && 'unref' in timer && typeof (timer as { unref?: unknown }).unref === 'function')
+    (timer as { unref(): void }).unref()
 }
 
 /** Same workspace and terminals as an earlier `board.current`. */
