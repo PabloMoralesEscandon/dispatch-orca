@@ -5,6 +5,7 @@
 // `setup.check` with a recorded report (src/fixtures-setup-report.ts): all checks passing unless
 // the scenario names another.
 import { defineCheck, type CheckScenario } from 'orca/testing'
+import { PROGRESS_KEY, runStorageKey } from './agent-events.ts'
 import { parseTaskDetail } from './board.ts'
 import { LIST_RICH, RECORDED, SHOW_RICH, STATUS_RICH } from './fixtures-actions.ts'
 import { LIST_DONE, LIST_EMPTY, LIST_MIXED, recordedBoard, STATUS_DONE, STATUS_EMPTY, STATUS_MIXED } from './fixtures.ts'
@@ -12,7 +13,7 @@ import { LIST_ISSUE, RECORDED_ISSUES, SHOW_ISSUE, STATUS_ISSUE } from './fixture
 import { RUN_DISPATCH } from './fixtures-run.ts'
 import { DISPATCH_MISSING, recordedDispatch, recordedDoctor, recordedGh, recordedReport } from './fixtures-setup-report.ts'
 import { ORCA_WORKTREES_MIXED, WORKSPACE_LIST_MIXED, WS_REPO_ID } from './fixtures-workspaces.ts'
-import type { BoardData, BoardView, DispatchWorkspace, OrcaWorktree, SetupReport, TaskDetail, WorkspacesData } from './protocol.ts'
+import type { AgentProgress, BoardData, BoardView, DispatchWorkspace, OrcaWorktree, SetupReport, TaskDetail, WorkspacesData } from './protocol.ts'
 import { pairWorkspaces, parseDispatchWorkspace, parseOrcaWorktree, sortWorkspaceEntries } from './workspaces.ts'
 
 const repo = { id: 'repo-id', name: 'dispatch-orca', path: '/Users/me/orca/dispatch-orca', slug: 'PabloMoralesEscandon/dispatch-orca' }
@@ -76,6 +77,45 @@ const WS_DATA: WorkspacesData = (() => {
     stamp: 'stamp-1'
   }
 })()
+
+/** Board with four doing tasks so every AG-02 progress hint renders in `orca plugin check`. */
+const PROGRESS_BOARD: BoardData = {
+  ...RICH,
+  total: 4,
+  counts: { proposed: 0, ready: 0, blocked: 0, doing: 4, review: 0, done: 0, paused: 0 },
+  tasks: [
+    { ...RICH.tasks[1], id: 'DE-01', title: 'Working agent', state: 'doing', assignedTo: 'claude' },
+    { ...RICH.tasks[1], id: 'DE-02', title: 'Waiting agent', state: 'doing', assignedTo: 'codex' },
+    { ...RICH.tasks[1], id: 'DE-03', title: 'Idle agent', state: 'doing', assignedTo: 'claude' },
+    { ...RICH.tasks[1], id: 'DE-04', title: 'Stopped agent', state: 'doing', assignedTo: 'codex' }
+  ]
+}
+const progressRecord = (over: Partial<AgentProgress> & { taskId: string }): AgentProgress => ({
+  dir: DIR,
+  tasks: [over.taskId],
+  agent: 'claude',
+  workspace: over.taskId,
+  worktreePath: `/Users/me/orca/workspaces/dispatch-orca/claude-${over.taskId}`,
+  terminal: `term_${over.taskId.toLowerCase()}`,
+  hint: 'working',
+  state: 'working',
+  mainAgentState: 'working',
+  outcome: null,
+  stateStartedAt: 1_794_924_554_000,
+  receivedAt: 1_794_924_554_100,
+  paneKey: `pane-${over.taskId}`,
+  title: 'Claude Code',
+  workspaceRemoved: false,
+  workspaceRemovedAt: null,
+  updatedAt: 1_794_924_554_100,
+  ...over
+})
+const PROGRESS_STORAGE: Record<string, AgentProgress> = {
+  [runStorageKey(DIR, 'DE-01')]: progressRecord({ taskId: 'DE-01', hint: 'working', state: 'working' }),
+  [runStorageKey(DIR, 'DE-02')]: progressRecord({ taskId: 'DE-02', agent: 'codex', hint: 'needs-attention', state: 'waiting', mainAgentState: 'waiting', title: 'Codex waiting' }),
+  [runStorageKey(DIR, 'DE-03')]: progressRecord({ taskId: 'DE-03', hint: 'idle', state: 'done', mainAgentState: 'done', title: 'Claude ready' }),
+  [runStorageKey(DIR, 'DE-04')]: progressRecord({ taskId: 'DE-04', agent: 'codex', hint: 'stopped', state: 'done', mainAgentState: 'done', outcome: 'cancellation' })
+}
 
 /** Answers `setup.check` with `report` (all passing by default) where a scenario does not. */
 const withSetup = (scenarios: Record<string, CheckScenario>, report: SetupReport = recordedReport()): Record<string, CheckScenario> =>
@@ -230,6 +270,33 @@ export default defineCheck(withSetup({
     requests: {
       'board.current': () => bound(RICH),
       'workspaces.list': () => ({ ok: true, data: WS_DATA })
+    }
+  },
+  /** Board rows showing working, needs attention, idle and stopped hints with terminal links. */
+  'agent-progress': {
+    events: focused,
+    storage: { [PROGRESS_KEY]: PROGRESS_STORAGE as never },
+    requests: answer(bound(PROGRESS_BOARD))
+  },
+  /** Inspector on DE-02 (doing by claude) with a needs-attention agent progress block and terminal link. */
+  'inspector-progress': {
+    events: focused,
+    persisted: inspectorOn('DE-02'),
+    storage: {
+      [PROGRESS_KEY]: {
+        [runStorageKey(DIR, 'DE-02')]: progressRecord({
+          taskId: 'DE-02',
+          agent: 'claude',
+          hint: 'needs-attention',
+          state: 'waiting',
+          mainAgentState: 'waiting',
+          title: 'Claude waiting for approval'
+        })
+      } as never
+    },
+    requests: {
+      'board.current': () => bound(RICH),
+      'task.show': () => ({ ok: true, task: parseTaskDetail(SHOW_RICH.tasks[0]) as TaskDetail, stamp: 'stamp-1' })
     }
   },
   unbound: {

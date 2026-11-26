@@ -31,6 +31,8 @@ import {
 } from 'orca'
 import { ACTION_LABELS, actionArgs, actionErrorTitle, describeResult, issueRef, offeredActions, requestError } from './actions.ts'
 import { acting, applied, isActing, scopeKey, screenClosed } from './acting.ts'
+import { hintDisplay, progressForTask } from './agent-progress.ts'
+import { AgentProgressSection, readAgentProgress } from './agent-progress-panel.tsx'
 import { issueLabel } from './filters.ts'
 import { RunSection } from './run-panel.tsx'
 import { BlockedNote, blockedReason } from './setup-panel.tsx'
@@ -210,6 +212,17 @@ function setOutcome(dir: string, scope: string, outcome: Outcome | null): void {
     }, noticeTimeoutMs)
     outcomeTimers.set(k, timer)
   }
+}
+
+/** Shows a terminal-switch failure at `scope`, or clears an earlier one after a successful switch. */
+export function reportTerminalOutcome(dir: string, scope: string, error: ActionError | null): void {
+  if (error) {
+    setOutcome(dir, scope, { ok: false, error })
+    return
+  }
+  const existing = read(outcomes)[key(dir, scope)]
+  if (existing && !existing.ok && (existing.error.code === 'terminal_switch_failed' || existing.error.code === 'orca_not_found'))
+    setOutcome(dir, scope, null)
 }
 
 /**
@@ -418,10 +431,13 @@ function TaskBody({ board, task, slug, repoId }: { board: BoardData; task: TaskD
   const offered = offeredActions(task)
   const issueText = issueLabel(task, slug)
   const group = board.groups.find((g) => g.id === task.group)
+  const progress = progressForTask(dir, task, readAgentProgress())
+  const hint = progress ? hintDisplay(progress) : null
   return (
     <Stack gap="md">
       <Row gap="xs" align="center" wrap>
         <StateBadge state={task.state} />
+        {hint ? <Badge tone={hint.tone}>{hint.label}</Badge> : null}
         {task.requiresReview ? <Badge tone="neutral">requires review</Badge> : null}
         {issueText ? <Badge tone="accent">{issueText}</Badge> : null}
       </Row>
@@ -448,6 +464,13 @@ function TaskBody({ board, task, slug, repoId }: { board: BoardData; task: TaskD
       </OutcomeNote>
       <DeleteConfirm board={board} task={task} />
       <RunSection board={board} task={task} repoId={repoId} />
+      {progress ? (
+        <AgentProgressSection
+          taskId={task.id}
+          progress={progress}
+          onTerminalResult={(error) => reportTerminalOutcome(dir, scope, error)}
+        />
+      ) : null}
 
       {task.description ? (
         <Text size="sm">{task.description}</Text>

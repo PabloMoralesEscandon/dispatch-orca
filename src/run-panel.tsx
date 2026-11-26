@@ -6,6 +6,7 @@
 import { atom, Badge, Button, Callout, Checkbox, Code, plugin, read, Row, Select, set, Stack, Text } from 'orca'
 import { actionErrorTitle, requestError } from './actions.ts'
 import { acting, applied, isActing, scopeKey } from './acting.ts'
+import { forgetLiveAgentProgress } from './agent-progress-panel.tsx'
 import type { AgentRun, BoardData, RollbackStep, RunAnswer, RunError, RunStep, TaskDetail, TerminalSwitchAnswer } from './protocol.ts'
 import { RUN_AGENTS, runWorktreeName } from './run-plan.ts'
 import { BlockedNote, blockedReason } from './setup-panel.tsx'
@@ -67,6 +68,7 @@ export async function runWithAgent(dir: string, repoId: string, id: string, agen
   }
   set(acting, null)
   set(runProgress, null)
+  if (answer.ok) forgetLiveAgentProgress(dir, id)
   set(runOutcomes, { ...read(runOutcomes), [k]: answer.ok ? { ok: true, run: answer.run } : { ok: false, error: answer.error, rollback: answer.rollback, settled } })
   applied(answer.board)
 }
