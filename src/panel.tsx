@@ -45,7 +45,7 @@ import {
   type StateFilter
 } from './filters.ts'
 import { requestError } from './actions.ts'
-import { BoardOutcome, GroupActions, isActing, openIssue, openScreen, openTask, ScreenView, screenOf, setActionHooks, StateBadge, syncDetail } from './inspector.tsx'
+import { BoardOutcome, clearOutcomeTimers, GroupActions, isActing, openIssue, openScreen, openTask, ScreenView, screenOf, setActionHooks, StateBadge, syncDetail } from './inspector.tsx'
 import type { BoardData, BoardView, StateCounts, TaskView, WorkspaceContext } from './protocol.ts'
 import { onRunProgress } from './run-panel.tsx'
 
@@ -201,12 +201,13 @@ export function setup(ctx: PanelContext): void {
       else void refresh({ reuse: true })
     })
   )
+  clearOutcomeTimers()
   ctx.subscriptions.push(plugin.on('run.progress', onRunProgress))
   setActionHooks({ applied: applyBoard })
   const timer = setInterval(() => {
     if (read(ctx.visible)) void checkStamp()
   }, WATCH_INTERVAL_MS)
-  ctx.subscriptions.push({ dispose: () => clearInterval(timer) })
+  ctx.subscriptions.push({ dispose: () => clearInterval(timer) }, { dispose: clearOutcomeTimers })
 }
 
 /** The filters as the person set them for the board in `dir`. */

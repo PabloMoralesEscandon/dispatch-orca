@@ -5,6 +5,7 @@
 import {
   atom,
   Badge,
+  Box,
   Button,
   Callout,
   Checkbox,
@@ -32,7 +33,7 @@ import { ACTION_LABELS, actionArgs, actionErrorTitle, describeResult, issueRef, 
 import { acting, applied, isActing, scopeKey } from './acting.ts'
 import { issueLabel } from './filters.ts'
 import { RunSection } from './run-panel.tsx'
-import type { ActionAnswer, ActionError, BoardData, TaskAction, TaskDetail, TaskView, ViewError } from './protocol.ts'
+import type { ActionAnswer, ActionError, ActionResult, BoardData, TaskAction, TaskDetail, TaskView, ViewError } from './protocol.ts'
 
 /** What the board area shows instead of the task list, per board directory. */
 export type Screen =
@@ -58,6 +59,30 @@ const detail = atom<Detail | null>('taskDetail', null)
 type Outcome = { ok: true; text: string } | { ok: false; error: ActionError }
 /** The last action's result per `<dir>\n<scope>` (scope: `task:<id>`, `group:<id>`, `board`); this run only. */
 const outcomes = atom<Record<string, Outcome>>('outcomes', {})
+
+/** How long a short non-obvious result message stays before clearing itself (ADR 0008). */
+export const NOTICE_TIMEOUT_MS = 5_000
+let noticeTimeoutMs = NOTICE_TIMEOUT_MS
+const outcomeTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+/** Overrides the self-clearing notice timeout; tests pass a short duration and reset afterwards. */
+export function setNoticeTimeout(ms = NOTICE_TIMEOUT_MS): void {
+  noticeTimeoutMs = ms
+}
+
+function cancelOutcomeTimer(k: string): void {
+  const timer = outcomeTimers.get(k)
+  if (timer !== undefined) {
+    clearTimeout(timer)
+    outcomeTimers.delete(k)
+  }
+}
+
+/** Cancels every pending notice timeout; the panel calls it when unmounting. */
+export function clearOutcomeTimers(): void {
+  for (const timer of outcomeTimers.values()) clearTimeout(timer)
+  outcomeTimers.clear()
+}
 
 /** An unsent form: its fields and, when Dispatch refused it, why. Kept across runs like the Create board draft. */
 export type FormDraft = { values: Record<string, string>; flags?: Record<string, boolean>; error?: ActionError | null }
@@ -148,20 +173,41 @@ async function send(dir: string, scope: string, action: TaskAction): Promise<Act
   }
 }
 
-/** Runs an action and shows its outcome at `scope`. */
+/** Runs an action and shows its outcome at `scope`: errors always, successes only when non-obvious. */
 export async function act(dir: string, scope: string, action: TaskAction, onDone?: (answer: ActionAnswer) => void): Promise<void> {
   if (isActing()) return
-  const k = key(dir, scope)
   const answer = await send(dir, scope, action)
-  set(outcomes, { ...read(outcomes), [k]: answer.ok ? { ok: true, text: describeResult(answer.result, action) } : { ok: false, error: answer.error } })
+  if (answer.ok) setResultOutcome(dir, scope, answer.result, action)
+  else setOutcome(dir, scope, { ok: false, error: answer.error })
   onDone?.(answer)
 }
 
+function setResultOutcome(dir: string, scope: string, result: ActionResult, sent?: TaskAction): void {
+  const text = describeResult(result, sent)
+  setOutcome(dir, scope, text ? { ok: true, text } : null)
+}
+
 function setOutcome(dir: string, scope: string, outcome: Outcome | null): void {
-  const all = { ...read(outcomes) }
-  if (outcome) all[key(dir, scope)] = outcome
-  else delete all[key(dir, scope)]
+  const k = key(dir, scope)
+  cancelOutcomeTimer(k)
+  const current = read(outcomes)
+  if (!outcome && !(k in current)) return
+  const all = { ...current }
+  if (outcome) all[k] = outcome
+  else delete all[k]
   set(outcomes, all)
+  if (outcome?.ok) {
+    const timer = setTimeout(() => {
+      if (outcomeTimers.get(k) !== timer) return
+      outcomeTimers.delete(k)
+      const now = read(outcomes)
+      if (now[k] !== outcome) return
+      const next = { ...now }
+      delete next[k]
+      set(outcomes, next)
+    }, noticeTimeoutMs)
+    outcomeTimers.set(k, timer)
+  }
 }
 
 /**
@@ -225,7 +271,7 @@ export function StateBadge({ state }: { state: string }) {
   return <Badge tone={STATE_TONE[state] ?? 'neutral'}>{state}</Badge>
 }
 
-/** An error from Dispatch or the worker. With `onDismiss`, it offers Dismiss, as success outcomes do. */
+/** An error from Dispatch or the worker. With `onDismiss`, it stays until Dismiss. */
 export function ErrorCallout({ error, children, onDismiss }: { error: ActionError | ViewError; children?: OrcaNode; onDismiss?: () => void }) {
   return (
     <Callout tone="danger" title={actionErrorTitle(error.code)}>
@@ -250,7 +296,7 @@ export function ErrorCallout({ error, children, onDismiss }: { error: ActionErro
   )
 }
 
-/** The outcome of the last action at `scope`, if any. */
+/** The outcome of the last action at `scope`: errors stay until Dismiss; non-obvious results self-clear. */
 export function OutcomeNote({ dir, scope, children }: { dir: string; scope: string; children?: OrcaNode }) {
   const o = read(outcomes)[key(dir, scope)]
   if (!o) return null
@@ -261,14 +307,9 @@ export function OutcomeNote({ dir, scope, children }: { dir: string; scope: stri
       </ErrorCallout>
     )
   return (
-    <Callout tone="success">
-      <Row justify="between" align="center">
-        <Text size="sm">{o.text}</Text>
-        <Button variant="ghost" size="xs" onPress={() => setOutcome(dir, scope, null)}>
-          Dismiss
-        </Button>
-      </Row>
-    </Callout>
+    <Box border radius="sm" paddingX="sm" paddingY="xs" background="muted">
+      <Text size="sm">{o.text}</Text>
+    </Box>
   )
 }
 
@@ -495,7 +536,7 @@ function IssueSection({ board, task, slug }: { board: BoardData; task: TaskDetai
   const submit = (value: string) => {
     if (value.trim() === '') return
     const action = linkWith(value)
-    void submitForm(dir, form, action, (a) => setOutcome(dir, scope, { ok: true, text: describeResult(a.result, action) }))
+    void submitForm(dir, form, action, (a) => setResultOutcome(dir, scope, a.result, action))
   }
   return (
     <Stack gap="xs">
@@ -741,7 +782,7 @@ function DeleteConfirm({ board, task }: { board: BoardData; task: TaskDetail }) 
                 set(confirming, null)
                 if (!a.ok) return
                 setOutcome(board.dir, `task:${task.id}`, null)
-                setOutcome(board.dir, 'board', { ok: true, text: describeResult(a.result) })
+                setResultOutcome(board.dir, 'board', a.result)
                 openScreen(board.dir, null)
               })
             }
@@ -805,8 +846,11 @@ export function NewTaskForm({ board, group }: { board: BoardData; group?: string
             submitForm(dir, 'new-task', { kind: 'create', group: v.group, title: v.title, description: v.description, ...(v.issue.trim() ? { issue: v.issue } : {}), noReview: !review }, (a) => {
               if (a.result.task) {
                 openTask(a.board ?? board, a.result.task)
-                setOutcome(dir, `task:${a.result.task}`, { ok: true, text: describeResult(a.result) })
-              } else openScreen(dir, null)
+                setResultOutcome(dir, `task:${a.result.task}`, a.result)
+              } else {
+                openScreen(dir, null)
+                setResultOutcome(dir, 'board', a.result)
+              }
             })
           }
         >
@@ -844,7 +888,7 @@ export function NewGroupForm({ board }: { board: BoardData }) {
           onPress={() =>
             submitForm(dir, 'new-group', { kind: 'group-add', name: v.name, prefix: v.prefix, description: v.description }, (a) => {
               openScreen(dir, null)
-              setOutcome(dir, 'board', { ok: true, text: describeResult(a.result) })
+              setResultOutcome(dir, 'board', a.result)
             })
           }
         >
@@ -894,7 +938,7 @@ export function EditTaskForm({ board, id }: { board: BoardData; id: string }) {
           onPress={() =>
             submitForm(dir, form, change, (a) => {
               openScreen(dir, { kind: 'task', id })
-              setOutcome(dir, `task:${id}`, { ok: true, text: describeResult(a.result) })
+              setResultOutcome(dir, `task:${id}`, a.result)
             })
           }
         >
@@ -908,7 +952,7 @@ export function EditTaskForm({ board, id }: { board: BoardData; id: string }) {
   )
 }
 
-/** Where the board shows a whole-board outcome (a new group, a deleted task). */
+/** Where the board shows a whole-board outcome (a new group, unblocked tasks after delete, or a board-row error). */
 export function BoardOutcome({ dir }: { dir: string }) {
   return <OutcomeNote dir={dir} scope="board" />
 }

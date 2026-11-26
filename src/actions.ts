@@ -178,68 +178,39 @@ export function issueRef(issue: IssueLink): string {
 }
 
 /**
- * One sentence saying what an action did, from Dispatch's result: `Started DE-01 (ready → doing).`
+ * A short message for a result the board does not show at a glance, or null for routine actions
+ * whose change is already visible on screen (ADR 0008):
+ * - tasks the action unblocked (`Now ready: …`), excluding direct target(s) that became ready;
+ * - no-ops (`changed: false`, or `group_ready` with no targets);
+ * - a newly added group (`Added group …`), since empty groups are omitted from the board list and
+ *   Dispatch may have chosen the prefix.
  * `sent` is the action the panel asked for: Dispatch names every `task edit` `task_edit`, so only
- * the request tells a link from a title change.
+ * the request tells an issue no-op from another edit.
  */
-export function describeResult(r: ActionResult, sent?: TaskAction): string {
+export function describeResult(r: ActionResult, sent?: TaskAction): string | null {
+  const parts: string[] = []
   if (sent?.kind === 'link-issue') {
-    const ref = r.issue ? issueRef(r.issue) : 'the issue'
-    return r.changed ? `Linked ${r.task ?? sent.id} to ${ref}.` : `${r.task ?? sent.id} already links ${ref}. Nothing changed.`
+    if (!r.changed) {
+      const ref = r.issue ? issueRef(r.issue) : 'the issue'
+      parts.push(`${r.task ?? sent.id} already links ${ref}. Nothing changed.`)
+    }
+  } else if (sent?.kind === 'unlink-issue') {
+    if (!r.changed) parts.push(`${r.task ?? sent.id} has no linked issue. Nothing changed.`)
+  } else if (r.action === 'group_ready') {
+    if (!r.changed || r.targets.length === 0) parts.push(`Nothing to ready in ${r.group ?? 'the group'}.`)
+  } else if (r.action === 'group_add') {
+    parts.push(r.changed ? (r.group ? `Added group ${r.group}.` : 'Added group.') : 'Nothing changed.')
+  } else if (!r.changed) {
+    parts.push('Nothing changed.')
   }
-  if (sent?.kind === 'unlink-issue')
-    return r.changed ? `Unlinked the issue from ${r.task ?? sent.id}.` : `${r.task ?? sent.id} has no linked issue. Nothing changed.`
-  const move = r.previousState && r.newState && r.previousState !== r.newState ? ` (${r.previousState} → ${r.newState})` : ''
-  const task = r.task ?? ''
-  let text: string
-  switch (r.action) {
-    case 'ready':
-      text = `Readied ${task || plural(r.targets.length, 'task')}${move}.`
-      break
-    case 'start':
-      text = `Started ${task}${move}.`
-      break
-    case 'finish':
-      text = `Finished ${task}${move}.${r.reviewRequired ? ' It waits for review.' : ''}`
-      break
-    case 'review':
-      text = `Accepted ${task}${move}.`
-      break
-    case 'unassign':
-      text = `Unassigned ${task}${r.previousAssignee ? ` from ${r.previousAssignee}` : ''}${move}.`
-      break
-    case 'task_add':
-      text = `Created ${task}${r.newState ? ` (${r.newState})` : ''}${r.issue ? `, linked to ${issueRef(r.issue)}` : ''}.`
-      break
-    case 'task_edit':
-      text = `Saved ${task}.`
-      break
-    case 'task_move':
-      text = `Moved ${task}${r.fromGroup && r.toGroup ? ` from ${r.fromGroup} to ${r.toGroup}` : ''}.`
-      break
-    case 'task_delete':
-      text = `Deleted ${task}${r.force ? ' and removed it from its dependents' : ''}.`
-      break
-    case 'dependency_add':
-      text = `${task} now depends on ${dependencyOf(r)}${move}.`
-      break
-    case 'dependency_remove':
-      text = `${task} no longer depends on ${dependencyOf(r)}${move}.`
-      break
-    case 'group_add':
-      text = `Added group ${r.group ?? ''}.`
-      break
-    case 'group_ready':
-      text = r.targets.length > 0 ? `Readied ${plural(r.targets.length, 'task')} in ${r.group ?? 'the group'}.` : `Nothing to ready in ${r.group ?? 'the group'}.`
-      break
-    default:
-      text = `Done: ${r.action}${task ? ` ${task}` : ''}.`
-  }
-  if (!r.changed && r.action !== 'group_ready') text += ' Nothing changed.'
-  // A target that became ready is already said (`→ ready`); name only the others it unblocked.
-  const ready = r.newlyReady.filter((t) => !(t === r.task && r.newState === 'ready'))
-  if (ready.length > 0) text += ` Now ready: ${ready.join(', ')}.`
-  return text.replace(/\s+/g, ' ').trim()
+  // Targets that became ready themselves (`ready`, `unassign`, `dep_remove`, `group_ready`) are
+  // visible in place; name only the other tasks the action unblocked.
+  const directReady = new Set(r.targets.filter((t) => t.newState === 'ready').map((t) => t.task))
+  if (r.task && r.newState === 'ready') directReady.add(r.task)
+  const ready = r.newlyReady.filter((t) => !directReady.has(t))
+  if (ready.length > 0) parts.push(`Now ready: ${ready.join(', ')}.`)
+  if (parts.length === 0) return null
+  return parts.join(' ').replace(/\s+/g, ' ').trim()
 }
 
 /** A short title for an action error, by code. */
@@ -295,14 +266,6 @@ export function actionErrorTitle(code: string): string {
     default:
       return 'Dispatch refused'
   }
-}
-
-function dependencyOf(r: ActionResult): string {
-  return r.dependency ?? 'it'
-}
-
-function plural(n: number, one: string): string {
-  return `${n} ${n === 1 ? one : `${one}s`}`
 }
 
 function str(v: unknown): string | null {
