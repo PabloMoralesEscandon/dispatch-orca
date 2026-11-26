@@ -33,7 +33,7 @@ panel in the right sidebar and bind a board (below).
 
 | Grant | What it is used for |
 |---|---|
-| `trusted-worker` execution | The worker is a separate Node.js process on the Orca host, with **your user account's access to that machine**. It needs that to run `dispatch`, `orca` and `git` ([ADR 0001](docs/adr/0001-cli-backed-architecture.md)). |
+| `trusted-worker` execution | The worker is a separate Node.js process on the Orca host, with **your user account's access to that machine**. It needs that to run `dispatch`, `orca`, `git` and, for the Setup check only, `gh --version` and `gh auth status` ([ADR 0001](docs/adr/0001-cli-backed-architecture.md)). |
 | `settings:own` | Reads the Boards and binary settings; Create board adds a Boards line. |
 | `storage:own` | Keeps each agent run's terminal with its task, for DO-08 ([ADR 0010](docs/adr/0010-run-with-agent.md)). |
 | `workspace:read` | The focused workspace's name, branch and terminals, to find its repo ([ADR 0005](docs/adr/0005-board-binding.md)), and workspace created/removed events. |
@@ -147,6 +147,7 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/setup-dispatch.ts` | Setup check of the dispatch binary: where it is, its version, and probes for JSON reads and mutations, `workspace adopt` and issue links. |
 | `src/setup-doctor.ts` | Setup check of board health: the warnings of `dispatch doctor --json` (the text report on older builds), plus a missing CLAUDE.md. |
 | `src/orca-cli.ts` | Runs `orca … --json`; resolves the binary from the app bundle. |
+| `src/setup-cli.ts` | Setup check of the orca CLI (setting, bundled or PATH; its version) and gh (installed, logged in; which issue features need it). |
 | `src/resolve.ts` | Focused workspace → Orca repo. |
 | `src/bindings.ts` | Parses and edits the Boards setting. |
 | `src/run.ts` | The child-process runner both use. |
@@ -155,6 +156,7 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/fixtures-actions.ts` | Recorded mutation results and errors (Dispatch#10 build), and the old build's refusals. |
 | `src/fixtures-issues.ts` | Recorded issue link, unlink and refusal output (Dispatch#1 build), and the old build's refusals. |
 | `src/fixtures-run.ts` | Recorded `workspace adopt`/`start`/`unassign`/`workspace remove` and orca worktree, reference, agent launch and terminal output. |
+| `src/fixtures-setup-cli.ts` | Recorded `orca --version`, `gh --version` and `gh auth status` output (logged in, logged out, bad token). |
 | `src/fixtures-setup.ts` | Recorded Setup probe output from five Dispatch builds, from before JSON output to master. |
 | `src/fixtures-doctor.ts` | Recorded `dispatch doctor` output: master boards (fresh, clean, missing or old instructions, no board) and a build before `doctor --json`. |
 | `src/test-stubs.ts` | Test sandboxes: a temp directory with copies of the `test/bin` stubs. |
