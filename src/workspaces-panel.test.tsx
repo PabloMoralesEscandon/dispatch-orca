@@ -1,0 +1,300 @@
+// Panel tests for the Workspaces tab (WS-01, DO-09): tab switching, lazy loading, rendering
+// branch, task state, dirty and exists indicators, other Orca worktrees, opening a task inspector,
+// empty/error/truncated states, and refreshing on board or Orca workspace events.
+import { afterEach, assert, mockHost, mount, test, type TestPanel } from 'orca/testing'
+import * as panel from './panel'
+import { parseTaskDetail } from './board.ts'
+import { LIST_RICH, SHOW_RICH, STATUS_RICH } from './fixtures-actions.ts'
+import { recordedBoard } from './fixtures.ts'
+import { ORCA_WORKTREES_MIXED, WORKSPACE_LIST_MIXED, WS_REPO_ID } from './fixtures-workspaces.ts'
+import type { BoardData, BoardView, DispatchWorkspace, OrcaWorktree, TaskDetail, WorkspaceEntry, WorkspacesAnswer, WorkspacesData } from './protocol.ts'
+import { pairWorkspaces, parseDispatchWorkspace, parseOrcaWorktree, sortWorkspaceEntries } from './workspaces.ts'
+
+let view: TestPanel | undefined
+afterEach(() => view?.unmount())
+
+const DIR = '/work/board'
+const REPO = { id: WS_REPO_ID, name: 'dispatch-orca', path: '/work/board/repo', slug: 'PabloMoralesEscandon/dispatch-orca' }
+const BOARD = recordedBoard(LIST_RICH, STATUS_RICH, DIR, 'stamp-1')
+const bound = (board: BoardData = BOARD): BoardView => ({
+  state: 'bound',
+  repo: REPO,
+  board,
+  source: 'setting',
+  mismatch: null,
+  problems: []
+})
+
+const shows = (text: string) => JSON.stringify(view?.tree()).includes(JSON.stringify(text))
+const showsPart = (part: string) => JSON.stringify(view?.tree()).includes(part)
+const rowText = (id: string) => view?.findAll({ type: 'Box' }).find((b) => b.text.startsWith(`${id} `))?.text ?? ''
+
+function sampleData(overrides: Partial<WorkspacesData> = {}): WorkspacesData {
+  const ws = WORKSPACE_LIST_MIXED.workspaces
+    .map((w) => parseDispatchWorkspace(w, DIR))
+    .filter((w): w is DispatchWorkspace => w !== null)
+  const wts = ORCA_WORKTREES_MIXED.map(parseOrcaWorktree).filter((w): w is OrcaWorktree => w !== null && w.repoId === WS_REPO_ID)
+  const { pairs, otherWorktrees } = pairWorkspaces(ws, wts)
+  const statusById: Record<string, WorkspaceEntry['status']> = {
+    'DE-01': { exists: true, dirty: false, dirtyFiles: 0 },
+    'DE-02': { exists: true, dirty: true, dirtyFiles: 2 },
+    'DE-03': { exists: true, dirty: false, dirtyFiles: 0 },
+    'DE-04': { exists: true, dirty: null, dirtyFiles: null },
+    'DE-05': { exists: false, dirty: null, dirtyFiles: null },
+    'DO-01': { exists: true, dirty: true, dirtyFiles: 1 }
+  }
+  const entries = sortWorkspaceEntries(
+    pairs.map((p) => ({ ...p, status: statusById[p.workspace.id] ?? { exists: false, dirty: null, dirtyFiles: null } }))
+  )
+  return {
+    dir: DIR,
+    repoId: WS_REPO_ID,
+    entries,
+    otherWorktrees: otherWorktrees.map((worktree) => ({ worktree, status: { exists: true, dirty: false, dirtyFiles: 0 } })),
+    orcaTruncated: false,
+    stamp: 'stamp-1',
+    ...overrides
+  }
+}
+
+async function mountBoard(
+  wsAnswer: () => WorkspacesAnswer = () => ({ ok: true, data: sampleData() }),
+  { persisted, board = BOARD }: { persisted?: Record<string, unknown>; board?: BoardData } = {}
+) {
+  let wsCalls = 0
+  let boardCalls = 0
+  let showCalls = 0
+  const host = mockHost({
+    requests: {
+      'board.current': () => {
+        boardCalls++
+        return bound(board)
+      },
+      'workspaces.list': () => {
+        wsCalls++
+        return wsAnswer()
+      },
+      'task.show': () => {
+        showCalls++
+        return { ok: true, task: parseTaskDetail(SHOW_RICH.tasks[0]) as TaskDetail, stamp: 'stamp-1' }
+      }
+    }
+  })
+  view = await mount(panel, { host, ...(persisted ? { persisted: { plugin: persisted } } : {}) })
+  await view.emit('workspace.changed', { context: { displayName: 'main', branch: 'main', terminals: [] } })
+  return {
+    wsCalls: () => wsCalls,
+    boardCalls: () => boardCalls,
+    showCalls: () => showCalls
+  }
+}
+
+test('the Tasks tab does not request workspaces until Workspaces is selected', async () => {
+  const counts = await mountBoard()
+  assert.equal(view?.valueOf({ type: 'Tabs', label: 'Board views' }), 'tasks')
+  assert.equal(counts.wsCalls(), 0, 'lazy: no workspaces.list on the Tasks tab')
+  await view?.emit('workspace.removed', { workspaceId: `${WS_REPO_ID}::/x`, kind: 'worktree', path: '/x' })
+  assert.equal(counts.wsCalls(), 0, 'Orca workspace events do not fetch while Tasks tab is active')
+
+  await view?.select({ type: 'Tabs', label: 'Board views' }, 'workspaces')
+  assert.equal(counts.wsCalls(), 1)
+  assert.equal(view?.persisted.plugin.boardTab, 'workspaces')
+  assert.deepEqual(view?.errors, [])
+  assert.deepEqual(view?.warnings, [])
+  assert.deepEqual(view?.refusals, [])
+})
+
+test('Workspaces lists Dispatch workspaces next to their Orca worktrees with branch, state, dirty and exists', async () => {
+  await mountBoard(() => ({ ok: true, data: sampleData() }), { persisted: { boardTab: 'workspaces' } })
+  assert.ok(shows('6 workspaces'))
+  assert.ok(shows('4 in Orca'))
+  assert.ok(shows('2 dirty'))
+  assert.ok(shows('1 missing'))
+  assert.ok(shows('1 not in Orca'))
+  assert.ok(shows('1 other'))
+
+  // DE-01: matched, exists, clean, doing, linked to board task
+  assert.ok(rowText('DE-01').includes('doing'))
+  assert.ok(rowText('DE-01').includes('exists'))
+  assert.ok(rowText('DE-01').includes('clean'))
+  assert.ok(rowText('DE-01').includes('antigravity-DE-01'))
+  assert.ok(rowText('DE-01').includes('@antigravity'))
+
+  // DE-02: dirty (2), branch mismatch shows Orca branch + Dispatch branch warning
+  assert.ok(rowText('DE-02').includes('review'))
+  assert.ok(rowText('DE-02').includes('dirty (2)'))
+  assert.ok(rowText('DE-02').includes('hotfix-DE-02'))
+  assert.ok(rowText('DE-02').includes('(Dispatch: codex-DE-02)'))
+
+  // DE-03: sequence workspace
+  assert.ok(rowText('DE-03').includes('Sequence: DE-03 → DE-06'))
+
+  // DE-04: exists on disk, git status unknown
+  assert.ok(rowText('DE-04').includes('done'))
+  assert.ok(rowText('DE-04').includes('git status unknown'))
+
+  // DE-05: missing from disk and Orca
+  assert.ok(rowText('DE-05').includes('done'))
+  assert.ok(rowText('DE-05').includes('missing'))
+  assert.ok(rowText('DE-05').includes('No matching Orca worktree'))
+
+  // DO-01: exists on disk, not in Orca, dirty (1)
+  assert.ok(rowText('DO-01').includes('exists · not in Orca'))
+  assert.ok(rowText('DO-01').includes('dirty (1)'))
+
+  // Other Orca worktrees section
+  assert.ok(shows('Other Orca worktrees (1)'))
+  assert.ok(shows('manual-spike'))
+  assert.ok(shows('no Dispatch workspace'))
+
+  assert.deepEqual(view?.errors, [])
+  assert.deepEqual(view?.warnings, [])
+  assert.deepEqual(view?.refusals, [])
+})
+
+test('clicking a task title in Workspaces opens its inspector and Back returns to Workspaces', async () => {
+  const counts = await mountBoard(() => ({ ok: true, data: sampleData() }), { persisted: { boardTab: 'workspaces' } })
+  await view?.press({ type: 'Link', text: 'Task inspector' })
+  assert.equal(counts.showCalls(), 1)
+  assert.ok(view?.find({ type: 'Heading', text: 'DE-02 Task inspector' }))
+
+  await view?.press({ text: 'Back to board' })
+  assert.equal(view?.valueOf({ type: 'Tabs', label: 'Board views' }), 'workspaces')
+  assert.ok(shows('6 workspaces'))
+})
+
+test('empty, truncated and error states render clearly and Try again reloads', async () => {
+  let fail = true
+  const counts = await mountBoard(
+    () =>
+      fail
+        ? {
+            ok: false,
+            error: {
+              code: 'json_unsupported',
+              message: 'This dispatch does not print workspaces as JSON.',
+              command: 'dispatch workspace list --json'
+            }
+          }
+        : { ok: true, data: sampleData({ entries: [], otherWorktrees: [], orcaTruncated: true }) },
+    { persisted: { boardTab: 'workspaces' } }
+  )
+  assert.ok(shows('This dispatch cannot list workspaces as JSON'))
+  assert.ok(showsPart('dispatch workspace list --json'))
+
+  fail = false
+  await view?.press({ text: 'Try again' })
+  assert.equal(counts.wsCalls(), 2)
+  assert.ok(shows('No workspaces yet'))
+  assert.ok(shows('Orca returned a partial worktree list'))
+})
+
+test('Refresh, board.changed and same-repo Orca events reload Workspaces; foreign repos and busy refreshes do not break it', async () => {
+  let answer: WorkspacesAnswer = { ok: true, data: sampleData() }
+  let boardStamp = 'stamp-1'
+  let wsCalls = 0
+  const host = mockHost({
+    requests: {
+      'board.current': () => bound({ ...BOARD, stamp: boardStamp }),
+      'workspaces.list': () => {
+        wsCalls++
+        return answer
+      }
+    }
+  })
+  view = await mount(panel, { host, persisted: { plugin: { boardTab: 'workspaces' } } })
+  await view.emit('workspace.changed', { context: { displayName: 'main', branch: 'main', terminals: [] } })
+  assert.equal(wsCalls, 1)
+
+  await view.press({ label: 'Refresh' })
+  assert.equal(wsCalls, 2, 'header Refresh reloads workspaces too')
+
+  // Foreign repo events are ignored.
+  await view.emit('workspace.created', { workspaceId: 'other-repo::/w/new', kind: 'worktree', path: '/w/new', branch: 'new' })
+  await view.emit('workspace.removed', { workspaceId: 'other-repo::/w/new', kind: 'worktree', path: '/w/new' })
+  assert.equal(wsCalls, 2)
+
+  // Same-repo events reload.
+  await view.emit('workspace.created', { workspaceId: `${WS_REPO_ID}::/w/new`, kind: 'worktree', path: '/w/new', branch: 'new' })
+  assert.equal(wsCalls, 3)
+
+  await view.emit('workspace.removed', { workspaceId: `${WS_REPO_ID}::/w/new`, kind: 'worktree', path: '/w/new' })
+  assert.equal(wsCalls, 4)
+
+  // A disk change on the board reloads workspaces; a transient `busy` keeps existing workspaces on screen.
+  boardStamp = 'stamp-2'
+  answer = { ok: false, error: { code: 'busy', message: 'The board is being updated; retry shortly.' } }
+  await view.post('board.changed', { reason: 'disk', dir: DIR, stamp: 'stamp-2' })
+  assert.equal(wsCalls, 5)
+  assert.equal(shows('Board is busy'), false, 'keeps existing workspaces on transient busy during background reload')
+  assert.ok(shows('6 workspaces'))
+})
+
+test('Workspaces renders missing-on-disk, remote host and deleted-task entries clearly', async () => {
+  const wsMissingTask = parseDispatchWorkspace({
+    id: 'ZZ-99',
+    task_id: 'ZZ-99',
+    task_state: null,
+    actor: 'codex',
+    path: '/work/workspaces/repo/codex-ZZ-99',
+    branch: 'codex-ZZ-99'
+  })!
+  const wtMissingDisk = parseOrcaWorktree({
+    id: `${WS_REPO_ID}::/work/workspaces/repo/codex-ZZ-99`,
+    repoId: WS_REPO_ID,
+    hostId: 'local',
+    path: '/work/workspaces/repo/codex-ZZ-99',
+    branch: 'refs/heads/codex-ZZ-99',
+    displayName: 'codex-ZZ-99'
+  })!
+  const wsRemote = parseDispatchWorkspace({
+    id: 'DE-01',
+    task_id: 'DE-01',
+    task_state: 'doing',
+    actor: 'claude',
+    path: '/remote/claude-DE-01',
+    branch: 'claude-DE-01'
+  })!
+  const wtRemote = parseOrcaWorktree({
+    id: `${WS_REPO_ID}::/remote/claude-DE-01`,
+    repoId: WS_REPO_ID,
+    hostId: 'ssh:devbox',
+    path: '/remote/claude-DE-01',
+    branch: null,
+    displayName: 'claude-DE-01'
+  })!
+  const data: WorkspacesData = {
+    dir: DIR,
+    repoId: WS_REPO_ID,
+    entries: [
+      {
+        workspace: wsRemote,
+        worktree: wtRemote,
+        matchedBy: 'path',
+        branch: null,
+        path: wtRemote.path,
+        status: { exists: null, dirty: null, dirtyFiles: null }
+      },
+      {
+        workspace: wsMissingTask,
+        worktree: wtMissingDisk,
+        matchedBy: 'path',
+        branch: 'codex-ZZ-99',
+        path: wtMissingDisk.path,
+        status: { exists: false, dirty: null, dirtyFiles: null }
+      }
+    ],
+    otherWorktrees: [],
+    orcaTruncated: false,
+    stamp: 'stamp-1'
+  }
+  await mountBoard(() => ({ ok: true, data }), { persisted: { boardTab: 'workspaces' } })
+  assert.ok(rowText('DE-01').includes('remote (ssh:devbox)'))
+  assert.ok(rowText('DE-01').includes('(detached)'))
+  assert.ok(rowText('ZZ-99').includes('(task not on board)'))
+  assert.ok(rowText('ZZ-99').includes('task unknown'))
+  assert.ok(rowText('ZZ-99').includes('missing on disk'))
+  assert.deepEqual(view?.errors, [])
+  assert.deepEqual(view?.warnings, [])
+  assert.deepEqual(view?.refusals, [])
+})

@@ -2,9 +2,10 @@
 import { assert, test } from 'orca/testing'
 import { chmod, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { dispatchInit, dispatchListAll, dispatchStatus, runDispatch } from './dispatch.ts'
+import { dispatchInit, dispatchListAll, dispatchStatus, dispatchWorkspaceList, runDispatch } from './dispatch.ts'
 import { LIST_MIXED } from './fixtures.ts'
-import { dispatchMode, sandbox, writeBoard } from './test-stubs.ts'
+import { WORKSPACE_LIST_MIXED, WORKSPACE_LIST_RUNS } from './fixtures-workspaces.ts'
+import { answerWith, dispatchMode, sandbox, writeBoard } from './test-stubs.ts'
 
 test('status runs with --json in the board directory and parses the envelope', async () => {
   const box = await sandbox()
@@ -124,4 +125,56 @@ test('list all runs `list all --json` and keeps the task objects as printed', as
   await dispatchMode(box, 'garbage')
   const bad = await dispatchListAll({ bin: box.dispatch, cwd: work })
   assert.equal(!bad.ok && bad.error.code, 'bad_output')
+})
+
+test('workspace list runs `workspace list --json` and classifies old builds, locks and bad output', async () => {
+  const box = await sandbox()
+  const repo = await box.dir('work', 'repo')
+  const work = path.dirname(repo)
+  await writeBoard(work, repo)
+
+  const empty = await dispatchWorkspaceList({ bin: box.dispatch, cwd: work })
+  assert.ok(empty.ok)
+  assert.deepEqual(empty.value.workspaces, [])
+
+  await answerWith(work, 'workspace_list', WORKSPACE_LIST_RUNS.mixed)
+  const mixed = await dispatchWorkspaceList({ bin: box.dispatch, cwd: work })
+  assert.ok(mixed.ok)
+  assert.equal(mixed.value.command, 'workspace list')
+  assert.equal(mixed.value.summary.total, 6)
+  assert.equal(mixed.value.workspaces.length, WORKSPACE_LIST_MIXED.workspaces.length)
+
+  await answerWith(work, 'workspace_list', WORKSPACE_LIST_RUNS.old_usage)
+  const old = await dispatchWorkspaceList({ bin: box.dispatch, cwd: work })
+  assert.equal(!old.ok && old.error.code, 'json_unsupported')
+
+  await answerWith(work, 'workspace_list', WORKSPACE_LIST_RUNS.locked_json)
+  const locked = await dispatchWorkspaceList({ bin: box.dispatch, cwd: work })
+  assert.equal(!locked.ok && locked.error.code, 'busy')
+
+  const emptyDir = await box.dir('no-board')
+  const noBoard = await dispatchWorkspaceList({ bin: box.dispatch, cwd: emptyDir })
+  assert.equal(!noBoard.ok && noBoard.error.code, 'no_board')
+
+  await answerWith(work, 'workspace_list', { code: 0, stdout: 'not json\n', stderr: '' })
+  const badJson = await dispatchWorkspaceList({ bin: box.dispatch, cwd: work })
+  assert.equal(!badJson.ok && badJson.error.code, 'bad_output')
+
+  await answerWith(work, 'workspace_list', {
+    code: 0,
+    stdout: JSON.stringify({ schema_version: 1, command: 'workspace list', board: { name: 'Dispatch', repo_path: repo } }),
+    stderr: ''
+  })
+  const missingList = await dispatchWorkspaceList({ bin: box.dispatch, cwd: work })
+  assert.equal(!missingList.ok && missingList.error.code, 'bad_output')
+
+  assert.deepEqual(await box.dispatchCalls(), [
+    `${work} | workspace list --json`,
+    `${work} | workspace list --json`,
+    `${work} | workspace list --json`,
+    `${work} | workspace list --json`,
+    `${emptyDir} | workspace list --json`,
+    `${work} | workspace list --json`,
+    `${work} | workspace list --json`
+  ])
 })

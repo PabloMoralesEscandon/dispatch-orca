@@ -338,6 +338,85 @@ export type SetupReport = {
   blocked: Partial<Record<SetupGate, string>>
 }
 
+/** One Dispatch workspace record, from `dispatch workspace list --json`. */
+export type DispatchWorkspace = {
+  id: string
+  taskId: string
+  /** Task's presentation state as Dispatch reported it, or null when absent (e.g. task gone). */
+  taskState: string | null
+  actor: string
+  path: string
+  branch: string
+  /** Workspace record state in Dispatch (`active`, `removed`, …). */
+  state: string
+  /** Sequence task ids when created or adopted with `--sequence`, else empty. */
+  sequenceTasks: string[]
+  reviewGate: string | null
+  adopted: boolean
+  /** External id such as `orca:<repoId>::<path>` or `orca:wt2:local:<instance>`, or null. */
+  externalId: string | null
+  /** Unix milliseconds, or null when unset. */
+  createdAt: number | null
+  updatedAt: number | null
+}
+
+/** One Orca worktree row, from `orca worktree list --repo id:<repoId> --json`. */
+export type OrcaWorktree = {
+  /** Orca worktree id (`<repoId>::<path>`). */
+  id: string
+  /** Orca identity key (`wt2:local:<instance>`), when Orca printed `identity.key`. */
+  identityKey: string | null
+  repoId: string
+  /** Execution host id (`local`, or a remote host id). */
+  hostId: string
+  path: string
+  /** Short branch name (`refs/heads/` stripped), or null for detached HEAD / unset. */
+  branch: string | null
+  displayName: string
+  isMainWorktree: boolean
+  isArchived: boolean
+  linkedIssue: number | null
+}
+
+/** Filesystem and Git check for a worktree path on the local host. */
+export type WorktreeStatus = {
+  /** Whether the directory still exists on disk; null when not checkable locally (remote host). */
+  exists: boolean | null
+  /** Whether `git status --porcelain` has changes; null when missing, remote, or not a git worktree. */
+  dirty: boolean | null
+  /** Number of changed/untracked lines from `git status --porcelain`, or null when `dirty` is null. */
+  dirtyFiles: number | null
+}
+
+/** One Dispatch workspace paired with its matching Orca worktree (if any) and local status. */
+export type WorkspaceEntry = {
+  workspace: DispatchWorkspace
+  worktree: OrcaWorktree | null
+  matchedBy: 'external-id' | 'path' | null
+  /** Live branch of the Orca worktree when matched (null if detached), else Dispatch's recorded branch. */
+  branch: string | null
+  /** Effective path: the Orca worktree's path when matched, else Dispatch's recorded path. */
+  path: string
+  status: WorktreeStatus
+}
+
+/** One non-main Orca worktree of this repo that has no matching Dispatch workspace record. */
+export type UnmatchedWorktree = {
+  worktree: OrcaWorktree
+  status: WorktreeStatus
+}
+
+export type WorkspacesData = {
+  dir: string
+  repoId: string
+  entries: WorkspaceEntry[]
+  otherWorktrees: UnmatchedWorktree[]
+  /** True when `orca worktree list` truncated its output, so unmatched entries may be incomplete. */
+  orcaTruncated: boolean
+  stamp: string | null
+}
+
+export type WorkspacesAnswer = { ok: true; data: WorkspacesData } | { ok: false; error: ViewError }
 export type BoardView =
   /** No workspace is focused. */
   | { state: 'no-workspace' }
@@ -402,6 +481,11 @@ declare module 'orca' {
      * changes; `force` (Refresh, Check again) runs them all again.
      */
     'setup.check': { input: { dir: string | null; force?: boolean }; output: SetupReport }
+    /**
+     * Dispatch workspaces in `dir` paired with Orca worktrees of `repoId`, with filesystem
+     * existence and git dirty status for each local worktree (WS-01, DO-09).
+     */
+    'workspaces.list': { input: { dir: string; repoId: string }; output: WorkspacesAnswer }
   }
   interface PluginPanelEvents {
     /**

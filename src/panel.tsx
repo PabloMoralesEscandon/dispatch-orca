@@ -26,6 +26,8 @@ import {
   set,
   Skeleton,
   Stack,
+  Tab,
+  Tabs,
   Text,
   type PanelContext
 } from 'orca'
@@ -50,12 +52,17 @@ import { BoardOutcome, clearOutcomeTimers, GroupActions, isActing, openIssue, op
 import type { BoardData, BoardView, StateCounts, TaskView, WorkspaceContext } from './protocol.ts'
 import { onRunProgress } from './run-panel.tsx'
 import { BlockedNote, blockedReason, checkSetup, SetupSection } from './setup-panel.tsx'
+import { abortWorkspaces, loadWorkspaces, syncWorkspaces, WorkspacesView } from './workspaces-panel.tsx'
+
+type BoardTab = 'tasks' | 'workspaces'
 
 /** The focused workspace; undefined until the first `workspace.changed`. */
 const context = atom<WorkspaceContext | null | undefined>(undefined)
 /** The worker's last answer; null while the first one is on its way. */
 const view = atom<BoardView | null>(null)
 const loading = atom(false)
+/** Active top-level tab on a bound board (`tasks` or `workspaces`). */
+const boardTab = atom<BoardTab>('boardTab', 'tasks', { persist: 'plugin' })
 /** The Create board directory as the person edits it, per repo id. */
 const drafts = atom<Record<string, string>>('dirDrafts', {}, { persist: 'plugin' })
 const creating = atom(false)
@@ -80,6 +87,16 @@ let seq = 0
 let inflight: AbortController | null = null
 /** A change on disk heard while an action ran: compared with the board the action answers. */
 let heardDuring: { stamp: string | null | undefined } | null = null
+
+function isWorkspacesTab(): boolean {
+  return read(boardTab) === 'workspaces'
+}
+
+function selectTab(v: BoundView, value: string): void {
+  const next: BoardTab = value === 'workspaces' ? 'workspaces' : 'tasks'
+  set(boardTab, next)
+  if (next === 'workspaces') void loadWorkspaces(v.board.dir, v.repo.id, v.board.stamp)
+}
 
 /**
  * Asks the worker for the board. `reuse` is a re-read of the same workspace after a change on
@@ -106,7 +123,10 @@ async function refresh({ reuse = false, retried = false, forceSetup = false }: {
       return
     }
     set(view, answer)
-    if (answer.state === 'bound') syncDetail(answer.board)
+    if (answer.state === 'bound') {
+      syncDetail(answer.board)
+      if (isWorkspacesTab() && !screenOf(answer.board.dir)) syncWorkspaces(answer.board, answer.repo.id, { force: !reuse })
+    }
     // A re-read of the same board keeps its Setup results; a new focus, a setting or Refresh asks
     // again (the worker answers from its cache unless forced).
     void checkSetup(setupDir(answer), { always: !reuse, force: forceSetup })
@@ -128,6 +148,7 @@ function applyBoard(board: BoardData | null): void {
   if (board && v?.state === 'bound' && v.board.dir === board.dir) {
     set(view, { ...v, board })
     syncDetail(board)
+    if (isWorkspacesTab()) syncWorkspaces(board, v.repo.id)
   }
   const heard = heardDuring
   heardDuring = null
@@ -200,6 +221,11 @@ function sameWorkspace(a: WorkspaceContext | null | undefined, b: WorkspaceConte
   return a.displayName === b.displayName && a.branch === b.branch
 }
 
+function eventMatchesRepo(workspaceId: string, repoId: string): boolean {
+  const sep = workspaceId.indexOf('::')
+  return sep <= 0 || workspaceId.slice(0, sep) === repoId
+}
+
 export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(
     // Fires once with the current context on subscribe, then on every focus or terminal change.
@@ -222,12 +248,38 @@ export function setup(ctx: PanelContext): void {
     })
   )
   clearOutcomeTimers()
-  ctx.subscriptions.push(plugin.on('run.progress', onRunProgress))
-  setActionHooks({ applied: applyBoard })
+  ctx.subscriptions.push(
+    plugin.on('run.progress', onRunProgress),
+    on('workspace.created', (event) => {
+      const v = read(view)
+      if (v?.state === 'bound' && isWorkspacesTab() && !screenOf(v.board.dir) && eventMatchesRepo(event.workspaceId, v.repo.id))
+        void loadWorkspaces(v.board.dir, v.repo.id, v.board.stamp, { background: true })
+    }),
+    on('workspace.removed', (event) => {
+      const v = read(view)
+      if (v?.state === 'bound' && isWorkspacesTab() && !screenOf(v.board.dir) && eventMatchesRepo(event.workspaceId, v.repo.id))
+        void loadWorkspaces(v.board.dir, v.repo.id, v.board.stamp, { background: true })
+    })
+  )
+  setActionHooks({
+    applied: applyBoard,
+    screenClosed: (dir) => {
+      const v = read(view)
+      if (v?.state === 'bound' && v.board.dir === dir && isWorkspacesTab()) syncWorkspaces(v.board, v.repo.id)
+    }
+  })
   const timer = setInterval(() => {
     if (read(ctx.visible)) void checkStamp()
   }, WATCH_INTERVAL_MS)
-  ctx.subscriptions.push({ dispose: () => clearInterval(timer) }, { dispose: clearOutcomeTimers })
+  ctx.subscriptions.push(
+    {
+      dispose: () => {
+        clearInterval(timer)
+        abortWorkspaces()
+      }
+    },
+    { dispose: clearOutcomeTimers }
+  )
 }
 
 /** The filters as the person set them for the board in `dir`. */
@@ -313,6 +365,7 @@ function Board({ v }: { v: BoundView }) {
   const board = v.board
   const filters = effectiveFilters(board, filtersFor(board.dir))
   const screen = screenOf(board.dir)
+  const tab: BoardTab = read(boardTab) === 'workspaces' ? 'workspaces' : 'tasks'
   return (
     <Stack gap="md">
       <Row justify="between" align="center">
@@ -325,7 +378,18 @@ function Board({ v }: { v: BoundView }) {
       <Text muted size="xs" truncate>
         {`${v.repo.slug ?? v.repo.name} · ${board.dir}`}
       </Text>
-      {screen ? <ScreenView board={board} screen={screen} slug={v.repo.slug} repoId={v.repo.id} /> : <BoardList v={v} filters={filters} />}
+      {screen ? (
+        <ScreenView board={board} screen={screen} slug={v.repo.slug} repoId={v.repo.id} />
+      ) : (
+        <Tabs label="Board views" value={tab} onChange={(value) => selectTab(v, value)}>
+          <Tab value="tasks" label="Tasks" icon="blocks">
+            <BoardList v={v} filters={filters} />
+          </Tab>
+          <Tab value="workspaces" label="Workspaces" icon="branch">
+            <WorkspacesView board={board} repo={v.repo} />
+          </Tab>
+        </Tabs>
+      )}
     </Stack>
   )
 }

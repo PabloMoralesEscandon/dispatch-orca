@@ -30,7 +30,7 @@ import {
   type OrcaNode
 } from 'orca'
 import { ACTION_LABELS, actionArgs, actionErrorTitle, describeResult, issueRef, offeredActions, requestError } from './actions.ts'
-import { acting, applied, isActing, scopeKey } from './acting.ts'
+import { acting, applied, isActing, scopeKey, screenClosed } from './acting.ts'
 import { issueLabel } from './filters.ts'
 import { RunSection } from './run-panel.tsx'
 import { BlockedNote, blockedReason } from './setup-panel.tsx'
@@ -111,6 +111,7 @@ export function openScreen(dir: string, screen: Screen | null): void {
   else delete all[dir]
   set(screens, all)
   set(confirming, null)
+  if (!screen) screenClosed(dir)
 }
 
 export function openTask(board: BoardData, id: string): void {

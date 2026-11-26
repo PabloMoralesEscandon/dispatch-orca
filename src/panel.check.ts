@@ -11,7 +11,9 @@ import { LIST_DONE, LIST_EMPTY, LIST_MIXED, recordedBoard, STATUS_DONE, STATUS_E
 import { LIST_ISSUE, RECORDED_ISSUES, SHOW_ISSUE, STATUS_ISSUE } from './fixtures-issues.ts'
 import { RUN_DISPATCH } from './fixtures-run.ts'
 import { DISPATCH_MISSING, recordedDispatch, recordedDoctor, recordedGh, recordedReport } from './fixtures-setup-report.ts'
-import type { BoardData, BoardView, SetupReport, TaskDetail } from './protocol.ts'
+import { ORCA_WORKTREES_MIXED, WORKSPACE_LIST_MIXED, WS_REPO_ID } from './fixtures-workspaces.ts'
+import type { BoardData, BoardView, DispatchWorkspace, OrcaWorktree, SetupReport, TaskDetail, WorkspacesData } from './protocol.ts'
+import { pairWorkspaces, parseDispatchWorkspace, parseOrcaWorktree, sortWorkspaceEntries } from './workspaces.ts'
 
 const repo = { id: 'repo-id', name: 'dispatch-orca', path: '/Users/me/orca/dispatch-orca', slug: 'PabloMoralesEscandon/dispatch-orca' }
 const focused = [
@@ -47,6 +49,33 @@ const runDoc = (name: string) => JSON.parse(RUN_DISPATCH[name].stdout) as { task
 const RUN_BOARD = recordedBoard(runDoc('list_all'), runDoc('status'), DIR)
 const RUN_READY = parseTaskDetail(runDoc('show_ready').tasks[0]) as TaskDetail
 const RUN_CHAIN = { ...(parseTaskDetail(runDoc('list_all').tasks.find((t) => t.id === 'DE-03')) as TaskDetail), state: 'ready', assignedTo: null, startedBy: null, workspace: null }
+
+/** Recorded workspaces paired with Orca worktrees for the Workspaces tab check scenario (WS-01). */
+const WS_DATA: WorkspacesData = (() => {
+  const ws = WORKSPACE_LIST_MIXED.workspaces
+    .map((w) => parseDispatchWorkspace(w, DIR))
+    .filter((w): w is DispatchWorkspace => w !== null)
+  const wts = ORCA_WORKTREES_MIXED.map(parseOrcaWorktree).filter((w): w is OrcaWorktree => w !== null && w.repoId === WS_REPO_ID)
+  const { pairs, otherWorktrees } = pairWorkspaces(ws, wts)
+  const statuses: Record<string, { exists: boolean | null; dirty: boolean | null; dirtyFiles: number | null }> = {
+    'DE-01': { exists: true, dirty: false, dirtyFiles: 0 },
+    'DE-02': { exists: true, dirty: true, dirtyFiles: 2 },
+    'DE-03': { exists: true, dirty: false, dirtyFiles: 0 },
+    'DE-04': { exists: true, dirty: false, dirtyFiles: 0 },
+    'DE-05': { exists: false, dirty: null, dirtyFiles: null },
+    'DO-01': { exists: true, dirty: true, dirtyFiles: 1 }
+  }
+  return {
+    dir: DIR,
+    repoId: repo.id,
+    entries: sortWorkspaceEntries(
+      pairs.map((p) => ({ ...p, status: statuses[p.workspace.id] ?? { exists: false, dirty: null, dirtyFiles: null } }))
+    ),
+    otherWorktrees: otherWorktrees.map((worktree) => ({ worktree, status: { exists: true, dirty: false, dirtyFiles: 0 } })),
+    orcaTruncated: false,
+    stamp: 'stamp-1'
+  }
+})()
 
 /** Answers `setup.check` with `report` (all passing by default) where a scenario does not. */
 const withSetup = (scenarios: Record<string, CheckScenario>, report: SetupReport = recordedReport()): Record<string, CheckScenario> =>
@@ -192,6 +221,15 @@ export default defineCheck(withSetup({
     requests: {
       'board.current': () => bound(RUN_BOARD),
       'task.show': () => ({ ok: true, task: RUN_CHAIN, stamp: 'stamp-1' })
+    }
+  },
+  /** Workspaces tab (WS-01): Dispatch workspaces paired with Orca worktrees, dirty/clean/missing states and other worktrees. */
+  workspaces: {
+    events: focused,
+    persisted: { plugin: { boardTab: 'workspaces' } },
+    requests: {
+      'board.current': () => bound(RICH),
+      'workspaces.list': () => ({ ok: true, data: WS_DATA })
     }
   },
   unbound: {
