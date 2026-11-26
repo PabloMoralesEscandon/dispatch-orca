@@ -723,6 +723,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const queue = [...jobs.entries()]
     const workers = Array.from({ length: Math.min(WORKTREE_PROBE_CONCURRENCY, queue.length) }, async () => {
       for (;;) {
+        if (signal?.aborted) return
         const next = queue.shift()
         if (!next) return
         const [k, job] = next

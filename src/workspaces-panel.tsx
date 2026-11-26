@@ -21,12 +21,23 @@ type WorkspacesState = {
 
 const state = atom<WorkspacesState | null>('workspacesState', null)
 
+const BUSY_RETRY_MS = 1_000
+
 let wsSeq = 0
 let wsInflight: AbortController | null = null
+let wsBusyTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearBusyTimer(): void {
+  if (wsBusyTimer !== null) {
+    clearTimeout(wsBusyTimer)
+    wsBusyTimer = null
+  }
+}
 
 /** Stops any in-flight `workspaces.list` request when the panel unmounts. */
 export function abortWorkspaces(): void {
   wsSeq++
+  clearBusyTimer()
   wsInflight?.abort()
   wsInflight = null
 }
@@ -38,13 +49,27 @@ export function abortWorkspaces(): void {
 export function syncWorkspaces(board: BoardData | null, repoId: string, { force = false }: { force?: boolean } = {}): void {
   if (!board) return
   const current = read(state)
-  if (!force && current && current.dir === board.dir && current.repoId === repoId && current.stamp === board.stamp && current.status !== 'error')
+  if (
+    !force &&
+    current &&
+    current.dir === board.dir &&
+    current.repoId === repoId &&
+    board.stamp !== null &&
+    current.stamp === board.stamp &&
+    current.status !== 'error'
+  )
     return
-  void loadWorkspaces(board.dir, repoId, board.stamp)
+  void loadWorkspaces(board.dir, repoId, board.stamp, { background: !force })
 }
 
-export async function loadWorkspaces(dir: string, repoId: string, stamp: string | null): Promise<void> {
+export async function loadWorkspaces(
+  dir: string,
+  repoId: string,
+  stamp: string | null,
+  { background = false, retried = false }: { background?: boolean; retried?: boolean } = {}
+): Promise<void> {
   const mine = ++wsSeq
+  clearBusyTimer()
   wsInflight?.abort()
   const controller = new AbortController()
   wsInflight = controller
@@ -54,6 +79,16 @@ export async function loadWorkspaces(dir: string, repoId: string, stamp: string 
   try {
     const answer = await plugin.request('workspaces.list', { dir, repoId }, { signal: controller.signal })
     if (mine !== wsSeq) return
+    if (!answer.ok && background && answer.error.code === 'busy' && keep) {
+      set(state, { dir, repoId, stamp: before?.stamp ?? stamp, status: 'ok', data: keep, error: null })
+      if (!retried) {
+        wsBusyTimer = setTimeout(() => {
+          wsBusyTimer = null
+          if (mine === wsSeq) void loadWorkspaces(dir, repoId, stamp, { background: true, retried: true })
+        }, BUSY_RETRY_MS)
+      }
+      return
+    }
     set(
       state,
       answer.ok

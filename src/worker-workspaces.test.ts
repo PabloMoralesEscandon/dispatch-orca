@@ -64,6 +64,8 @@ test('workspaces.list pairs Dispatch workspaces with Orca worktrees and probes e
   const wt3 = path.join(wt3Parent, 'claude-DE-03')
   const wtAdd = await runProcess('git', ['worktree', 'add', '-q', '-b', 'claude-DE-03', wt3], { cwd: repo, timeoutMs: 15_000 })
   assert.equal(wtAdd.kind === 'exit' && wtAdd.code, 0, 'git worktree add creates a real linked worktree')
+  // Modify a tracked file inside the linked worktree to verify tracked-file dirty detection too.
+  await writeFile(path.join(wt3, 'README.md'), 'repo modified in worktree\n')
   await initGitRepo(wtLocalOnly, { 'wip.txt': 'untracked\n' })
   await initGitRepo(wtManual)
 
@@ -100,7 +102,7 @@ test('workspaces.list pairs Dispatch workspaces with Orca worktrees and probes e
   assert.equal(byId.get('DE-02')?.branch, 'hotfix-DE-02')
   assert.equal(byId.get('DE-02')?.workspace.branch, 'codex-DE-02')
 
-  assert.deepEqual(byId.get('DE-03')?.status, { exists: true, dirty: false, dirtyFiles: 0 })
+  assert.deepEqual(byId.get('DE-03')?.status, { exists: true, dirty: true, dirtyFiles: 1 })
   assert.equal(byId.get('DE-03')?.matchedBy, 'external-id')
   assert.deepEqual(byId.get('DE-03')?.workspace.sequenceTasks, ['DE-03', 'DE-06'])
 

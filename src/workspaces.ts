@@ -119,7 +119,8 @@ export function pairWorkspaces(
 
     const sel = externalWorktreeSelector(ws.externalId)
     if (sel) {
-      const hit = byId.get(sel) ?? byIdentity.get(sel) ?? null
+      const identitySel = sel.startsWith('identity:') ? sel.slice('identity:'.length) : sel
+      const hit = byId.get(sel) ?? byIdentity.get(sel) ?? byIdentity.get(identitySel) ?? null
       if (hit) {
         worktree = hit
         matchedBy = 'external-id'

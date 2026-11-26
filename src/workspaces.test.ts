@@ -133,6 +133,27 @@ test('pairWorkspaces handles custom path normalizer (symlinks) and detached HEAD
   assert.equal(pairs[0].worktree?.path, '/private/var/wt/de-01')
   assert.equal(pairs[0].branch, null, 'detached live worktree shows null rather than stale Dispatch branch')
   assert.deepEqual(otherWorktrees, [])
+
+  const wsIdentity = parseDispatchWorkspace({
+    id: 'DE-02',
+    task_id: 'DE-02',
+    task_state: 'doing',
+    actor: 'claude',
+    path: '/other/path',
+    branch: 'b',
+    external_id: 'orca:identity:wt2:local:9999'
+  })!
+  const wtIdentity = parseOrcaWorktree({
+    id: 'r::/real/path',
+    identity: { key: 'wt2:local:9999' },
+    repoId: 'r',
+    path: '/real/path',
+    branch: 'refs/heads/b',
+    displayName: 'b'
+  })!
+  const matchedIdentity = pairWorkspaces([wsIdentity], [wtIdentity])
+  assert.equal(matchedIdentity.pairs[0].matchedBy, 'external-id')
+  assert.equal(matchedIdentity.pairs[0].worktree?.path, '/real/path')
 })
 
 test('sortWorkspaceEntries puts doing, then review, then other active, then done, stably', () => {

@@ -189,16 +189,112 @@ test('empty, truncated and error states render clearly and Try again reloads', a
   assert.ok(shows('Orca returned a partial worktree list'))
 })
 
-test('Refresh and Orca workspace events reload Workspaces when active', async () => {
-  const counts = await mountBoard(() => ({ ok: true, data: sampleData() }), { persisted: { boardTab: 'workspaces' } })
-  assert.equal(counts.wsCalls(), 1)
+test('Refresh, board.changed and same-repo Orca events reload Workspaces; foreign repos and busy refreshes do not break it', async () => {
+  let answer: WorkspacesAnswer = { ok: true, data: sampleData() }
+  let boardStamp = 'stamp-1'
+  let wsCalls = 0
+  const host = mockHost({
+    requests: {
+      'board.current': () => bound({ ...BOARD, stamp: boardStamp }),
+      'workspaces.list': () => {
+        wsCalls++
+        return answer
+      }
+    }
+  })
+  view = await mount(panel, { host, persisted: { plugin: { boardTab: 'workspaces' } } })
+  await view.emit('workspace.changed', { context: { displayName: 'main', branch: 'main', terminals: [] } })
+  assert.equal(wsCalls, 1)
 
-  await view?.press({ label: 'Refresh' })
-  assert.equal(counts.wsCalls(), 2, 'header Refresh reloads workspaces too')
+  await view.press({ label: 'Refresh' })
+  assert.equal(wsCalls, 2, 'header Refresh reloads workspaces too')
 
-  await view?.emit('workspace.created', { workspaceId: `${WS_REPO_ID}::/w/new`, kind: 'worktree', path: '/w/new', branch: 'new' })
-  assert.equal(counts.wsCalls(), 3)
+  // Foreign repo events are ignored.
+  await view.emit('workspace.created', { workspaceId: 'other-repo::/w/new', kind: 'worktree', path: '/w/new', branch: 'new' })
+  await view.emit('workspace.removed', { workspaceId: 'other-repo::/w/new', kind: 'worktree', path: '/w/new' })
+  assert.equal(wsCalls, 2)
 
-  await view?.emit('workspace.removed', { workspaceId: `${WS_REPO_ID}::/w/new`, kind: 'worktree', path: '/w/new' })
-  assert.equal(counts.wsCalls(), 4)
+  // Same-repo events reload.
+  await view.emit('workspace.created', { workspaceId: `${WS_REPO_ID}::/w/new`, kind: 'worktree', path: '/w/new', branch: 'new' })
+  assert.equal(wsCalls, 3)
+
+  await view.emit('workspace.removed', { workspaceId: `${WS_REPO_ID}::/w/new`, kind: 'worktree', path: '/w/new' })
+  assert.equal(wsCalls, 4)
+
+  // A disk change on the board reloads workspaces; a transient `busy` keeps existing workspaces on screen.
+  boardStamp = 'stamp-2'
+  answer = { ok: false, error: { code: 'busy', message: 'The board is being updated; retry shortly.' } }
+  await view.post('board.changed', { reason: 'disk', dir: DIR, stamp: 'stamp-2' })
+  assert.equal(wsCalls, 5)
+  assert.equal(shows('Board is busy'), false, 'keeps existing workspaces on transient busy during background reload')
+  assert.ok(shows('6 workspaces'))
+})
+
+test('Workspaces renders missing-on-disk, remote host and deleted-task entries clearly', async () => {
+  const wsMissingTask = parseDispatchWorkspace({
+    id: 'ZZ-99',
+    task_id: 'ZZ-99',
+    task_state: null,
+    actor: 'codex',
+    path: '/work/workspaces/repo/codex-ZZ-99',
+    branch: 'codex-ZZ-99'
+  })!
+  const wtMissingDisk = parseOrcaWorktree({
+    id: `${WS_REPO_ID}::/work/workspaces/repo/codex-ZZ-99`,
+    repoId: WS_REPO_ID,
+    hostId: 'local',
+    path: '/work/workspaces/repo/codex-ZZ-99',
+    branch: 'refs/heads/codex-ZZ-99',
+    displayName: 'codex-ZZ-99'
+  })!
+  const wsRemote = parseDispatchWorkspace({
+    id: 'DE-01',
+    task_id: 'DE-01',
+    task_state: 'doing',
+    actor: 'claude',
+    path: '/remote/claude-DE-01',
+    branch: 'claude-DE-01'
+  })!
+  const wtRemote = parseOrcaWorktree({
+    id: `${WS_REPO_ID}::/remote/claude-DE-01`,
+    repoId: WS_REPO_ID,
+    hostId: 'ssh:devbox',
+    path: '/remote/claude-DE-01',
+    branch: null,
+    displayName: 'claude-DE-01'
+  })!
+  const data: WorkspacesData = {
+    dir: DIR,
+    repoId: WS_REPO_ID,
+    entries: [
+      {
+        workspace: wsRemote,
+        worktree: wtRemote,
+        matchedBy: 'path',
+        branch: null,
+        path: wtRemote.path,
+        status: { exists: null, dirty: null, dirtyFiles: null }
+      },
+      {
+        workspace: wsMissingTask,
+        worktree: wtMissingDisk,
+        matchedBy: 'path',
+        branch: 'codex-ZZ-99',
+        path: wtMissingDisk.path,
+        status: { exists: false, dirty: null, dirtyFiles: null }
+      }
+    ],
+    otherWorktrees: [],
+    orcaTruncated: false,
+    stamp: 'stamp-1'
+  }
+  await mountBoard(() => ({ ok: true, data }), { persisted: { boardTab: 'workspaces' } })
+  assert.ok(rowText('DE-01').includes('remote (ssh:devbox)'))
+  assert.ok(rowText('DE-01').includes('(detached)'))
+  assert.ok(rowText('ZZ-99').includes('(task not on board)'))
+  assert.ok(rowText('ZZ-99').includes('task unknown'))
+  assert.ok(rowText('ZZ-99').includes('missing on disk'))
+  assert.deepEqual(view?.errors, [])
+  assert.deepEqual(view?.warnings, [])
+  assert.deepEqual(view?.refusals, [])
 })

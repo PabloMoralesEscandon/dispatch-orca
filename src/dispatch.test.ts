@@ -152,9 +152,28 @@ test('workspace list runs `workspace list --json` and classifies old builds, loc
   const locked = await dispatchWorkspaceList({ bin: box.dispatch, cwd: work })
   assert.equal(!locked.ok && locked.error.code, 'busy')
 
+  const emptyDir = await box.dir('no-board')
+  const noBoard = await dispatchWorkspaceList({ bin: box.dispatch, cwd: emptyDir })
+  assert.equal(!noBoard.ok && noBoard.error.code, 'no_board')
+
+  await answerWith(work, 'workspace_list', { code: 0, stdout: 'not json\n', stderr: '' })
+  const badJson = await dispatchWorkspaceList({ bin: box.dispatch, cwd: work })
+  assert.equal(!badJson.ok && badJson.error.code, 'bad_output')
+
+  await answerWith(work, 'workspace_list', {
+    code: 0,
+    stdout: JSON.stringify({ schema_version: 1, command: 'workspace list', board: { name: 'Dispatch', repo_path: repo } }),
+    stderr: ''
+  })
+  const missingList = await dispatchWorkspaceList({ bin: box.dispatch, cwd: work })
+  assert.equal(!missingList.ok && missingList.error.code, 'bad_output')
+
   assert.deepEqual(await box.dispatchCalls(), [
     `${work} | workspace list --json`,
     `${work} | workspace list --json`,
+    `${work} | workspace list --json`,
+    `${work} | workspace list --json`,
+    `${emptyDir} | workspace list --json`,
     `${work} | workspace list --json`,
     `${work} | workspace list --json`
   ])

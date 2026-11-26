@@ -221,6 +221,11 @@ function sameWorkspace(a: WorkspaceContext | null | undefined, b: WorkspaceConte
   return a.displayName === b.displayName && a.branch === b.branch
 }
 
+function eventMatchesRepo(workspaceId: string, repoId: string): boolean {
+  const sep = workspaceId.indexOf('::')
+  return sep <= 0 || workspaceId.slice(0, sep) === repoId
+}
+
 export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(
     // Fires once with the current context on subscribe, then on every focus or terminal change.
@@ -245,15 +250,15 @@ export function setup(ctx: PanelContext): void {
   clearOutcomeTimers()
   ctx.subscriptions.push(
     plugin.on('run.progress', onRunProgress),
-    on('workspace.created', () => {
+    on('workspace.created', (event) => {
       const v = read(view)
-      if (v?.state === 'bound' && isWorkspacesTab() && !screenOf(v.board.dir))
-        void loadWorkspaces(v.board.dir, v.repo.id, v.board.stamp)
+      if (v?.state === 'bound' && isWorkspacesTab() && !screenOf(v.board.dir) && eventMatchesRepo(event.workspaceId, v.repo.id))
+        void loadWorkspaces(v.board.dir, v.repo.id, v.board.stamp, { background: true })
     }),
-    on('workspace.removed', () => {
+    on('workspace.removed', (event) => {
       const v = read(view)
-      if (v?.state === 'bound' && isWorkspacesTab() && !screenOf(v.board.dir))
-        void loadWorkspaces(v.board.dir, v.repo.id, v.board.stamp)
+      if (v?.state === 'bound' && isWorkspacesTab() && !screenOf(v.board.dir) && eventMatchesRepo(event.workspaceId, v.repo.id))
+        void loadWorkspaces(v.board.dir, v.repo.id, v.board.stamp, { background: true })
     })
   )
   setActionHooks({
