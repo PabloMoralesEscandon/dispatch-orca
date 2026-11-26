@@ -7,6 +7,7 @@ import * as workerMain from './worker.ts'
 import { PROGRESS_KEY, runStorageKey, type AgentStatusEvent } from './agent-events.ts'
 import { parseTaskDetail } from './board.ts'
 import { LIST_RICH, SHOW_RICH, STATUS_RICH } from './fixtures-actions.ts'
+import { recordedReport } from './fixtures-setup-report.ts'
 import { LIST_MIXED, recordedBoard, STATUS_MIXED } from './fixtures.ts'
 import type { AgentProgress, AgentRun, BoardData, BoardView, TaskDetail, TerminalSwitchAnswer } from './protocol.ts'
 import { sandbox } from './test-stubs.ts'
@@ -228,6 +229,109 @@ test('a failed terminal switch from a board row shows a dismissible error and cl
   assert.equal(shows('Could not open the terminal'), false)
 })
 
+test('a rejected terminal.switch request shows a dismissible terminal error, and null-hint workspaceRemoved leaves board rows clean', async () => {
+  const host = mockHost({
+    storage: {
+      [PROGRESS_KEY]: {
+        [runStorageKey(DIR, 'DE-01')]: makeProgress({
+          taskId: 'DE-01',
+          agent: 'claude',
+          terminal: 'term_err-1',
+          hint: 'working',
+          state: 'working'
+        }),
+        [runStorageKey(DIR, 'DE-02')]: makeProgress({
+          taskId: 'DE-02',
+          agent: 'codex',
+          terminal: 'term_rem-2',
+          hint: null,
+          state: null,
+          mainAgentState: null,
+          workspaceRemoved: true,
+          workspaceRemovedAt: null
+        })
+      } as never
+    },
+    requests: {
+      'board.current': () => bound(fourDoingBoard()),
+      'terminal.switch': () => {
+        throw Object.assign(new Error('The worker timed out.'), { code: 'timeout' })
+      }
+    }
+  })
+
+  view = await mount(panel, { host })
+  await view.emit('workspace.changed', ctx)
+
+  assert.equal(rowText('DE-02').includes('agent '), false, 'null hint renders no board badge')
+  assert.equal(rowTerminalButton('DE-02'), null, 'null hint renders no board Terminal button')
+
+  await view.press(rowTerminalButton('DE-01')!)
+  assert.ok(shows('Could not open the terminal'))
+  assert.ok(showsPart('The worker timed out.'))
+  await view.press({ text: 'Dismiss' })
+  assert.equal(shows('Could not open the terminal'), false)
+})
+
+test('starting a fresh task.run clears any stale live agent progress overlay for that task', async () => {
+  const readyTask: TaskDetail = { ...RICH_DETAIL, id: 'DE-02', state: 'ready', storedState: 'ready', assignedTo: null, workspace: null }
+  const doingTask: TaskDetail = { ...RICH_DETAIL, id: 'DE-02', state: 'doing', storedState: 'doing', assignedTo: 'claude' }
+  let currentTask: TaskDetail = readyTask
+  let currentBoard: BoardData = {
+    ...RICH,
+    tasks: RICH.tasks.map((t) => (t.id === 'DE-02' ? { ...t, state: 'ready', assignedTo: null, workspace: null } : t))
+  }
+  const freshRun: AgentRun = {
+    dir: DIR,
+    taskId: 'DE-02',
+    agent: 'claude',
+    worktree: { id: `${REPO_ID}::/work/workspaces/repo/claude-DE-02`, path: '/work/workspaces/repo/claude-DE-02', branch: 'claude-DE-02', name: 'claude-DE-02' },
+    workspace: 'DE-02',
+    externalId: null,
+    terminal: 'term_fresh-2',
+    tasks: ['DE-02'],
+    reviewGate: null,
+    issueUrl: null,
+    prompt: { delivery: 'submit', outcome: 'handed-to-terminal', confirmed: true },
+    startedAt: 1_794_925_000_000
+  }
+  const host = mockHost({
+    requests: {
+      'board.current': () => bound(currentBoard),
+      'task.show': () => ({ ok: true, task: currentTask, stamp: currentBoard.stamp }),
+      'task.run': () => {
+        currentTask = doingTask
+        currentBoard = { ...RICH, stamp: 'stamp-2' }
+        return { ok: true, run: freshRun, board: currentBoard }
+      }
+    }
+  })
+
+  view = await mount(panel, { host, persisted: { plugin: { screens: { [DIR]: { kind: 'task', id: 'DE-02' } } } } })
+  await view.emit('workspace.changed', ctx)
+
+  // Seed a stale live progress entry from an earlier run before relaunching DE-02.
+  await view.post('agent.progress', {
+    kind: 'status',
+    progress: makeProgress({
+      dir: `${DIR}/`,
+      taskId: 'DE-02',
+      agent: 'claude',
+      terminal: 'term_old-2',
+      hint: 'stopped',
+      state: 'done',
+      outcome: 'cancellation',
+      updatedAt: 500
+    })
+  })
+
+  await view.press({ type: 'Button', text: 'Run with claude' })
+  assert.equal(view.find({ type: 'Badge', text: 'agent stopped' }), null, 'stale live progress was cleared by fresh task.run')
+  assert.equal(shows('Agent progress'), false)
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.refusals, [])
+})
+
 test('inspector shows agent progress details, hint summaries, terminal link, sequence and worktree removal', async () => {
   const switches: { handle: string }[] = []
   let switchAnswer: TerminalSwitchAnswer = { ok: true }
@@ -351,7 +455,8 @@ test('worker events flow through plugin storage into the mounted panel without e
     settings: { boards: '', dispatchPath: box.dispatch, orcaPath: box.orca },
     storage: { [RUNS_KEY]: { [runStorageKey(boardDir, 'DO-01')]: run } as never },
     requests: {
-      'board.current': () => bound(board)
+      'board.current': () => bound(board),
+      'setup.check': () => recordedReport()
     }
   })
   const worker = await mountWorker(workerMain, { host })
@@ -430,7 +535,8 @@ test('storage updates from the worker clear stale live overlay entries so storag
     settings: { boards: '', dispatchPath: box.dispatch, orcaPath: box.orca },
     storage: { [RUNS_KEY]: { [runStorageKey(boardDir, 'DO-01')]: run } as never },
     requests: {
-      'board.current': () => bound(board)
+      'board.current': () => bound(board),
+      'setup.check': () => recordedReport()
     }
   })
 

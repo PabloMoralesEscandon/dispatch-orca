@@ -204,6 +204,12 @@ test('mergeAgentProgress parses storage defensively and merges live updates by u
 
   const mergedTied = mergeAgentProgress({ [k1]: stored1 }, { [k1]: liveNewer })
   assert.equal(mergedTied[k1]?.hint, 'stopped', 'live event wins on equal timestamp')
+
+  // Trailing slash differences in dir reconcile under one canonical key rather than duplicating.
+  const slashedLive = makeProgress({ dir: `${DIR}/`, taskId: 'DE-01', hint: 'idle', updatedAt: 100 })
+  const mergedSlashed = mergeAgentProgress({ [k1]: stored1 }, { [runStorageKey(`${DIR}/`, 'DE-01')]: slashedLive })
+  assert.deepEqual(Object.keys(mergedSlashed), [k1])
+  assert.equal(mergedSlashed[k1]?.hint, 'working', 'older live event with trailing slash does not shadow newer storage entry')
 })
 
 test('terminalLinkTooltip names the agent, task and exact orca terminal switch command', () => {

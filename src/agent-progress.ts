@@ -1,7 +1,7 @@
 // Pure display and matching helpers for agent progress hints on the board and inspector (AG-02,
 // DO-08, ADR 0003). No `orca` or Node imports, so tests run directly against the same rules the
 // panel renders.
-import { normalizeWorktreePath, parseStoredProgress } from './agent-events.ts'
+import { normalizeWorktreePath, parseStoredProgress, runStorageKey } from './agent-events.ts'
 import type { AgentHint, AgentProgress, BoardData, TaskView } from './protocol.ts'
 
 export type HintTone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
@@ -152,8 +152,14 @@ export function mergeAgentProgress(
   storedRaw: unknown,
   live: Readonly<Record<string, AgentProgress>>
 ): Record<string, AgentProgress> {
-  const merged = parseStoredProgress(storedRaw)
-  for (const [key, entry] of Object.entries(live)) {
+  const merged: Record<string, AgentProgress> = {}
+  for (const entry of Object.values(parseStoredProgress(storedRaw))) {
+    const key = runStorageKey(normalizeWorktreePath(entry.dir), entry.taskId)
+    const existing = merged[key]
+    if (!existing || entry.updatedAt >= existing.updatedAt) merged[key] = entry
+  }
+  for (const entry of Object.values(live)) {
+    const key = runStorageKey(normalizeWorktreePath(entry.dir), entry.taskId)
     const existing = merged[key]
     if (!existing || entry.updatedAt >= existing.updatedAt) merged[key] = entry
   }

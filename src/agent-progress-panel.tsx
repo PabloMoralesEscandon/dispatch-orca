@@ -4,7 +4,7 @@
 // terminal (`orca terminal switch`) and never call `dispatch` or write `dispatch.json`.
 import { atom, Badge, Box, Button, KeyValue, plugin, read, RelativeTime, Row, set, Stack, Text } from 'orca'
 import { requestError } from './actions.ts'
-import { PROGRESS_KEY, runStorageKey } from './agent-events.ts'
+import { normalizeWorktreePath, parseStoredProgress, PROGRESS_KEY, runStorageKey } from './agent-events.ts'
 import { hintDisplay, mergeAgentProgress, terminalLinkTooltip } from './agent-progress.ts'
 import type { ActionError, AgentProgress, AgentProgressEvent } from './protocol.ts'
 
@@ -20,10 +20,10 @@ const switchingTerminal = atom<string | null>('switchingTerminal', null)
 
 /** The panel's setup hands `agent.progress` worker posts here. */
 export function onAgentProgress(event: AgentProgressEvent): void {
-  const p = event?.progress
-  if (!p || typeof p.dir !== 'string' || typeof p.taskId !== 'string') return
-  const k = runStorageKey(p.dir, p.taskId)
-  set(liveProgress, { ...read(liveProgress), [k]: p })
+  const parsed = parseStoredProgress({ one: event?.progress }).one
+  if (!parsed) return
+  const k = runStorageKey(normalizeWorktreePath(parsed.dir), parsed.taskId)
+  set(liveProgress, { ...read(liveProgress), [k]: parsed })
 }
 
 /**
@@ -38,7 +38,7 @@ export function onAgentProgressStorageChange(change: { key: string }): void {
 /** Drops any live overlay for a task when a fresh `task.run` succeeds from this panel. */
 export function forgetLiveAgentProgress(dir: string, taskId: string): void {
   const current = read(liveProgress)
-  const k = runStorageKey(dir, taskId)
+  const k = runStorageKey(normalizeWorktreePath(dir), taskId)
   if (!(k in current)) return
   const next = { ...current }
   delete next[k]
@@ -55,7 +55,7 @@ export function readAgentProgress(): Record<string, AgentProgress> {
  * (`orca terminal switch --terminal <handle>`). Never touches Dispatch.
  */
 export async function openAgentTerminal(handle: string, onResult: (error: ActionError | null) => void): Promise<void> {
-  if (read(switchingTerminal) === handle) return
+  if (read(switchingTerminal) !== null) return
   set(switchingTerminal, handle)
   try {
     const answer = await plugin.request('terminal.switch', { handle }, { timeoutMs: 20_000 })
@@ -94,7 +94,7 @@ export function AgentHintBadge({
 }) {
   const display = hintDisplay(progress)
   if (!display) return null
-  const busy = read(switchingTerminal) === progress.terminal
+  const busy = read(switchingTerminal) !== null
   return (
     <Row gap="xs" align="center">
       <Badge tone={display.tone}>{display.label}</Badge>
@@ -124,8 +124,9 @@ export function AgentProgressSection({
 }) {
   const display = hintDisplay(progress)
   if (!display && !progress.workspaceRemoved) return null
-  const busy = read(switchingTerminal) === progress.terminal
+  const busy = read(switchingTerminal) !== null
   const since = progress.stateStartedAt ?? progress.receivedAt
+  const removedAt = typeof progress.workspaceRemovedAt === 'number' && progress.workspaceRemovedAt > 0 ? progress.workspaceRemovedAt : null
   const borderTone =
     display?.tone === 'warning' || display?.tone === 'danger'
       ? display.tone
@@ -168,11 +169,11 @@ export function AgentProgressSection({
               Since <RelativeTime at={since} />
             </Text>
           ) : null}
-          {progress.workspaceRemoved ? (
+          {progress.workspaceRemoved && (display !== null || removedAt !== null) ? (
             <Text size="xs" tone="warning">
-              {typeof progress.workspaceRemovedAt === 'number' && progress.workspaceRemovedAt > 0 ? (
+              {removedAt !== null ? (
                 <>
-                  Worktree removed <RelativeTime at={progress.workspaceRemovedAt} />.
+                  Worktree removed <RelativeTime at={removedAt} />.
                 </>
               ) : (
                 'Worktree removed.'
