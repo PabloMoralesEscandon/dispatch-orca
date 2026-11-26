@@ -488,12 +488,19 @@ function TaskRow({ board, task, slug }: { board: BoardData; task: TaskView; slug
   )
 }
 
-/** The `#12` badge, with a button that opens the issue (a failure shows with the board's outcome). */
+/**
+ * The `#12` badge, with a button that opens the issue (a failure shows with the board's outcome).
+ * A `Button`, not an `IconButton`: in Orca 1.4.256 a press on the row's IconButton was not granted
+ * as a gesture ("shell.openExternal needs a click or key press in the frame"), while the
+ * inspector's Button was (#24).
+ */
 function IssueBadge({ dir, label, url }: { dir: string; label: string; url: string }) {
   return (
-    <Row gap="none" align="center">
+    <Row gap="xs" align="center">
       <Badge tone="accent">{label}</Badge>
-      <IconButton icon="open-external" label={`Open issue ${label}`} tooltip={url} size="xs" variant="ghost" onPress={() => openIssue(dir, 'board', url)} />
+      <Button icon="open-external" tooltip={`Open issue ${label}: ${url}`} size="xs" variant="ghost" onPress={() => openIssue(dir, 'board', url)}>
+        Open
+      </Button>
     </Row>
   )
 }

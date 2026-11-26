@@ -71,7 +71,9 @@ Dispatch master (the stack at 5d8f6e1, built into a temp directory) and Orca 1.4
   lets `orca plugin check` draw the error (`link-issue-error`).
 - **New task** has an optional "GitHub issue" field, marked the same way when Dispatch refuses it
   (`new-task-issue-error`).
-- **Board rows** keep the issue badge (ADR 0007) and add a small "Open issue #N" button beside it.
+- **Board rows** keep the issue badge (ADR 0007) and add a small **Open** button beside it (tooltip
+  "Open issue #N: <url>"). It is a `Button`, not an `IconButton`: in Orca 1.4.256 a press on the
+  row's IconButton was refused as not a gesture, while the inspector's Button worked (#24).
 - **Opening.** A cancel says nothing. Any other failure, such as Orca's window being hidden, shows
   next to the button that was pressed. The panel never opens anything on load.
 

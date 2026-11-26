@@ -86,7 +86,7 @@ repo's name:
   linked issue's badge, opens it (Open issue), unlinks it, and links or replaces one from a field
   that takes `#12`, `12`, `owner/repo#12` or the issue URL. New task takes one too. Dispatch checks
   the reference (`invalid_issue`, `issue_unresolvable`), and its error shows under the field. Each
-  board row's `#12` badge has a button that opens the issue. "New task from issue" waits for
+  board row's `#12` badge has an **Open** button that opens the issue. "New task from issue" waits for
   [Dispatch#5](https://github.com/PabloMoralesEscandon/Dispatch/issues/5) and is not offered.
 - **Run with an agent** ([ADR 0010](docs/adr/0010-run-with-agent.md)): on a ready, unassigned task,
   pick claude or codex and press Run. The worker then:
