@@ -5,7 +5,7 @@
   "version": "0.1.0",
   "description": "Dispatch task boards in an Orca sidebar panel, backed by the dispatch CLI.",
   "engines": {
-    "orca": ">=1.4.246"
+    "orca": ">=1.4.248"
   },
   "execution": "trusted-worker",
   "pluginApi": 1,
@@ -20,12 +20,30 @@
         "ui": "components"
       }
     ],
+    "commands": [
+      {
+        "id": "open-panel",
+        "title": "Open Dispatch panel",
+        "when": "workspace"
+      }
+    ],
     "events": [
       {
         "on": "agent.status.changed"
       },
       {
         "on": "workspace.removed"
+      },
+      {
+        "on": "workspace.changed"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "counts",
+        "icon": "blocks",
+        "tooltip": "Dispatch — click to open panel",
+        "command": "open-panel"
       }
     ],
     "settings": [

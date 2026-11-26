@@ -8,7 +8,7 @@ into an Orca sidebar panel. Dispatch stays the backend: the worker runs the `dis
 
 You need:
 
-- **Orca** 1.4.246 or newer (developed and tested on 1.4.256).
+- **Orca** 1.4.248 or newer (developed and tested on 1.4.256).
 - **The `dispatch` CLI** from [PabloMoralesEscandon/Dispatch](https://github.com/PabloMoralesEscandon/Dispatch),
   built as its README says. It must be on your login PATH, or its path must be set in the plugin's settings. Any build
   reads the board; actions, issue links and Run with agent need the recent builds listed under
@@ -36,23 +36,27 @@ panel in the right sidebar and bind a board (below).
 | `trusted-worker` execution | The worker is a separate Node.js process on the Orca host, with **your user account's access to that machine**. It needs that to run `dispatch`, `orca`, `git` and, for the Setup check only, `gh --version` and `gh auth status` ([ADR 0001](docs/adr/0001-cli-backed-architecture.md)). |
 | `settings:own` | Reads the Boards and binary settings; Create board adds a Boards line. |
 | `storage:own` | Keeps each agent run's terminal and matched progress hints with its task, for DO-08 ([ADR 0010](docs/adr/0010-run-with-agent.md), [ADR 0003](docs/adr/0003-task-state-only-through-dispatch.md)). |
-| `workspace:read` | The focused workspace's name, branch and terminals, to find its repo ([ADR 0005](docs/adr/0005-board-binding.md)), and `workspace.removed` events for launched runs. |
+| `workspace:read` | The focused workspace's name, branch and terminals, to find its repo ([ADR 0005](docs/adr/0005-board-binding.md)), keep the status bar counts current on focus changes (`workspace.changed`), and `workspace.removed` events for launched runs. |
 | `agent:read` | `agent.status.changed` events, matched by worktree path to runs this plugin started (ignoring foreign workspaces and repeats) as read-only progress hints ([ADR 0003](docs/adr/0003-task-state-only-through-dispatch.md)). |
 
 With that access, the plugin only:
 
 - runs `dispatch` in a bound board's directory: `list all`, `status` and `show` to read (when the
-  panel opens, on Refresh, and when `dispatch.json` changes); `init` from Create board; and the
+  panel opens, on Refresh, and when `dispatch.json` changes; `status` alone for the status bar
+  item while the panel is closed); `init` from Create board; and the
   mutations of the action you press, as actor `user` ([ADR 0008](docs/adr/0008-panel-actions.md)).
   Run with agent adds `workspace adopt` and `start` as the agent, and to undo a run that failed
   part-way, `unassign` and `workspace remove` ([ADR 0010](docs/adr/0010-run-with-agent.md)). It never
   writes `dispatch.json` itself;
-- runs `orca repo list`, `orca worktree list` and `orca terminal list` (read-only, `--json`);
+- runs `orca repo list`, `orca worktree list` and `orca terminal list` (read-only, `--json`), and
+  `orca plugin list` and `orca plugin open` when you click the status bar item (or run "Open
+  Dispatch panel") to show the panel;
 - when you press Run with agent: `orca worktree create` and `orca agent launch`, which starts the
   agent you chose in a new worktree, where it works with that agent's own access. To undo a failed
   run, `orca terminal close`, `orca terminal show`, `git status --porcelain` in the new worktree and
   `orca worktree rm --delete-branch`, but only for a worktree the run created and left clean;
-- watches `dispatch.json` in the board directories the panel shows;
+- watches `dispatch.json` in the focused board's directory (for the status bar item) and in the
+  board directories open panels show;
 - listens to `agent.status.changed` and `workspace.removed` for runs this plugin started, ignoring
   foreign workspaces and terminals and storing only plugin-side progress hints (never writing
   `dispatch.json`).
@@ -76,6 +80,9 @@ repo's name:
   description, actors and issue. They are remembered across runs (group and actor per board).
 - **Live:** the board re-reads itself when `dispatch.json` changes, for example when an agent
   runs `dispatch finish` (see [ADR 0006](docs/adr/0006-board-refresh.md)). Refresh reads it on demand.
+- **Status bar item:** shows the focused board's ready and review counts (`<ready> ready · <review> review`),
+  updating live as `dispatch.json` changes even while the panel is closed, and hiding when no board
+  is focused. Clicking it opens the **Dispatch** panel.
 - **Inspector:** a task's title opens it: the full description, dependencies (with blockers) and
   dependents, commits, workspace, linked issue and history.
 - **Actions**, each one `dispatch … --json` as actor `user` ([ADR 0008](docs/adr/0008-panel-actions.md)):
@@ -147,7 +154,8 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/acting.ts` | The one panel action running now, shared by the inspector and the run block. |
 | `src/filters.ts` | The board's filters, search and grouping (pure; the panel uses them). |
 | `src/tiers.ts` | Task tiers from dependencies for the graph view, with cycles and unknown ids reported (pure). |
-| `src/worker.ts` | `board.current`, `board.create`, `board.watch`, `board.act`, `task.show`, `task.run` and `agent.progress` handlers, plus `agent.status.changed` and `workspace.removed` listeners. |
+| `src/status-bar.ts` | Status bar counts formatting, tones, tooltips and plugin key selection (pure). |
+| `src/worker.ts` | `board.current`, `board.create`, `board.watch`, `board.act`, `task.show`, `task.run`, `terminal.switch` and `agent.progress` handlers, `agent.status.changed`, `workspace.removed` and `workspace.changed` listeners, status bar updates and `open-panel` command. |
 | `src/agent-events.ts` | Matches `agent.status.changed` and `workspace.removed` to launched runs by worktree path, drops repeats and classifies progress hints (pure). |
 | `src/board.ts` | Dispatch's task JSON → the board the panel draws. |
 | `src/watch.ts` | Watches `dispatch.json` in each shown board directory. |
