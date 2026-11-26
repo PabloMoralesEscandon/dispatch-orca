@@ -226,6 +226,63 @@ export type RunAnswer =
   | { ok: true; run: AgentRun; board: BoardData | null }
   | { ok: false; error: RunError; rollback: RollbackStep[]; board: BoardData | null }
 
+/** Raw agent pane state from Orca's `agent.status.changed`. */
+export type AgentRawState = 'working' | 'blocked' | 'waiting' | 'done'
+
+/** Raw `mainAgent.outcome` from Orca's `agent.status.changed`. */
+export type AgentOutcome = 'success' | 'failure' | 'cancellation' | 'superseded' | 'interruption' | 'unconfirmed'
+
+/**
+ * Progress hint derived from `agent.status.changed` (DO-08, ADR 0003): never task state.
+ * - `working`: the agent is running;
+ * - `needs-attention`: `blocked`, `waiting`, or `outcome: failure`;
+ * - `idle`: `done` (the agent is idle, *not* finished);
+ * - `stopped`: `outcome: cancellation` (or `interruption`).
+ */
+export type AgentHint = 'working' | 'needs-attention' | 'idle' | 'stopped'
+
+/**
+ * Latest matched agent progress for a launched run (DO-08, ADR 0003). Plugin-side state only
+ * (stored under `agentProgress`, never in `dispatch.json`), keyed by `<dir>\n<taskId>` like `runs`.
+ */
+export type AgentProgress = {
+  dir: string
+  taskId: string
+  /** `--sequence`: every task the run's worktree covers, `taskId` first; else `[taskId]`. */
+  tasks: string[]
+  agent: string
+  /** Dispatch workspace record id (from `AgentRun.workspace`). */
+  workspace: string
+  /** Worktree path matched against events (from `AgentRun.worktree.path`). */
+  worktreePath: string
+  /** The agent's terminal handle (from `AgentRun.terminal`). */
+  terminal: string
+  /** Progress hint from the last `agent.status.changed`, or null if none arrived yet. */
+  hint: AgentHint | null
+  /** Raw pane state from the last `agent.status.changed`, or null. */
+  state: AgentRawState | null
+  /** `mainAgent.state` from the last `agent.status.changed`, or null. */
+  mainAgentState: AgentRawState | null
+  /** `mainAgent.outcome` from the last `agent.status.changed`, or null. */
+  outcome: AgentOutcome | null
+  /** `mainAgent.stateStartedAt` (Unix ms), or null when `mainAgent` was absent. */
+  stateStartedAt: number | null
+  /** `receivedAt` (Unix ms) of the last `agent.status.changed`, or null. */
+  receivedAt: number | null
+  /** `paneKey` of the last `agent.status.changed`, or null. */
+  paneKey: string | null
+  /** `title` of the last `agent.status.changed`, or null. */
+  title: string | null
+  /** True once `workspace.removed` matched this run's worktree path. */
+  workspaceRemoved: boolean
+  /** Unix ms when `workspace.removed` was observed, or null. */
+  workspaceRemovedAt: number | null
+  /** Unix ms when this record was last updated. */
+  updatedAt: number
+}
+
+export type AgentProgressEvent = { kind: 'status' | 'workspace-removed'; progress: AgentProgress }
+
 export type BoardView =
   /** No workspace is focused. */
   | { state: 'no-workspace' }
@@ -278,6 +335,11 @@ declare module 'orca' {
      * undoes what was done and says what it undid.
      */
     'task.run': { input: RunRequest; output: RunAnswer }
+    /**
+     * Matched agent progress for runs this plugin launched (DO-08, ADR 0003), keyed by
+     * `<dir>\n<taskId>`. Pass `{ dir }` to read one board, or omit for all boards.
+     */
+    'agent.progress': { input: { dir?: string } | undefined; output: { progress: Record<string, AgentProgress> } }
   }
   interface PluginPanelEvents {
     /**
@@ -289,5 +351,10 @@ declare module 'orca' {
     'board.changed': { reason: 'settings' } | { reason: 'disk'; dir: string; stamp?: string | null }
     /** The step a `task.run` is on, so the panel can say what it is waiting for. */
     'run.progress': { dir: string; id: string; step: RunStep }
+    /**
+     * A launched run's agent changed state (`status`) or its worktree was removed
+     * (`workspace-removed`), after ignoring foreign workspaces and dropping repeats (DO-08).
+     */
+    'agent.progress': AgentProgressEvent
   }
 }
