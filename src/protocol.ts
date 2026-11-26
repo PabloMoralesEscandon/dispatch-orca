@@ -208,13 +208,19 @@ export type AgentRun = {
   tasks: string[]
   reviewGate: string | null
   issueUrl: string | null
-  /** How Orca reported the brief's delivery (`result.prompt`). */
-  prompt: { delivery: string | null; outcome: string }
+  /**
+   * How Orca reported the brief's delivery (`result.prompt`). `confirmed` only for the outcome
+   * `handed-to-terminal`; otherwise the agent runs but may not have the brief (AG-10).
+   */
+  prompt: { delivery: string | null; outcome: string | null; confirmed: boolean }
   /** Unix milliseconds. */
   startedAt: number
 }
 
 export type RunError = ActionError & { step: RunStep }
+
+/** `terminal.switch { handle }`: Orca brought the terminal to the front, or why it could not. */
+export type TerminalSwitchAnswer = { ok: true } | { ok: false; error: ViewError }
 
 export type RunAnswer =
   | { ok: true; run: AgentRun; board: BoardData | null }

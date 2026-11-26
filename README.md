@@ -99,9 +99,12 @@ repo's name:
 
   The panel shows each step. If a step fails, the run is undone: the agent's terminal closed, the
   task unassigned, the workspace record removed, and the worktree removed if it is still clean. The
-  panel then says what was undone and what was left. "Whole sequence" covers a chain of no-review
-  tasks with one worktree (`--sequence`). Running needs a Dispatch with `workspace adopt`
-  ([Dispatch#4](https://github.com/PabloMoralesEscandon/Dispatch/issues/4), on master), and the
+  panel then says what was undone and what was left. Once the agent runs in its terminal nothing is
+  undone: if Orca does not confirm the brief reached it (any prompt outcome but
+  `handed-to-terminal`), the run is kept and the panel shows "Brief not confirmed: check the agent's
+  terminal" with an Open terminal button (`orca terminal switch`). "Whole sequence" covers a chain
+  of no-review tasks with one worktree (`--sequence`). Running needs a Dispatch with `workspace
+  adopt` ([Dispatch#4](https://github.com/PabloMoralesEscandon/Dispatch/issues/4), on master), and the
   plugin's storage keeps each run's terminal for DO-08.
 
 Actions need a Dispatch with JSON mutation results

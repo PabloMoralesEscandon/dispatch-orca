@@ -134,7 +134,7 @@ test('run: worktree with the issue, adopt, start as the agent, launch with the b
       `orca:${t.wtId}`,
       ['DE-01'],
       ISSUE_URL,
-      { delivery: 'submit', outcome: 'handed-to-terminal' }
+      { delivery: 'submit', outcome: 'handed-to-terminal', confirmed: true }
     ]
   )
   assert.ok(answer.board, 'the board is read again')
@@ -277,18 +277,31 @@ test('launch fails: unassigned, unadopted and the worktree removed, newest first
   assert.ok(f.board, 'the board is read again after the rollback')
 })
 
-test('a brief Orca did not hand over counts as a failure: the agent\'s terminal is closed too', async () => {
-  const t = await setup()
-  const dropped = { ...RUN_ORCA.agent_launch, stdout: RUN_ORCA.agent_launch.stdout.replace('handed-to-terminal', 'not-ready') }
-  await orcaAnswerWith(t.box, 'agent_launch', localize(dropped, t.root))
-  const { answer, orca } = await run(t)
-  const f = failed(answer)
-  assert.deepEqual([f.error.step, f.error.code], ['launch', 'prompt_not_delivered'])
-  assert.match(f.error.message, /did not hand it the brief \(prompt outcome: not-ready\)/)
-  // Orca answers tab_not_found after stopping the agent; terminal show confirms it is gone.
-  assert.deepEqual(f.rollback.map((s) => [s.step, s.ok]), [['close-terminal', true], ['unassign', true], ['unadopt', true], ['remove-worktree', true]])
-  assert.deepEqual(orca.slice(4, 6), ['terminal close --terminal term_567f4a07-6976-4bb0-9e94-18eb922c8adb --json', 'terminal show --terminal term_567f4a07-6976-4bb0-9e94-18eb922c8adb --json'])
-})
+for (const outcome of ['not-ready', null]) {
+  test(`a brief Orca did not confirm (prompt outcome ${outcome ?? 'missing'}): the run is kept, nothing is rolled back, and it is logged`, async () => {
+    const t = await setup()
+    const doc = JSON.parse(localize(RUN_ORCA.agent_launch, t.root).stdout)
+    if (outcome) doc.result.prompt.outcome = outcome
+    else delete doc.result.prompt
+    await orcaAnswerWith(t.box, 'agent_launch', { code: 0, stdout: JSON.stringify(doc), stderr: '' })
+    const { answer, dispatch, orca, storage } = await run(t)
+    const logs = t.worker.logs
+    assert.equal(answer.ok, true, JSON.stringify(answer).slice(0, 400))
+    if (!answer.ok) return
+    assert.equal(answer.run.terminal, 'term_567f4a07-6976-4bb0-9e94-18eb922c8adb')
+    assert.deepEqual(answer.run.prompt, { delivery: outcome ? 'submit' : null, outcome, confirmed: false })
+    // The agent is running: its terminal stays open and Dispatch keeps the task started as the agent.
+    assert.ok(!orca.some((c) => c.startsWith('terminal close') || c.startsWith('worktree rm')), orca.join('\n'))
+    assert.ok(!dispatch.some((c) => c.startsWith('unassign') || c.startsWith('workspace remove')), dispatch.join('\n'))
+    assert.ok(answer.board, 'the board is read again')
+    const runs = storage.runs as Record<string, { prompt: { confirmed: boolean } }>
+    assert.equal(runs[`${t.dir}\nDE-01`]?.prompt.confirmed, false, 'the run is kept for DO-08')
+    assert.ok(
+      logs.some((l) => l.includes(`brief is not confirmed (prompt outcome: ${outcome ?? 'none'}`)),
+      `the outcome is logged: ${logs.join(' | ')}`
+    )
+  })
+}
 
 test('a worktree with changes is never removed: the rollback says it was left', async () => {
   const t = await setup({ dirty: true })
@@ -317,4 +330,33 @@ test('a rollback step that fails is reported, and the later steps still run', as
       ['remove-worktree', false, `Could not remove the worktree ${t.wtPath}: Failed to delete worktree at ${t.root}/workspaces/repo/claude-DE-01. ?? untracked.txt`]
     ]
   )
+})
+
+test('terminal.switch brings the agent\'s terminal to the front', async () => {
+  const t = await setup()
+  await orcaAnswerWith(t.box, 'terminal_switch', localize(RUN_ORCA.terminal_switch, t.root))
+  const answer = await t.worker.request('terminal.switch', { handle: 'term_567f4a07-6976-4bb0-9e94-18eb922c8adb' })
+  assert.deepEqual(answer, { ok: true })
+  assert.deepEqual(await t.box.orcaCalls(), ['terminal switch --terminal term_567f4a07-6976-4bb0-9e94-18eb922c8adb --json'])
+  await t.worker.deactivate()
+})
+
+test('terminal.switch on a terminal Orca no longer has says so', async () => {
+  const t = await setup()
+  await orcaAnswerWith(t.box, 'terminal_switch', RUN_ORCA.terminal_switch_stale)
+  const answer = (await t.worker.request('terminal.switch', { handle: 'term_567f4a07-6976-4bb0-9e94-18eb922c8adb' })) as { ok: boolean; error?: { message: string; detail?: string } }
+  assert.equal(answer.ok, false)
+  assert.match(answer.error?.message ?? '', /no longer has the terminal term_567f4a07/)
+  assert.equal(answer.error?.detail, 'terminal_handle_stale')
+  await t.worker.deactivate()
+})
+
+test('terminal.switch refuses anything but a terminal handle, without running orca', async () => {
+  const t = await setup()
+  for (const handle of ['--help', 'id:x', '', 42]) {
+    const answer = (await t.worker.request('terminal.switch', { handle } as never)) as { ok: boolean; error?: { code: string } }
+    assert.deepEqual([answer.ok, answer.error?.code], [false, 'invalid_action'], String(handle))
+  }
+  assert.deepEqual(await t.box.orcaCalls(), [])
+  await t.worker.deactivate()
 })

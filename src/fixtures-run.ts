@@ -10,6 +10,8 @@
 //   scratch names (probe-DE-01, claude-LV-01) to claude-DE-01. `agent_launch`, `terminal_close_agent` and
 //   `terminal_show_closed` come from the one real agent launched by the plugin's worker (claude, a
 //   one-line task); its --prompt is shown as <brief>. Everything else launched no agent.
+// - RUN_ORCA.terminal_switch and terminal_switch_stale (AG-10): Orca 1.4.256 on 2026-11-25, switching
+//   to a live terminal and to an unknown handle; handle and worktree rewritten to claude-DE-01's.
 // - WORKSPACE_HELP: `dispatch workspace --help` from master and from the installed build (ba42f53,
 //   before workspace adopt).
 import type { RecordedRun } from './fixtures-actions.ts'
@@ -445,6 +447,30 @@ export const RUN_ORCA: Record<string, RecordedRun> = {
     ],
     "code": 0,
     "stdout": "{\n  \"id\": \"c67639e7-95f1-4abe-9797-29bd5acb12e2\",\n  \"ok\": true,\n  \"result\": {\n    \"terminal\": {\n      \"handle\": \"term_567f4a07-6976-4bb0-9e94-18eb922c8adb\",\n      \"ptyId\": \"2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/work/workspaces/repo/claude-DE-01@@997f6fee\",\n      \"incarnationId\": \"a6521b54-8b22-4b5a-b154-0e82a4873857\",\n      \"orphaned\": true,\n      \"recordedPaneKey\": \"c7283a11-3cc7-425c-a47a-f7fcd9f13bec:f8c386c3-9137-4d86-ad57-5d1786882349\",\n      \"worktreeId\": \"2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/work/workspaces/repo/claude-DE-01\",\n      \"worktreePath\": \"/work/workspaces/repo/claude-DE-01\",\n      \"branch\": \"refs/heads/claude-DE-01\",\n      \"tabId\": \"c7283a11-3cc7-425c-a47a-f7fcd9f13bec\",\n      \"leafId\": \"f8c386c3-9137-4d86-ad57-5d1786882349\",\n      \"title\": null,\n      \"connected\": false,\n      \"writable\": false,\n      \"lastOutputAt\": 1794924573035,\n      \"preview\": \"DE-01 % claude --plugin-dir '/Users/me/Library/Application Support/orca/claude-agent-view/20eea5f4c1ade8ebef3b/orca-agent-view' '--dangerously-skip-permissions'\\nBB\\nResume this session with:\\nclaude --resume 0d2f1372-44bd-42e7-a7cc-eb6bc2526cda\\nme@host claude-DE-01 %\",\n      \"exitCause\": {\n        \"kind\": \"operator_close\"\n      },\n      \"executionHostId\": \"local\",\n      \"paneRuntimeId\": -1,\n      \"rendererGraphEpoch\": 0\n    }\n  },\n  \"_meta\": {\n    \"runtimeId\": \"b17e2d3c-724a-45c3-ba34-7c4b19df4f4d\"\n  }\n}\n",
+    "stderr": ""
+  },
+  "terminal_switch": {
+    "argv": [
+      "terminal",
+      "switch",
+      "--terminal",
+      "term_567f4a07-6976-4bb0-9e94-18eb922c8adb",
+      "--json"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"id\": \"9d800109-d216-4f97-9c15-4af1a8ff15ed\",\n  \"ok\": true,\n  \"result\": {\n    \"focus\": {\n      \"handle\": \"term_567f4a07-6976-4bb0-9e94-18eb922c8adb\",\n      \"tabId\": \"28691112-b757-465e-90a4-25ec15e9d197\",\n      \"worktreeId\": \"2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/work/workspaces/repo/claude-DE-01\",\n      \"navigated\": true\n    }\n  },\n  \"_meta\": {\n    \"runtimeId\": \"b17e2d3c-724a-45c3-ba34-7c4b19df4f4d\"\n  }\n}\n",
+    "stderr": ""
+  },
+  "terminal_switch_stale": {
+    "argv": [
+      "terminal",
+      "switch",
+      "--terminal",
+      "term_567f4a07-6976-4bb0-9e94-18eb922c8adb",
+      "--json"
+    ],
+    "code": 1,
+    "stdout": "{\n  \"id\": \"57d26de8-8c8e-44e4-a38b-51bbbfcc74b8\",\n  \"ok\": false,\n  \"error\": {\n    \"code\": \"terminal_handle_stale\",\n    \"message\": \"terminal_handle_stale\",\n    \"data\": {\n      \"nextSteps\": [\n        \"Terminal handles belong to the Orca server that issued them. If this handle came from a paired server (for example `orca terminal list --environment <server>`), pass the same --environment <server> to this command.\"\n      ]\n    }\n  },\n  \"_meta\": {\n    \"runtimeId\": \"b17e2d3c-724a-45c3-ba34-7c4b19df4f4d\"\n  }\n}\n",
     "stderr": ""
   }
 }

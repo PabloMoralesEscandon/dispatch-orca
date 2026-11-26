@@ -2,9 +2,10 @@
 // CLI call with --json: `orca worktree create` (with the task's issue), `orca reference add`,
 // `dispatch workspace adopt --external orca:<id>`, `dispatch start --actor <agent>` and
 // `orca agent launch --prompt <brief>` (ADR 0002: never the host's agent.launch, which drops the
-// prompt). When a step fails, what the run did is undone in reverse and the answer says what was
-// undone: the agent's terminal is closed, the task unassigned, the workspace record removed, and
-// the worktree removed only if this run created it and it is clean.
+// prompt). Once the agent runs in its terminal the run is kept, even when Orca does not confirm the
+// brief reached it (AG-10). When a step before that fails, what the run did is undone in reverse
+// and the answer says what was undone: the agent's terminal is closed, the task unassigned, the
+// workspace record removed, and the worktree removed only if this run created it and it is clean.
 import path from 'node:path'
 import { realpath } from 'node:fs/promises'
 import { ACTOR } from './actions.ts'
@@ -178,16 +179,11 @@ export async function runTask(req: RunRequest, deps: RunDeps): Promise<RunOutcom
   done.terminal = l.handle
   if (!l.handle || (l.kind !== null && l.kind !== 'terminal'))
     return fail('launch', { code: 'bad_output', message: `orca agent launch did not answer with the agent's terminal (outcome ${l.kind ?? 'missing'}).`, command: LAUNCH_COMMAND(agent, worktree.id) }, await undo())
-  if (l.outcome !== PROMPT_DELIVERED)
-    return fail(
-      'launch',
-      {
-        code: 'prompt_not_delivered',
-        message: `Orca started ${agent} in ${l.handle} but did not hand it the brief (prompt outcome: ${l.outcome ?? 'none'}).`,
-        command: LAUNCH_COMMAND(agent, worktree.id)
-      },
-      await undo()
-    )
+  // The agent is running in its terminal from here on, so the run is kept whatever became of the
+  // brief: only `handed-to-terminal` confirms it reached the agent (AG-10). Another outcome, or none,
+  // is logged and shown as "brief not confirmed" with a link to the terminal; nothing is rolled back.
+  const confirmed = l.outcome === PROMPT_DELIVERED
+  if (!confirmed) deps.log(`run ${id}: ${agent} is running in ${l.handle}, but the brief is not confirmed (prompt outcome: ${l.outcome ?? 'none'}, delivery: ${l.delivery ?? 'none'})`)
 
   const run: AgentRun = {
     dir,
@@ -200,7 +196,7 @@ export async function runTask(req: RunRequest, deps: RunDeps): Promise<RunOutcom
     tasks: record.tasks,
     reviewGate: record.reviewGate,
     issueUrl: task.issue?.url ?? null,
-    prompt: { delivery: l.delivery, outcome: l.outcome },
+    prompt: { delivery: l.delivery, outcome: l.outcome, confirmed },
     startedAt: (deps.now ?? Date.now)()
   }
   deps.log(`run ${id}: ${agent} in ${l.handle}, worktree ${worktree.path}${record.tasks.length > 1 ? `, sequence ${record.tasks.join(' ')}` : ''}`)
