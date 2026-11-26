@@ -226,6 +226,8 @@ export function actionErrorTitle(code: string): string {
       return 'Which repo is that issue in?'
     case 'open_failed':
       return 'Could not open the issue'
+    case 'terminal_switch_failed':
+      return 'Could not open the terminal'
     case 'busy':
       return 'Board is busy'
     case 'not_installed':

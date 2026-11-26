@@ -127,6 +127,12 @@ repo's name:
   of no-review tasks with one worktree (`--sequence`). Running needs a Dispatch with `workspace
   adopt` ([Dispatch#4](https://github.com/PabloMoralesEscandon/Dispatch/issues/4), on master), and the
   plugin's storage keeps each run's terminal for DO-08.
+- **Agent progress hints** ([ADR 0003](docs/adr/0003-task-state-only-through-dispatch.md)): for
+  tasks in `doing` that this plugin launched, the board row and inspector show a read-only hint from
+  `agent.status.changed` (`agent working`, `agent needs attention` for `blocked`/`waiting`/`failure`,
+  `agent idle` for bare `done` — never "finished", and `agent stopped` for cancellation/interruption),
+  linked to the agent's terminal (`orca terminal switch`). Tasks whose agent needs attention also
+  join the Attention filter. Progress hints live in plugin storage and never write `dispatch.json`.
 
 Actions need a Dispatch with JSON mutation results
 ([Dispatch#10](https://github.com/PabloMoralesEscandon/Dispatch/pull/10)), and issue links need
@@ -189,6 +195,8 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/status-bar.ts` | Status bar counts formatting, tones, tooltips and plugin key selection (pure). |
 | `src/worker.ts` | `board.current`, `board.create`, `board.watch`, `board.act`, `task.show`, `task.run`, `terminal.switch`, `agent.progress`, `setup.check` and `workspaces.list` handlers, `agent.status.changed`, `workspace.removed` and `workspace.changed` listeners, status bar updates and `open-panel` command. |
 | `src/agent-events.ts` | Matches `agent.status.changed` and `workspace.removed` to launched runs by worktree path, drops repeats and classifies progress hints (pure). |
+| `src/agent-progress.ts` | Formats agent progress hints, matches them to `doing` tasks and sequences, and derives Attention filter ids (pure). |
+| `src/agent-progress-panel.tsx` | Board-row hint badge, inspector progress section and terminal switcher (`orca terminal switch`), reading plugin storage and live `agent.progress` posts. |
 | `src/board.ts` | Dispatch's task JSON → the board the panel draws. |
 | `src/watch.ts` | Watches `dispatch.json` in each shown board directory. |
 | `src/protocol.ts` | The panel ↔ worker contract. |

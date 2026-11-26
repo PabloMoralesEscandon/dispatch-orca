@@ -56,3 +56,24 @@ test('actor and issue labels', () => {
   assert.equal(issueLabel(de01, null), 'PabloMoralesEscandon/dispatch-orca#4')
   assert.equal(issueLabel(de04, null), null)
 })
+
+test('agent-derived attention ids join the attention filter and its count without altering other filters', () => {
+  const extra = new Set(['DO-01'])
+  assert.deepEqual(filterCounts(MIXED, f({}), extra), {
+    'not-done': 5,
+    all: 6,
+    ready: 0,
+    blocked: 1,
+    review: 1,
+    doing: 1,
+    done: 1,
+    attention: 4
+  })
+  assert.deepEqual(
+    visibleSections(MIXED, f({ state: 'attention' }), extra).map((s) => [s.group.id, s.tasks.map((t) => t.id)]),
+    [
+      ['DE', ['DE-01', 'DE-04']],
+      ['DO', ['DO-01', 'DO-02']]
+    ]
+  )
+})

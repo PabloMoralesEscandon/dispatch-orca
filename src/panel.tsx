@@ -26,6 +26,7 @@ import {
   set,
   Skeleton,
   Stack,
+  storage,
   Tab,
   Tabs,
   Text,
@@ -48,8 +49,10 @@ import {
   type StateFilter
 } from './filters.ts'
 import { requestError } from './actions.ts'
-import { BoardOutcome, clearOutcomeTimers, GroupActions, isActing, openIssue, openScreen, openTask, ScreenView, screenOf, setActionHooks, StateBadge, syncDetail } from './inspector.tsx'
-import type { BoardData, BoardView, StateCounts, TaskView, WorkspaceContext } from './protocol.ts'
+import { attentionTaskIds, progressByTask } from './agent-progress.ts'
+import { AgentHintBadge, onAgentProgress, onAgentProgressStorageChange, readAgentProgress } from './agent-progress-panel.tsx'
+import { BoardOutcome, clearOutcomeTimers, GroupActions, isActing, openIssue, openScreen, openTask, reportTerminalOutcome, ScreenView, screenOf, setActionHooks, StateBadge, syncDetail } from './inspector.tsx'
+import type { AgentProgress, BoardData, BoardView, StateCounts, TaskView, WorkspaceContext } from './protocol.ts'
 import { onRunProgress } from './run-panel.tsx'
 import { BlockedNote, blockedReason, checkSetup, SetupSection } from './setup-panel.tsx'
 import { abortWorkspaces, loadWorkspaces, syncWorkspaces, WorkspacesView } from './workspaces-panel.tsx'
@@ -250,6 +253,8 @@ export function setup(ctx: PanelContext): void {
   clearOutcomeTimers()
   ctx.subscriptions.push(
     plugin.on('run.progress', onRunProgress),
+    plugin.on('agent.progress', onAgentProgress),
+    storage.onDidChange(onAgentProgressStorageChange),
     on('workspace.created', (event) => {
       const v = read(view)
       if (v?.state === 'bound' && isWorkspacesTab() && !screenOf(v.board.dir) && eventMatchesRepo(event.workspaceId, v.repo.id))
@@ -397,6 +402,8 @@ function Board({ v }: { v: BoundView }) {
 function BoardList({ v, filters }: { v: BoundView; filters: Filters }) {
   const board = v.board
   const actionsOff = blockedReason('actions') !== null
+  const progressMap = progressByTask(board, readAgentProgress())
+  const attentionIds = attentionTaskIds(progressMap)
   return (
     <Stack gap="md">
       <Counts counts={board.counts} total={board.total} />
@@ -423,8 +430,8 @@ function BoardList({ v, filters }: { v: BoundView; filters: Filters }) {
         />
       ) : (
         <>
-          <FilterBar board={board} filters={filters} />
-          <Sections board={board} filters={filters} slug={v.repo.slug} />
+          <FilterBar board={board} filters={filters} attentionIds={attentionIds} />
+          <Sections board={board} filters={filters} slug={v.repo.slug} progressMap={progressMap} attentionIds={attentionIds} />
         </>
       )}
     </Stack>
@@ -461,8 +468,8 @@ function BoardNotes({ v }: { v: BoundView }) {
   )
 }
 
-function FilterBar({ board, filters }: { board: BoardData; filters: Filters }) {
-  const counts = filterCounts(board, filters)
+function FilterBar({ board, filters, attentionIds }: { board: BoardData; filters: Filters; attentionIds: ReadonlySet<string> }) {
+  const counts = filterCounts(board, filters, attentionIds)
   const actors = actorsOf(board.tasks)
   return (
     <Stack gap="xs">
@@ -499,8 +506,20 @@ function FilterBar({ board, filters }: { board: BoardData; filters: Filters }) {
   )
 }
 
-function Sections({ board, filters, slug }: { board: BoardData; filters: Filters; slug: string | null }) {
-  const sections = visibleSections(board, filters)
+function Sections({
+  board,
+  filters,
+  slug,
+  progressMap,
+  attentionIds
+}: {
+  board: BoardData
+  filters: Filters
+  slug: string | null
+  progressMap: ReadonlyMap<string, AgentProgress>
+  attentionIds: ReadonlySet<string>
+}) {
+  const sections = visibleSections(board, filters, attentionIds)
   if (sections.length === 0) return <NothingShown board={board} filters={filters} />
   let budget = MAX_ROWS
   const shown = sections.reduce((n, s) => n + s.tasks.length, 0)
@@ -509,7 +528,9 @@ function Sections({ board, filters, slug }: { board: BoardData; filters: Filters
       {sections.map((section) => {
         const take = section.tasks.slice(0, Math.max(0, budget))
         budget -= take.length
-        return take.length > 0 ? <GroupBlock key={section.group.id || '-'} board={board} section={section} tasks={take} slug={slug} /> : null
+        return take.length > 0 ? (
+          <GroupBlock key={section.group.id || '-'} board={board} section={section} tasks={take} slug={slug} progressMap={progressMap} />
+        ) : null
       })}
       {shown > MAX_ROWS ? (
         <Text muted size="xs">
@@ -520,7 +541,19 @@ function Sections({ board, filters, slug }: { board: BoardData; filters: Filters
   )
 }
 
-function GroupBlock({ board, section, tasks, slug }: { board: BoardData; section: GroupSection; tasks: TaskView[]; slug: string | null }) {
+function GroupBlock({
+  board,
+  section,
+  tasks,
+  slug,
+  progressMap
+}: {
+  board: BoardData
+  section: GroupSection
+  tasks: TaskView[]
+  slug: string | null
+  progressMap: ReadonlyMap<string, AgentProgress>
+}) {
   const key = `${board.dir}\n${section.group.id}`
   const title = section.group.prefix ? `${section.group.prefix} · ${section.group.name}` : section.group.name
   return (
@@ -533,14 +566,14 @@ function GroupBlock({ board, section, tasks, slug }: { board: BoardData; section
       <Stack gap="xs">
         <GroupActions board={board} group={section.group.id} />
         {tasks.map((t) => (
-          <TaskRow key={t.id} board={board} task={t} slug={slug} />
+          <TaskRow key={t.id} board={board} task={t} slug={slug} progress={progressMap.get(t.id) ?? null} />
         ))}
       </Stack>
     </Collapsible>
   )
 }
 
-function TaskRow({ board, task, slug }: { board: BoardData; task: TaskView; slug: string | null }) {
+function TaskRow({ board, task, slug, progress }: { board: BoardData; task: TaskView; slug: string | null; progress: AgentProgress | null }) {
   const actor = actorLabel(task)
   const issue = issueLabel(task, slug)
   return (
@@ -552,6 +585,13 @@ function TaskRow({ board, task, slug }: { board: BoardData; task: TaskView; slug
         </Row>
         <Row gap="xs" align="center" wrap>
           <StateBadge state={task.state} />
+          {progress ? (
+            <AgentHintBadge
+              taskId={task.id}
+              progress={progress}
+              onTerminalResult={(error) => reportTerminalOutcome(board.dir, 'board', error)}
+            />
+          ) : null}
           {task.requiresReview ? <Badge tone="neutral">requires review</Badge> : null}
           {issue && task.issue ? <IssueBadge dir={board.dir} label={issue} url={task.issue.url} /> : null}
           {task.commits > 0 ? (

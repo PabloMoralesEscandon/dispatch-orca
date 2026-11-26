@@ -37,16 +37,16 @@ export function isStateFilter(v: unknown): v is StateFilter {
 
 /**
  * As the TUI: `attention` is what waits on a person (ready to start, review to accept, proposed to
- * approve). ADR 0003's agent-derived attention (dead, stalled, idle while doing) joins it in DO-08.
+ * approve), joined by ADR 0003's agent-derived attention (`attentionIds`, plugin-side state only).
  */
-export function matchesState(task: TaskView, filter: StateFilter): boolean {
+export function matchesState(task: TaskView, filter: StateFilter, attentionIds?: ReadonlySet<string>): boolean {
   switch (filter) {
     case 'all':
       return true
     case 'not-done':
       return task.state !== 'done'
     case 'attention':
-      return task.state === 'ready' || task.state === 'review' || task.state === 'proposed'
+      return task.state === 'ready' || task.state === 'review' || task.state === 'proposed' || (attentionIds?.has(task.id) ?? false)
     default:
       return task.state === filter
   }
@@ -90,10 +90,10 @@ function secondary(board: BoardData, f: Filters): TaskView[] {
 }
 
 /** How many tasks each state filter would show with the other filters as they are. */
-export function filterCounts(board: BoardData, filters: Filters): Record<StateFilter, number> {
+export function filterCounts(board: BoardData, filters: Filters, attentionIds?: ReadonlySet<string>): Record<StateFilter, number> {
   const kept = secondary(board, effectiveFilters(board, filters))
   const counts = {} as Record<StateFilter, number>
-  for (const s of STATE_FILTERS) counts[s] = kept.filter((t) => matchesState(t, s)).length
+  for (const s of STATE_FILTERS) counts[s] = kept.filter((t) => matchesState(t, s, attentionIds)).length
   return counts
 }
 
@@ -104,9 +104,9 @@ export type GroupSection = { group: GroupView; tasks: TaskView[] }
  * TUI's render order). Groups with nothing visible are left out. A task whose group the board
  * does not list goes in a trailing "Ungrouped" section.
  */
-export function visibleSections(board: BoardData, filters: Filters): GroupSection[] {
+export function visibleSections(board: BoardData, filters: Filters, attentionIds?: ReadonlySet<string>): GroupSection[] {
   const f = effectiveFilters(board, filters)
-  const visible = secondary(board, f).filter((t) => matchesState(t, f.state))
+  const visible = secondary(board, f).filter((t) => matchesState(t, f.state, attentionIds))
   const known = new Set(board.groups.map((g) => g.id))
   const sections: GroupSection[] = board.groups
     .map((group) => ({ group, tasks: visible.filter((t) => t.group === group.id) }))

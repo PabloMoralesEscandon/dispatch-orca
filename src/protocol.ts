@@ -470,6 +470,8 @@ declare module 'orca' {
      * undoes what was done and says what it undid.
      */
     'task.run': { input: RunRequest; output: RunAnswer }
+    /** Brings a launched agent's terminal to the front (`orca terminal switch --terminal <handle>`). */
+    'terminal.switch': { input: { handle: string }; output: TerminalSwitchAnswer }
     /**
      * Matched agent progress for runs this plugin launched (DO-08, ADR 0003), keyed by
      * `<dir>\n<taskId>`. Pass `{ dir }` to read one board, or omit for all boards.
