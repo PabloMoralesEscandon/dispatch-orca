@@ -228,9 +228,13 @@ export async function runTask(req: RunRequest, deps: RunDeps): Promise<RunOutcom
 /** `orca terminal send …` without the brief, which is long. */
 const BRIEF_COMMAND = (terminal: string) => `orca terminal send --terminal ${terminal} --text <brief> --enter --wait-submit ${BRIEF_WAIT_S} --json`
 
-/** True only when `orca terminal show` says the terminal is still connected. */
+/**
+ * True only when `orca terminal show` says the terminal is still connected. It runs after the brief
+ * has used its 35 s, so it gets a short timeout to keep the run inside the 120 s request.
+ */
+export const LIVE_CHECK_TIMEOUT_MS = 5_000
 async function terminalLive(handle: string, orca: OrcaRunner): Promise<boolean> {
-  const shown = await orca(['terminal', 'show', '--terminal', handle])
+  const shown = await orca(['terminal', 'show', '--terminal', handle], LIVE_CHECK_TIMEOUT_MS)
   const t = shown.ok ? (shown.value as { terminal?: { connected?: unknown } } | null)?.terminal : undefined
   return t?.connected === true
 }

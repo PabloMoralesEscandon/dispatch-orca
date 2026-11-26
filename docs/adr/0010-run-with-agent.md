@@ -154,7 +154,8 @@ step runs and reports itself, so the answer lists what was undone and what was l
   --delete-branch`. A worktree with changes is left in place, and the answer says so.
 
 **Timeouts fit the 120 s request:** worktree create (with the agent) gets 75 s, the brief 35 s
-(`--wait-submit 25` plus a margin), and every other call is far below that. If create times out,
+(`--wait-submit 25` plus a margin), the `terminal show` after a refused brief 5 s, and every other
+call is far below that. If create times out,
 the error says the worktree may still appear, with the agent idle in it. Its id is unknown, so it
 cannot be rolled back.
 
