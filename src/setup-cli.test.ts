@@ -133,6 +133,13 @@ test('locateOrca: the setting, else the bundled CLI, else orca on PATH', () => {
   assert.deepEqual(locateOrca('', execPath, () => false), { bin: 'orca', source: 'path' })
 })
 
+test('an orca that prints no version it recognises is found with version null', async () => {
+  const box = await sandbox()
+  await orcaAnswerWith(box, '--version_', { code: 0, stdout: 'Usage: orca <command> [options]\n', stderr: '' })
+  const check = await checkOrcaCli({ setting: box.orca })
+  assert.ok(check.status === 'found' && check.version === null)
+})
+
 test('a missing orca names the setting that fixes it', async () => {
   const box = await sandbox()
   const check = await checkOrcaCli({ setting: path.join(box.root, 'nowhere', 'orca') })
