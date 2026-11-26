@@ -7,11 +7,23 @@
 //   that /work form.
 // - RUN_ORCA: Orca 1.4.256 on a scratch repo registered for the test and removed afterwards. Paths are
 //   rewritten to the same layout, the home directory to /Users/me, the repo id to this repo's, and the
-//   scratch names (probe-DE-01, claude-LV-01) to claude-DE-01. `agent_launch`, `terminal_close_agent` and
-//   `terminal_show_closed` come from the one real agent launched by the plugin's worker (claude, a
-//   one-line task); its --prompt is shown as <brief>. Everything else launched no agent.
+//   scratch names (probe-DE-01, claude-LV-01) to claude-DE-01. `terminal_close_agent` and
+//   `terminal_show_closed` come from the one real agent the plugin's worker launched with `orca agent
+//   launch` (claude, a one-line task), the flow before AG-12. Everything else launched no agent.
 // - RUN_ORCA.terminal_switch and terminal_switch_stale (AG-10): Orca 1.4.256 on 2026-11-25, switching
 //   to a live terminal and to an unknown handle; handle and worktree rewritten to claude-DE-01's.
+// - AG-12 (2026-11-26, Orca 1.4.256): `worktree_create_agent`, `worktree_create_unknown_agent`,
+//   `terminal_send_*` and `terminal_close_first_tab`, from throwaway worktrees of this repo
+//   (claude-PR-01, claude-PR-02, codex-PR-03, removed afterwards), renamed to claude-DE-01 (codex-DE-01)
+//   under /work/workspaces/repo, the home directory to /Users/me. Each `worktree create --agent
+//   --surface terminal` answered in about 1 s with the agent as the worktree's only tab. The --text
+//   sent was a short test prompt, shown as <text>:
+//   - `terminal_send_brief`: claude, a two-line prompt, which it answered. Sent right after create
+//     instead (claude-PR-02), the same send also reached turn_started, in 2.5 s.
+//   - `terminal_send_no_turn`: claude busy with an earlier prompt, --wait-submit 2.
+//   - `terminal_send_blocked`: codex showing its update dialog; the text sat unsubmitted in its input.
+//   - `terminal_send_closed`: a terminal already closed.
+//   `terminal_show_live` is a live, idle shell tab, renamed the same way.
 // - WORKSPACE_HELP: `dispatch workspace --help` from master and from the installed build (ba42f53,
 //   before workspace adopt).
 import type { RecordedRun } from './fixtures-actions.ts'
@@ -318,42 +330,6 @@ export const RUN_ORCA: Record<string, RecordedRun> = {
     "stdout": "{\n  \"id\": \"22553c64-1eb6-44d3-b0ce-1f58cc83b8fe\",\n  \"ok\": false,\n  \"error\": {\n    \"code\": \"selector_not_found\",\n    \"message\": \"selector_not_found\",\n    \"data\": {\n      \"selector\": \"id:2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/nonexistent/x\",\n      \"validSelectorForms\": [\n        \"id:<repo-id>::<absolute-path>\",\n        \"folder:<folder-id>\",\n        \"path:<absolute-path>\",\n        \"name:<display-name>\",\n        \"branch:<branch>\",\n        \"identity:<identity-key>\",\n        \"issue:<number>\",\n        \"current\",\n        \"active\"\n      ],\n      \"suggestions\": [],\n      \"nextSteps\": [\n        \"No Orca workspace matched the worktree selector \\\"id:2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/nonexistent/x\\\".\",\n        \"Valid selector forms: id:<repo-id>::<absolute-path>, folder:<folder-id>, path:<absolute-path>, name:<display-name>, branch:<branch>, identity:<identity-key>, issue:<number>, current, active.\",\n        \"List the exact values, folder workspaces included, with `orca worktree ps --json` (add `--environment <id>` for a workspace in another environment); a bare repository id is not a worktree id.\"\n      ]\n    }\n  },\n  \"_meta\": {\n    \"runtimeId\": \"b17e2d3c-724a-45c3-ba34-7c4b19df4f4d\"\n  }\n}\n",
     "stderr": ""
   },
-  "agent_launch_unknown_agent": {
-    "argv": [
-      "agent",
-      "launch",
-      "--agent",
-      "nosuchagent",
-      "--surface",
-      "terminal",
-      "--worktree",
-      "id:2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/work/workspaces/repo/claude-DE-01",
-      "--prompt",
-      "<brief>",
-      "--json"
-    ],
-    "code": 1,
-    "stdout": "{\n  \"id\": \"local\",\n  \"ok\": false,\n  \"error\": {\n    \"code\": \"invalid_argument\",\n    \"message\": \"Unknown TUI agent \\\"nosuchagent\\\"\"\n  },\n  \"_meta\": {\n    \"runtimeId\": null\n  }\n}\n",
-    "stderr": ""
-  },
-  "agent_launch_bad_worktree": {
-    "argv": [
-      "agent",
-      "launch",
-      "--agent",
-      "claude",
-      "--surface",
-      "terminal",
-      "--worktree",
-      "id:2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/nonexistent/x",
-      "--prompt",
-      "<brief>",
-      "--json"
-    ],
-    "code": 1,
-    "stdout": "{\n  \"id\": \"72421c5a-3e67-41f2-97bb-a71b48ea36f9\",\n  \"ok\": false,\n  \"error\": {\n    \"code\": \"selector_not_found\",\n    \"message\": \"selector_not_found\",\n    \"data\": {\n      \"selector\": \"id:2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/nonexistent/x\",\n      \"validSelectorForms\": [\n        \"id:<repo-id>::<absolute-path>\",\n        \"folder:<folder-id>\",\n        \"path:<absolute-path>\",\n        \"name:<display-name>\",\n        \"branch:<branch>\",\n        \"identity:<identity-key>\",\n        \"issue:<number>\",\n        \"current\",\n        \"active\"\n      ],\n      \"suggestions\": [],\n      \"nextSteps\": [\n        \"No Orca workspace matched the worktree selector \\\"id:2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/nonexistent/x\\\".\",\n        \"Valid selector forms: id:<repo-id>::<absolute-path>, folder:<folder-id>, path:<absolute-path>, name:<display-name>, branch:<branch>, identity:<identity-key>, issue:<number>, current, active.\",\n        \"List the exact values, folder workspaces included, with `orca worktree ps --json` (add `--environment <id>` for a workspace in another environment); a bare repository id is not a worktree id.\"\n      ]\n    }\n  },\n  \"_meta\": {\n    \"runtimeId\": \"b17e2d3c-724a-45c3-ba34-7c4b19df4f4d\"\n  }\n}\n",
-    "stderr": ""
-  },
   "worktree_create_bad_repo": {
     "argv": [
       "worktree",
@@ -407,24 +383,6 @@ export const RUN_ORCA: Record<string, RecordedRun> = {
     "stdout": "{\n  \"id\": \"c10fdc22-2288-43f6-a405-beecb307dd8c\",\n  \"ok\": true,\n  \"result\": {\n    \"removed\": true,\n    \"catalogVersion\": {\n      \"epoch\": \"d57a4b9c-d61e-41db-89f7-02b1230a9e97\",\n      \"sequence\": 101\n    }\n  },\n  \"_meta\": {\n    \"runtimeId\": \"b17e2d3c-724a-45c3-ba34-7c4b19df4f4d\"\n  }\n}\n",
     "stderr": ""
   },
-  "agent_launch": {
-    "argv": [
-      "agent",
-      "launch",
-      "--agent",
-      "claude",
-      "--surface",
-      "terminal",
-      "--worktree",
-      "id:2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/work/workspaces/repo/claude-DE-01",
-      "--prompt",
-      "<brief>",
-      "--json"
-    ],
-    "code": 0,
-    "stdout": "{\n  \"id\": \"7de20250-fa4c-4f57-96d6-1c1f40e1c2a2\",\n  \"ok\": true,\n  \"result\": {\n    \"outcome\": {\n      \"kind\": \"terminal\",\n      \"handle\": \"term_567f4a07-6976-4bb0-9e94-18eb922c8adb\",\n      \"paneKey\": \"c7283a11-3cc7-425c-a47a-f7fcd9f13bec:f8c386c3-9137-4d86-ad57-5d1786882349\"\n    },\n    \"worktreeId\": \"2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/work/workspaces/repo/claude-DE-01\",\n    \"receipt\": {\n      \"mode\": \"terminal\",\n      \"preferred\": \"terminal\",\n      \"reason\": \"requested\",\n      \"detail\": \"Started a terminal agent, as requested.\"\n    },\n    \"prompt\": {\n      \"delivery\": \"submit\",\n      \"outcome\": \"handed-to-terminal\"\n    },\n    \"placement\": {\n      \"groupId\": \"504aafc5-283d-440e-a221-4ed47dc51311\"\n    },\n    \"operationId\": \"1794924554271-e062c865d102475eb6c8caf188da0e63\"\n  },\n  \"_meta\": {\n    \"runtimeId\": \"b17e2d3c-724a-45c3-ba34-7c4b19df4f4d\"\n  }\n}\n",
-    "stderr": ""
-  },
   "terminal_close_agent": {
     "argv": [
       "terminal",
@@ -471,6 +429,136 @@ export const RUN_ORCA: Record<string, RecordedRun> = {
     ],
     "code": 1,
     "stdout": "{\n  \"id\": \"57d26de8-8c8e-44e4-a38b-51bbbfcc74b8\",\n  \"ok\": false,\n  \"error\": {\n    \"code\": \"terminal_handle_stale\",\n    \"message\": \"terminal_handle_stale\",\n    \"data\": {\n      \"nextSteps\": [\n        \"Terminal handles belong to the Orca server that issued them. If this handle came from a paired server (for example `orca terminal list --environment <server>`), pass the same --environment <server> to this command.\"\n      ]\n    }\n  },\n  \"_meta\": {\n    \"runtimeId\": \"b17e2d3c-724a-45c3-ba34-7c4b19df4f4d\"\n  }\n}\n",
+    "stderr": ""
+  },
+  "worktree_create_agent": {
+    "argv": [
+      "worktree",
+      "create",
+      "--repo",
+      "id:2095c085-d1ae-479e-b9f7-d66d2d4c40bf",
+      "--name",
+      "claude-DE-01",
+      "--no-parent",
+      "--agent",
+      "claude",
+      "--surface",
+      "terminal",
+      "--json"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"id\": \"1c195e22-d74f-4b4d-8a9d-49b899dbdac9\",\n  \"ok\": true,\n  \"result\": {\n    \"worktree\": {\n      \"id\": \"2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/work/workspaces/repo/claude-DE-01\",\n      \"identity\": {\n        \"key\": \"wt2:local:4a6e9ade-5624-4840-bd26-433ac9eae17c\",\n        \"executionHostId\": \"local\",\n        \"instanceId\": \"4a6e9ade-5624-4840-bd26-433ac9eae17c\"\n      },\n      \"instanceId\": \"4a6e9ade-5624-4840-bd26-433ac9eae17c\",\n      \"repoId\": \"2095c085-d1ae-479e-b9f7-d66d2d4c40bf\",\n      \"projectId\": \"repo:2095c085-d1ae-479e-b9f7-d66d2d4c40bf\",\n      \"hostId\": \"local\",\n      \"projectHostSetupId\": \"2095c085-d1ae-479e-b9f7-d66d2d4c40bf\",\n      \"creatorProvenance\": {\n        \"kind\": \"host\"\n      },\n      \"path\": \"/work/workspaces/repo/claude-DE-01\",\n      \"head\": \"0bb93bb92a12c873931a8f694bbc0b99d23672a4\",\n      \"branch\": \"refs/heads/claude-DE-01\",\n      \"isBare\": false,\n      \"isMainWorktree\": false,\n      \"displayName\": \"claude-DE-01\",\n      \"displayNameMode\": \"fixed\",\n      \"comment\": \"\",\n      \"linkedIssue\": null,\n      \"linkedPR\": null,\n      \"linkedLinearIssue\": null,\n      \"linkedLinearIssueWorkspaceId\": null,\n      \"linkedLinearIssueOrganizationUrlKey\": null,\n      \"linkedGitLabMR\": null,\n      \"linkedGitLabIssue\": null,\n      \"linkedBitbucketPR\": null,\n      \"linkedAzureDevOpsPR\": null,\n      \"linkedGiteaPR\": null,\n      \"linkedWorkItem\": null,\n      \"linkedTaskSourceContext\": null,\n      \"isArchived\": false,\n      \"isUnread\": false,\n      \"isPinned\": false,\n      \"sortOrder\": 1795638866522,\n      \"lastActivityAt\": 1795680648146,\n      \"createdAt\": 1795680648146,\n      \"createdWithAgent\": \"claude\",\n      \"cliProvenance\": {\n        \"kind\": \"created-by-cli\",\n        \"createdAt\": 1795680647318,\n        \"callerTerminalHandle\": \"term_10b910f8-9fb1-46e6-a467-a7dd160381a0\",\n        \"startupAgent\": \"claude\"\n      },\n      \"baseRef\": \"refs/remotes/origin/main\",\n      \"workspaceStatus\": \"in-progress\",\n      \"parentWorktreeId\": null,\n      \"childWorktreeIds\": [],\n      \"lineage\": null,\n      \"git\": {\n        \"path\": \"/work/workspaces/repo/claude-DE-01\",\n        \"head\": \"0bb93bb92a12c873931a8f694bbc0b99d23672a4\",\n        \"branch\": \"refs/heads/claude-DE-01\",\n        \"isBare\": false,\n        \"isMainWorktree\": false\n      },\n      \"linkedItems\": [],\n      \"workspaceLineage\": null\n    },\n    \"lineage\": null,\n    \"workspaceLineage\": null,\n    \"crossStoreLineage\": null,\n    \"launch\": {\n      \"outcome\": {\n        \"kind\": \"terminal\",\n        \"handle\": \"term_2f56262d-b95b-4973-b10e-299e564090d8\",\n        \"paneKey\": \"959a3e93-7d45-4853-8589-dee75c76b341:1c7ae5cb-8a04-456b-8082-238f5f42599f\"\n      },\n      \"worktreeId\": \"2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/work/workspaces/repo/claude-DE-01\",\n      \"receipt\": {\n        \"mode\": \"terminal\",\n        \"preferred\": \"terminal\",\n        \"reason\": \"requested\",\n        \"detail\": \"Started a terminal agent, as requested.\"\n      },\n      \"operationId\": \"1795680647311-58cc16aac70a48269a5156b6fbd84a4d\"\n    }\n  },\n  \"_meta\": {\n    \"runtimeId\": \"b17e2d3c-724a-45c3-ba34-7c4b19df4f4d\"\n  }\n}\n",
+    "stderr": ""
+  },
+  "worktree_create_unknown_agent": {
+    "argv": [
+      "worktree",
+      "create",
+      "--repo",
+      "id:2095c085-d1ae-479e-b9f7-d66d2d4c40bf",
+      "--name",
+      "nosuch-DE-01",
+      "--no-parent",
+      "--agent",
+      "nosuchagent",
+      "--surface",
+      "terminal",
+      "--json"
+    ],
+    "code": 1,
+    "stdout": "{\n  \"id\": \"local\",\n  \"ok\": false,\n  \"error\": {\n    \"code\": \"invalid_argument\",\n    \"message\": \"Unknown TUI agent \\\"nosuchagent\\\"\"\n  },\n  \"_meta\": {\n    \"runtimeId\": null\n  }\n}\n",
+    "stderr": ""
+  },
+  "terminal_send_brief": {
+    "argv": [
+      "terminal",
+      "send",
+      "--terminal",
+      "term_2f56262d-b95b-4973-b10e-299e564090d8",
+      "--text",
+      "<text>",
+      "--enter",
+      "--wait-submit",
+      "20",
+      "--json"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"id\": \"6e25592e-9b07-456a-9c02-f497a2905156\",\n  \"ok\": true,\n  \"result\": {\n    \"send\": {\n      \"handle\": \"term_2f56262d-b95b-4973-b10e-299e564090d8\",\n      \"accepted\": true,\n      \"bytesWritten\": 101,\n      \"prompt\": {\n        \"requestId\": \"e3a07e4d-4a16-4a93-92f5-1c784d1f49e5\",\n        \"stages\": [\n          \"input_accepted\",\n          \"turn_started\"\n        ],\n        \"provider\": \"claude\",\n        \"observation\": \"supported\",\n        \"processIncarnation\": \"dd91b39b-e454-467f-8c25-dac1f4b3d74a\",\n        \"generation\": 147,\n        \"baselineWorkingSequence\": 0,\n        \"baselineExplicitWorkingStartedAt\": null,\n        \"baselinePermissionSequence\": 0\n      }\n    },\n    \"mutation\": {\n      \"requestId\": \"e3a07e4d-4a16-4a93-92f5-1c784d1f49e5\",\n      \"replayed\": false\n    }\n  },\n  \"_meta\": {\n    \"runtimeId\": \"b17e2d3c-724a-45c3-ba34-7c4b19df4f4d\"\n  }\n}\n",
+    "stderr": ""
+  },
+  "terminal_send_no_turn": {
+    "argv": [
+      "terminal",
+      "send",
+      "--terminal",
+      "term_0f1c89bb-7d65-45d4-823e-2e9248f55c08",
+      "--text",
+      "<text>",
+      "--enter",
+      "--wait-submit",
+      "2",
+      "--json"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"id\": \"2bb14b98-3285-4e15-abcb-0c1c7bf2dd1d\",\n  \"ok\": true,\n  \"result\": {\n    \"send\": {\n      \"handle\": \"term_0f1c89bb-7d65-45d4-823e-2e9248f55c08\",\n      \"accepted\": true,\n      \"bytesWritten\": 40,\n      \"prompt\": {\n        \"requestId\": \"a7f3d866-a620-476d-8baf-854096dd20d8\",\n        \"stages\": [\n          \"input_accepted\"\n        ],\n        \"provider\": \"claude\",\n        \"observation\": \"supported\",\n        \"processIncarnation\": \"621ca2c7-d3c9-4b96-8e56-e490e0dafb05\",\n        \"generation\": 169,\n        \"baselineWorkingSequence\": 2,\n        \"baselineExplicitWorkingStartedAt\": 1795680727252,\n        \"baselinePermissionSequence\": 0\n      }\n    },\n    \"mutation\": {\n      \"requestId\": \"a7f3d866-a620-476d-8baf-854096dd20d8\",\n      \"replayed\": false\n    },\n    \"warnings\": [\n      \"input was accepted, but no turn start was observed yet (a send without --wait-submit does not wait for one). Confirm delivery by reissuing the exact command with --retry-request a7f3d866-a620-476d-8baf-854096dd20d8 --wait-submit <seconds>; the same request ID observes this prompt instead of sending it again.\"\n    ]\n  },\n  \"_meta\": {\n    \"runtimeId\": \"b17e2d3c-724a-45c3-ba34-7c4b19df4f4d\"\n  }\n}\n",
+    "stderr": ""
+  },
+  "terminal_send_blocked": {
+    "argv": [
+      "terminal",
+      "send",
+      "--terminal",
+      "term_9acf27bb-1e22-4cad-849a-4009e81cee15",
+      "--text",
+      "<text>",
+      "--enter",
+      "--wait-submit",
+      "25",
+      "--json"
+    ],
+    "code": 1,
+    "stdout": "{\n  \"id\": \"d3521253-1ed6-4122-a238-b7c0fba70b3c\",\n  \"ok\": false,\n  \"error\": {\n    \"code\": \"agent_prompt_blocked\",\n    \"message\": \"agent_prompt_blocked The agent is showing a permission or trust prompt; to answer it, send --text and --enter as separate commands. Terminal prompt request ID: d932a3da-f3e9-49c4-a4a7-deeea37db5f5. Re-issue the exact command with --retry-request d932a3da-f3e9-49c4-a4a7-deeea37db5f5 --wait-submit <seconds>; do not retry it without that ID.\",\n    \"data\": {\n      \"orchestrationRequestId\": \"d932a3da-f3e9-49c4-a4a7-deeea37db5f5\",\n      \"originalCommand\": [\n        \"orca\",\n        \"terminal\",\n        \"send\",\n        \"--terminal\",\n        \"term_9acf27bb-1e22-4cad-849a-4009e81cee15\",\n        \"--text\",\n        \"Reply with the single word ready and do nothing else.\",\n        \"--enter\",\n        \"--wait-submit\",\n        \"25\",\n        \"--json\"\n      ]\n    }\n  },\n  \"_meta\": {\n    \"runtimeId\": \"b17e2d3c-724a-45c3-ba34-7c4b19df4f4d\"\n  }\n}\n",
+    "stderr": ""
+  },
+  "terminal_send_closed": {
+    "argv": [
+      "terminal",
+      "send",
+      "--terminal",
+      "term_9acf27bb-1e22-4cad-849a-4009e81cee15",
+      "--text",
+      "<text>",
+      "--enter",
+      "--wait-submit",
+      "2",
+      "--json"
+    ],
+    "code": 1,
+    "stdout": "{\n  \"id\": \"8c8b47d3-f920-4de0-8b28-85cf8b700358\",\n  \"ok\": false,\n  \"error\": {\n    \"code\": \"terminal_not_writable\",\n    \"message\": \"terminal_not_writable Terminal prompt request ID: 4cc82f01-c403-4280-b1ec-74c434a81217. Re-issue the exact command with --retry-request 4cc82f01-c403-4280-b1ec-74c434a81217 --wait-submit <seconds>; do not retry it without that ID.\",\n    \"data\": {\n      \"orchestrationRequestId\": \"4cc82f01-c403-4280-b1ec-74c434a81217\",\n      \"originalCommand\": [\n        \"orca\",\n        \"terminal\",\n        \"send\",\n        \"--terminal\",\n        \"term_9acf27bb-1e22-4cad-849a-4009e81cee15\",\n        \"--text\",\n        \"hi\",\n        \"--enter\",\n        \"--wait-submit\",\n        \"2\",\n        \"--json\"\n      ]\n    }\n  },\n  \"_meta\": {\n    \"runtimeId\": \"b17e2d3c-724a-45c3-ba34-7c4b19df4f4d\"\n  }\n}\n",
+    "stderr": ""
+  },
+  "terminal_close_first_tab": {
+    "argv": [
+      "terminal",
+      "close",
+      "--terminal",
+      "term_2f56262d-b95b-4973-b10e-299e564090d8",
+      "--json"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"id\": \"ae88d6e8-b546-4baf-8702-a7c3a2c69a03\",\n  \"ok\": true,\n  \"result\": {\n    \"close\": {\n      \"handle\": \"term_2f56262d-b95b-4973-b10e-299e564090d8\",\n      \"tabId\": \"959a3e93-7d45-4853-8589-dee75c76b341\",\n      \"ptyKilled\": true\n    }\n  },\n  \"_meta\": {\n    \"runtimeId\": \"b17e2d3c-724a-45c3-ba34-7c4b19df4f4d\"\n  }\n}\n",
+    "stderr": ""
+  },
+  "terminal_show_live": {
+    "argv": [
+      "terminal",
+      "show",
+      "--terminal",
+      "term_a0d99dc6-68e5-4663-be9b-4de13230cd64",
+      "--json"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"id\": \"e58c402c-22ca-4b6b-b27d-c9f594df5706\",\n  \"ok\": true,\n  \"result\": {\n    \"terminal\": {\n      \"handle\": \"term_a0d99dc6-68e5-4663-be9b-4de13230cd64\",\n      \"ptyId\": \"2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/work/workspaces/repo/claude-DE-01@@787c8797\",\n      \"incarnationId\": \"679cea67-6952-4350-8218-1a3f32851d3a\",\n      \"orphaned\": false,\n      \"worktreeId\": \"2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/work/workspaces/repo/claude-DE-01\",\n      \"worktreePath\": \"/work/workspaces/repo/claude-DE-01\",\n      \"branch\": \"refs/heads/claude-DE-01\",\n      \"tabId\": \"542c3cef-3904-4122-b092-2804d4886618\",\n      \"leafId\": \"34bdcca5-9f6c-4cea-ad46-28667b97fdf1\",\n      \"title\": \"Terminal 1\",\n      \"connected\": true,\n      \"writable\": true,\n      \"lastOutputAt\": 1795680588289,\n      \"preview\": \"me@mac claude-DE-01 %\",\n      \"executionHostId\": \"local\",\n      \"paneRuntimeId\": -1,\n      \"rendererGraphEpoch\": 0,\n      \"agentWait\": null\n    }\n  },\n  \"_meta\": {\n    \"runtimeId\": \"b17e2d3c-724a-45c3-ba34-7c4b19df4f4d\"\n  }\n}\n",
     "stderr": ""
   }
 }

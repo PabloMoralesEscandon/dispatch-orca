@@ -67,7 +67,7 @@ export type BriefInput = {
 }
 
 /**
- * The prompt `orca agent launch --prompt` hands the agent. Self-contained: what to do, where,
+ * The brief `orca terminal send` types into the agent's first tab once the task is started. Self-contained: what to do, where,
  * Dispatch's critical rules with the path of the board's AGENTS.md, and the protocol (ADR 0003: the
  * agent finishes the task itself; commit, never push).
  */
@@ -131,17 +131,40 @@ export function parseCreatedWorktree(result: unknown): CreatedWorktree | null {
   return { id: wt.id, path: wt.path, branch, name: typeof wt.displayName === 'string' ? wt.displayName : '', identityKey: identity }
 }
 
-/** The prompt outcome that means the brief reached the agent (seen on Orca 1.4.256 for claude and codex). */
-export const PROMPT_DELIVERED = 'handed-to-terminal'
+/**
+ * What `orca worktree create --agent <a> --json` started in the worktree's first tab
+ * (`result.launch.outcome`). An Orca older than 1.4.256's `launch` answers only
+ * `result.agentTerminalHandle`, which is a terminal.
+ */
+export type CreatedAgent = { kind: string | null; handle: string | null }
 
-/** What `orca agent launch --json` started (`result.outcome`) and what became of the prompt (`result.prompt`). */
-export type Launched = { kind: string | null; handle: string | null; delivery: string | null; outcome: string | null }
-
-export function parseLaunch(result: unknown): Launched {
+export function parseCreatedAgent(result: unknown): CreatedAgent {
   const r = isObject(result) ? result : {}
-  const out = isObject(r.outcome) ? r.outcome : {}
-  const prompt = isObject(r.prompt) ? r.prompt : {}
-  return { kind: str(out.kind), handle: str(out.handle), delivery: str(prompt.delivery), outcome: str(prompt.outcome) }
+  const launch = isObject(r.launch) ? r.launch : {}
+  const out = isObject(launch.outcome) ? launch.outcome : {}
+  const handle = str(out.handle)
+  if (handle) return { kind: str(out.kind), handle }
+  const legacy = str(r.agentTerminalHandle)
+  return legacy ? { kind: 'terminal', handle: legacy } : { kind: str(out.kind), handle: null }
+}
+
+/**
+ * The stage of `orca terminal send --enter --wait-submit` that means the agent took the brief and
+ * began a turn on it (seen on Orca 1.4.256 for claude). `input_accepted` alone means the text was
+ * typed but no turn start was seen in the wait.
+ */
+export const BRIEF_TURN_STARTED = 'turn_started'
+
+/** What `orca terminal send --json` said about the brief: the furthest stage seen and how Orca observed it. */
+export type BriefSent = { stage: string | null; observation: string | null; confirmed: boolean }
+
+export function parseBriefSend(result: unknown): BriefSent {
+  const r = isObject(result) ? result : {}
+  const send = isObject(r.send) ? r.send : {}
+  const prompt = isObject(send.prompt) ? send.prompt : {}
+  const stages = Array.isArray(prompt.stages) ? prompt.stages.filter((s): s is string => typeof s === 'string' && s !== '') : []
+  const confirmed = send.accepted === true && stages.includes(BRIEF_TURN_STARTED)
+  return { stage: confirmed ? BRIEF_TURN_STARTED : (stages.at(-1) ?? null), observation: str(prompt.observation), confirmed }
 }
 
 function str(v: unknown): string | null {

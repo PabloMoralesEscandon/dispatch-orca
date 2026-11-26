@@ -33,7 +33,7 @@ const RUN: AgentRun = {
   tasks: ['DE-01'],
   reviewGate: null,
   issueUrl: 'https://github.com/PabloMoralesEscandon/dispatch-orca/issues/7',
-  prompt: { delivery: 'submit', outcome: 'handed-to-terminal', confirmed: true },
+  prompt: { delivery: 'supported', outcome: 'turn_started', confirmed: true },
   startedAt: 1794924554820
 }
 
@@ -75,7 +75,7 @@ test('a ready task offers Run with claude; it sends task.run and then says where
   await view?.press({ text: 'Run with claude' })
   assert.deepEqual(runs, [{ dir: DIR, repoId: REPO.id, id: 'DE-01', agent: 'claude' }])
   assert.ok(shows('claude is working on DE-01'))
-  assert.ok(shows('The brief was handed to claude in terminal term_567f4a07-6976-4bb0-9e94-18eb922c8adb.'))
+  assert.ok(shows('claude took the brief in terminal term_567f4a07-6976-4bb0-9e94-18eb922c8adb.'))
   assert.ok(shows('claude-DE-01'))
   assert.deepEqual(view?.errors, [])
   assert.deepEqual(view?.warnings, [])
@@ -96,7 +96,7 @@ test('while the worker runs, the panel says which step it is on', async () => {
   let during = ''
   let button: unknown = 'not looked at'
   await open(READY, async () => {
-    void view?.post('run.progress', { dir: DIR, id: 'DE-01', step: 'launch' })
+    void view?.post('run.progress', { dir: DIR, id: 'DE-01', step: 'brief' })
     await new Promise((r) => setTimeout(r, 50))
     during = tree()
     button = view?.find({ type: 'Button', text: 'Run with claude' })
@@ -104,7 +104,7 @@ test('while the worker runs, the panel says which step it is on', async () => {
   })
   await view?.press({ text: 'Run with claude' })
   assert.ok(during.includes('Running DE-01 with claude'), during.slice(0, 300))
-  assert.ok(during.includes('Launching the agent with its brief…'))
+  assert.ok(during.includes('Handing the agent its brief…'))
   assert.equal(button, null, 'no second run while one is going')
   assert.ok(shows('claude is working on DE-01'))
 })
@@ -167,11 +167,11 @@ test('a no-review task with dependents offers the whole sequence', async () => {
 })
 
 test('a run whose brief Orca did not confirm is shown as kept, with a link to the agent\'s terminal', async () => {
-  const unconfirmed: AgentRun = { ...RUN, prompt: { delivery: 'submit', outcome: 'not-ready', confirmed: false } }
+  const unconfirmed: AgentRun = { ...RUN, prompt: { delivery: 'supported', outcome: 'input_accepted', confirmed: false } }
   const { switches } = await open(READY, () => ({ ok: true, run: unconfirmed, board: null }))
   await view?.press({ text: 'Run with claude' })
   assert.ok(shows("Brief not confirmed: check the agent's terminal"))
-  assert.ok(shows('prompt outcome: not-ready'))
+  assert.ok(shows('prompt outcome: input_accepted'))
   assert.ok(shows('The run is kept: open the terminal to see whether claude has the brief.'))
   assert.ok(!shows('claude is working on DE-01'), 'not shown as a confirmed run')
   assert.ok(!shows('Rolled back'))

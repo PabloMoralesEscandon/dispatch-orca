@@ -1,6 +1,6 @@
 // "Run with agent" in the inspector (DO-07, ADR 0010): pick claude or codex and press Run. The
-// worker does the rest (`task.run`): an Orca worktree with the task's issue, `dispatch workspace
-// adopt` and `start` as the agent, and `orca agent launch` with the brief. While it runs the panel
+// worker does the rest (`task.run`): an Orca worktree with the task's issue and the agent as its
+// first tab, `dispatch workspace adopt` and `start` as the agent, then the brief sent to the agent. While it runs the panel
 // says which step it is on; afterwards it shows where the agent works, or what failed and what the
 // run undid. A run whose brief Orca did not confirm is kept and says so, with its terminal (AG-10).
 import { atom, Badge, Button, Callout, Checkbox, Code, plugin, read, Row, Select, set, Stack, Text } from 'orca'
@@ -24,11 +24,11 @@ const switchErrors = atom<Record<string, string>>('runSwitchErrors', {})
 
 export const STEP_LABELS: Record<RunStep, string> = {
   check: 'Checking the task, Dispatch and the repo',
-  worktree: 'Creating the Orca worktree',
+  worktree: 'Creating the Orca worktree with the agent',
   reference: 'Attaching the issue to the worktree',
   adopt: 'Recording the worktree in Dispatch',
   start: 'Starting the task as the agent',
-  launch: 'Launching the agent with its brief'
+  brief: 'Handing the agent its brief'
 }
 
 /** The panel's setup hands `run.progress` here. */
@@ -130,7 +130,7 @@ function RunForm({ dir, task, repoId }: { dir: string; task: TaskDetail; repoId:
           size="sm"
           icon="play"
           disabled={isActing()}
-          tooltip={`orca worktree create … --name ${name}; dispatch workspace adopt ${task.id} --actor ${agent}${sequence ? ' --sequence' : ''} --external orca:<worktree>; dispatch start ${task.id} --actor ${agent}; orca agent launch --agent ${agent} --prompt <brief>`}
+          tooltip={`orca worktree create … --name ${name} --agent ${agent} --surface terminal; dispatch workspace adopt ${task.id} --actor ${agent}${sequence ? ' --sequence' : ''} --external orca:<worktree>; dispatch start ${task.id} --actor ${agent}; orca terminal send --text <brief> --enter --wait-submit`}
           onPress={() => runWithAgent(dir, repoId, task.id, agent, sequence)}
         >
           {`Run with ${agent}`}
@@ -145,7 +145,7 @@ function RunForm({ dir, task, repoId }: { dir: string; task: TaskDetail; repoId:
         />
       ) : null}
       <Text muted size="xs">
-        {`Creates the worktree ${name}${task.issue ? ` linked to the issue` : ''}, records it in Dispatch, starts ${task.id} as ${agent} and hands ${agent} a brief: commit on the branch, do not push, finish with dispatch finish.`}
+        {`Creates the worktree ${name}${task.issue ? ` linked to the issue` : ''} with ${agent} in its first tab, records it in Dispatch, starts ${task.id} as ${agent} and then hands ${agent} a brief: commit on the branch, do not push, finish with dispatch finish.`}
       </Text>
     </Stack>
   )
@@ -170,7 +170,7 @@ export async function openTerminal(dir: string, id: string, handle: string): Pro
 function RunOutcomeNote({ dir, id, outcome }: { dir: string; id: string; outcome: RunOutcome }) {
   if (outcome.ok) {
     const r = outcome.run
-    // Any prompt outcome but handed-to-terminal: the agent runs, but may not have the brief (AG-10).
+    // Any outcome short of a started turn: the agent runs, but may not have the brief (AG-10).
     const confirmed = r.prompt.confirmed
     const switchError = read(switchErrors)[scopeKey(dir, id)]
     return (
@@ -181,7 +181,7 @@ function RunOutcomeNote({ dir, id, outcome }: { dir: string; id: string; outcome
         <Stack gap="xs">
           <Text size="sm">
             {confirmed
-              ? `The brief was handed to ${r.agent} in terminal ${r.terminal}.`
+              ? `${r.agent} took the brief in terminal ${r.terminal}.`
               : `${r.agent} is running on ${r.taskId} in terminal ${r.terminal}, but Orca did not confirm it got the brief (prompt outcome: ${r.prompt.outcome ?? 'none'}). The run is kept: open the terminal to see whether ${r.agent} has the brief.`}
           </Text>
           <Text size="xs">

@@ -105,7 +105,7 @@ const STATUS_BUSY_RETRY_MS = 1_000
 export const RUNS_KEY = 'runs'
 /** How many runs storage keeps; the oldest go first. */
 const RUNS_LIMIT = 100
-/** An Orca terminal handle, as `orca agent launch` gives it; never read as an option. */
+/** An Orca terminal handle, as `orca worktree create --agent` gives it; never read as an option. */
 const TERMINAL_HANDLE = /^term_[A-Za-z0-9-]{1,100}$/
 /** How many focused contexts the worker remembers the repo of, for `board.current` with `reuse`. */
 const RESOLVED_LIMIT = 32

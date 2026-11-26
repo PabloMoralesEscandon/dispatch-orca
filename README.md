@@ -51,9 +51,10 @@ With that access, the plugin only:
 - runs `orca repo list`, `orca worktree list` and `orca terminal list` (read-only, `--json`), and
   `orca plugin list` and `orca plugin open` when you click the status bar item (or run "Open
   Dispatch panel") to show the panel;
-- when you press Run with agent: `orca worktree create` and `orca agent launch`, which starts the
-  agent you chose in a new worktree, where it works with that agent's own access. To undo a failed
-  run, `orca terminal close`, `orca terminal show`, `git status --porcelain` in the new worktree and
+- when you press Run with agent: `orca worktree create --agent`, which starts the agent you chose
+  as the first tab of a new worktree, where it works with that agent's own access, and `orca
+  terminal send` to type its brief once the task is started. To undo a failed run, `orca terminal
+  close`, `orca terminal show`, `git status --porcelain` in the new worktree and
   `orca worktree rm --delete-branch`, but only for a worktree the run created and left clean;
 - watches `dispatch.json` in the focused board's directory (for the status bar item) and in the
   board directories open panels show;
@@ -101,18 +102,20 @@ repo's name:
   [Dispatch#5](https://github.com/PabloMoralesEscandon/Dispatch/issues/5) and is not offered.
 - **Run with an agent** ([ADR 0010](docs/adr/0010-run-with-agent.md)): on a ready, unassigned task,
   pick claude or codex and press Run. The worker then:
-  - creates an Orca worktree `<agent>-<task>` with the task's issue;
+  - creates an Orca worktree `<agent>-<task>` with the task's issue and the agent as its first and
+    only tab (`orca worktree create --agent`), so the workspace opens on the agent, with no empty
+    Terminal 1. The agent waits without a prompt;
   - records it with `dispatch workspace adopt --external orca:<worktree id>`;
   - starts the task as the agent;
-  - launches the agent with `orca agent launch --prompt`, giving it a brief: the task, the issue,
-    the Dispatch protocol (commit on the branch, never push, `dispatch finish`), Dispatch's
-    critical rules and the path of the board's AGENTS.md.
+  - only then types the brief into the agent (`orca terminal send --enter --wait-submit`): the
+    task, the issue, the Dispatch protocol (commit on the branch, never push, `dispatch finish`),
+    Dispatch's critical rules and the path of the board's AGENTS.md.
 
   The panel shows each step. If a step fails, the run is undone: the agent's terminal closed, the
   task unassigned, the workspace record removed, and the worktree removed if it is still clean. The
-  panel then says what was undone and what was left. Once the agent runs in its terminal nothing is
-  undone: if Orca does not confirm the brief reached it (any prompt outcome but
-  `handed-to-terminal`), the run is kept and the panel shows "Brief not confirmed: check the agent's
+  panel then says what was undone and what was left. Once the brief is typed into a live agent
+  nothing is undone: if Orca does not confirm that a turn started (`turn_started`), or refuses the
+  send while a dialog covers the agent and its terminal is still live, the run is kept and the panel shows "Brief not confirmed: check the agent's
   terminal" with an Open terminal button (`orca terminal switch`). "Whole sequence" covers a chain
   of no-review tasks with one worktree (`--sequence`). Running needs a Dispatch with `workspace
   adopt` ([Dispatch#4](https://github.com/PabloMoralesEscandon/Dispatch/issues/4), on master), and the

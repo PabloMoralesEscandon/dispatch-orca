@@ -30,6 +30,9 @@ The plugin host API (1.5) has no method to create a worktree or link an issue, a
   - `orca worktree create … --issue <N> --no-parent --json`
   - `orca reference add … --json`
   - `orca agent launch … --prompt … --json`
+  - *Since AG-12 (ADR 0010):* Run with agent starts the agent with `orca worktree create … --agent
+    <a> --surface terminal --json`, as the worktree's first tab, and types the brief with `orca
+    terminal send … --enter --wait-submit <s> --json` once the task is started. Still the CLI.
 - It does not use the host `agent.launch` method.
 - The `orca` binary is resolved from the Orca app bundle, not from PATH:
   `path.resolve(process.execPath, '../../../../../Resources/bin/orca')` on macOS, checked with
