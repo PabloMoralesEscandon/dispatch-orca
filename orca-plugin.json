@@ -20,6 +20,14 @@
         "ui": "components"
       }
     ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      },
+      {
+        "on": "workspace.removed"
+      }
+    ],
     "settings": [
       {
         "key": "boards",
@@ -55,6 +63,9 @@
     },
     {
       "kind": "workspace:read"
+    },
+    {
+      "kind": "agent:read"
     }
   ]
 }

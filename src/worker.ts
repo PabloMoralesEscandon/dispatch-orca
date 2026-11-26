@@ -3,12 +3,26 @@
 // it with `dispatch list all --json` and `dispatch status --json`. It watches the board's
 // dispatch.json and tells the panel when it changes (ADR 0006). The panel's actions run one
 // `dispatch … --json` mutation each, as actor `user` (ADR 0008). "Run with agent" gives a ready task
-// an Orca worktree and a launched agent (src/run-task.ts, ADR 0010). Orca transpiles this file on load.
-import type { OrcaWorkerApi } from 'orca/worker'
+// an Orca worktree and a launched agent (src/run-task.ts, ADR 0010). `agent.status.changed` and
+// `workspace.removed` are matched to launched runs by worktree path with repeats dropped, as
+// plugin-side progress hints that never write dispatch.json (src/agent-events.ts, ADR 0003). Orca
+// transpiles this file on load.
+import type { Disposable, OrcaWorkerApi } from 'orca/worker'
 import { mkdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
-import { findBinding, parseBindings, slugFromCanonicalKey, withBinding, type RepoKeys } from './bindings.ts'
 import { actionArgs } from './actions.ts'
+import {
+  AgentEventTracker,
+  normalizeWorktreePath,
+  parseStoredProgress,
+  parseStoredRuns,
+  PROGRESS_KEY,
+  runStorageKey,
+  worktreePathFromWorkspaceId,
+  type AgentStatusEvent,
+  type WorkspaceRemovedEvent
+} from './agent-events.ts'
+import { findBinding, parseBindings, slugFromCanonicalKey, withBinding, type RepoKeys } from './bindings.ts'
 import { boardData, parseTaskDetail } from './board.ts'
 import {
   dispatchInit,
@@ -23,6 +37,7 @@ import { resolveOrcaBin, runOrca, type OrcaError } from './orca-cli.ts'
 import type {
   ActionAnswer,
   ActionError,
+  AgentProgress,
   AgentRun,
   BoardData,
   BoardView,
@@ -40,6 +55,8 @@ import { expandHome } from './run.ts'
 import { runTask } from './run-task.ts'
 import { BoardWatchers, boardStamp } from './watch.ts'
 
+export { PROGRESS_KEY }
+
 type Config = { boards: string; dispatchPath: string; orcaPath: string }
 type Repo = RepoSummary & { canonicalKey: string | null }
 
@@ -54,6 +71,7 @@ const TERMINAL_HANDLE = /^term_[A-Za-z0-9-]{1,100}$/
 const RESOLVED_LIMIT = 32
 
 let active: BoardWatchers | null = null
+let subscriptions: Disposable[] = []
 
 export default function activate(orca: OrcaWorkerApi): void {
   let repoCache: { at: number; bin: string; repos: Repo[] } | null = null
@@ -67,6 +85,15 @@ export default function activate(orca: OrcaWorkerApi): void {
     log: (m) => orca.log(m)
   })
   active = watchers
+  subscriptions = []
+  const tracker = new AgentEventTracker()
+  let eventQueue: Promise<void> = Promise.resolve()
+
+  function enqueueEvent(task: () => Promise<void>): Promise<void> {
+    const next = eventQueue.then(task, task)
+    eventQueue = next.catch(() => {})
+    return next
+  }
 
   async function config(): Promise<Config> {
     const s = await orca.settings.get()
@@ -278,17 +305,59 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   /** Keeps the run with its task in plugin storage: DO-08 follows its terminal from there. */
   async function remember(run: AgentRun): Promise<void> {
+    await enqueueEvent(async () => {
+      try {
+        const stored = await orca.storage.get(RUNS_KEY)
+        const runs = stored && typeof stored === 'object' && !Array.isArray(stored) ? { ...(stored as Record<string, unknown>) } : {}
+        const key = runStorageKey(run.dir, run.taskId)
+        delete runs[key]
+        runs[key] = json(run)
+        const keys = Object.keys(runs)
+        for (const old of keys.slice(0, Math.max(0, keys.length - RUNS_LIMIT))) delete runs[old]
+        await orca.storage.set(RUNS_KEY, runs as never)
+
+        // Clear any progress and repeat memory from an earlier run of this task.
+        tracker.forgetRun(key)
+        const prevProgress = parseStoredProgress(await orca.storage.get(PROGRESS_KEY))
+        if (key in prevProgress) {
+          delete prevProgress[key]
+          await orca.storage.set(PROGRESS_KEY, json(prevProgress) as never)
+        }
+      } catch (e) {
+        orca.log(`could not store the run of ${run.taskId}: ${(e as Error).message}`)
+      }
+    })
+  }
+
+  /**
+   * Matches `agent.status.changed` to a run this plugin launched by worktree path, ignores foreign
+   * workspaces/terminals, and drops repeats (AG-01, ADR 0003). Never touches dispatch.json.
+   */
+  async function onAgentStatus(event: AgentStatusEvent): Promise<void> {
     try {
-      const stored = await orca.storage.get(RUNS_KEY)
-      const runs = stored && typeof stored === 'object' && !Array.isArray(stored) ? { ...(stored as Record<string, unknown>) } : {}
-      const key = `${run.dir}\n${run.taskId}`
-      delete runs[key]
-      runs[key] = json(run)
-      const keys = Object.keys(runs)
-      for (const old of keys.slice(0, Math.max(0, keys.length - RUNS_LIMIT))) delete runs[old]
-      await orca.storage.set(RUNS_KEY, runs as never)
+      const runs = parseStoredRuns(await orca.storage.get(RUNS_KEY))
+      if (runs.length === 0) return
+      const term = typeof event.terminalId === 'string' && event.terminalId !== '' ? event.terminalId : null
+      const candidates = term ? runs.filter((r) => r.terminal === term) : runs
+      if (candidates.length === 0) return
+      let normalize: (p: string) => string = normalizeWorktreePath
+      if (event.workspaceId !== null) {
+        const rawEventPath = worktreePathFromWorkspaceId(event.workspaceId)
+        if (!rawEventPath) return
+        normalize = await canonicalNormalizer([...candidates.map((r) => r.worktree.path), rawEventPath])
+      } else if (!term) {
+        return
+      }
+      const stored = parseStoredProgress(await orca.storage.get(PROGRESS_KEY))
+      const update = tracker.onStatus(event, candidates, stored, normalize)
+      if (!update) return
+      await saveProgress(stored, [update])
+      orca.log(
+        `agent ${update.progress.taskId} (${update.progress.agent}): ${update.progress.hint} (state=${update.progress.state}${update.progress.outcome ? `, outcome=${update.progress.outcome}` : ''})`
+      )
+      orca.panels.post('agent.progress', json({ kind: update.kind, progress: update.progress }))
     } catch (e) {
-      orca.log(`could not store the run of ${run.taskId}: ${(e as Error).message}`)
+      orca.log(`agent.status.changed failed: ${(e as Error).message}`)
     }
   }
 
@@ -311,6 +380,57 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
+  /**
+   * Matches `workspace.removed` to runs at that worktree path and ignores foreign workspaces
+   * (AG-01, ADR 0003). Never touches dispatch.json.
+   */
+  async function onWorkspaceRemoved(event: WorkspaceRemovedEvent): Promise<void> {
+    try {
+      const runs = parseStoredRuns(await orca.storage.get(RUNS_KEY))
+      if (runs.length === 0) return
+      const rawEventPath = event.path || worktreePathFromWorkspaceId(event.workspaceId)
+      if (!rawEventPath) return
+      const normalize = await canonicalNormalizer([...runs.map((r) => r.worktree.path), rawEventPath])
+      const stored = parseStoredProgress(await orca.storage.get(PROGRESS_KEY))
+      const updates = tracker.onWorkspaceRemoved(event, runs, stored, normalize)
+      if (updates.length === 0) return
+      await saveProgress(stored, updates)
+      for (const update of updates) {
+        orca.log(`workspace removed for ${update.progress.taskId}: ${update.progress.worktreePath}`)
+        orca.panels.post('agent.progress', json({ kind: update.kind, progress: update.progress }))
+      }
+    } catch (e) {
+      orca.log(`workspace.removed failed: ${(e as Error).message}`)
+    }
+  }
+
+  async function saveProgress(
+    stored: Record<string, AgentProgress>,
+    updates: readonly { key: string; progress: AgentProgress }[]
+  ): Promise<void> {
+    const next: Record<string, AgentProgress> = { ...stored }
+    for (const u of updates) {
+      delete next[u.key]
+      next[u.key] = json(u.progress)
+    }
+    const keys = Object.keys(next)
+    for (const old of keys.slice(0, Math.max(0, keys.length - RUNS_LIMIT))) delete next[old]
+    await orca.storage.set(PROGRESS_KEY, next as never)
+  }
+
+  async function readProgress(rawDir?: string): Promise<{ progress: Record<string, AgentProgress> }> {
+    await eventQueue
+    const stored = parseStoredProgress(await orca.storage.get(PROGRESS_KEY))
+    if (rawDir === undefined) return { progress: stored }
+    const dir = boardDir(rawDir)
+    if (!dir) return { progress: {} }
+    const want = normalizeWorktreePath(dir)
+    const filtered: Record<string, AgentProgress> = {}
+    for (const [k, v] of Object.entries(stored)) {
+      if (normalizeWorktreePath(v.dir) === want) filtered[k] = v
+    }
+    return { progress: filtered }
+  }
   async function watchBoard(rawDir: string): Promise<{ stamp: string | null }> {
     const dir = path.normalize(rawDir)
     if (!path.isAbsolute(dir)) return { stamp: null }
@@ -331,16 +451,23 @@ export default function activate(orca: OrcaWorkerApi): void {
   // No signal: a run that has begun finishes or rolls back, even if the panel stops waiting.
   orca.panels.handle('task.run', async (input) => json(await runWithAgent(input)))
   orca.panels.handle('terminal.switch', async (input, { signal }) => json(await switchTerminal(input, signal)))
-  orca.settings.onDidChange(() => {
-    repoCache = null
-    resolved.clear()
-    orca.panels.post('board.changed', { reason: 'settings' })
-  })
+  orca.panels.handle('agent.progress', async (input) => json(await readProgress(input?.dir)))
+  subscriptions.push(
+    orca.events.on('agent.status.changed', (event) => enqueueEvent(() => onAgentStatus(event))),
+    orca.events.on('workspace.removed', (event) => enqueueEvent(() => onWorkspaceRemoved(event))),
+    orca.settings.onDidChange(() => {
+      repoCache = null
+      resolved.clear()
+      orca.panels.post('board.changed', { reason: 'settings' })
+    })
+  )
 }
 
 export function deactivate(): void {
   active?.closeAll()
   active = null
+  for (const sub of subscriptions) sub.dispose()
+  subscriptions = []
 }
 
 /** Same workspace and terminals as an earlier `board.current`. */
@@ -429,6 +556,14 @@ async function canonicalPrefix(p: string): Promise<string> {
       head = up
     }
   }
+}
+
+/** Resolves symlinks on each path's longest existing prefix so deleted worktrees still match. */
+async function canonicalNormalizer(paths: readonly string[]): Promise<(p: string) => string> {
+  const unique = [...new Set(paths.filter(Boolean))]
+  const resolved = await Promise.all(unique.map(async (p) => [p, normalizeWorktreePath(await canonicalPrefix(p))] as const))
+  const map = new Map(resolved)
+  return (p: string) => map.get(p) ?? normalizeWorktreePath(p)
 }
 
 /** Answers must be strict JSON: an undefined field fails the request (docs/spike-worker.md). */

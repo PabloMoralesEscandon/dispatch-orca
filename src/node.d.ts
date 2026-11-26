@@ -45,6 +45,7 @@ declare module 'node:fs/promises' {
   export function rename(from: string, to: string): Promise<void>
   export function rm(p: string, options?: { recursive?: boolean; force?: boolean }): Promise<void>
   export function chmod(p: string, mode: number): Promise<void>
+  export function symlink(target: string, path: string): Promise<void>
 }
 
 declare module 'node:child_process' {
