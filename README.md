@@ -55,7 +55,8 @@ With that access, the plugin only:
   agent you chose in a new worktree, where it works with that agent's own access. To undo a failed
   run, `orca terminal close`, `orca terminal show`, `git status --porcelain` in the new worktree and
   `orca worktree rm --delete-branch`, but only for a worktree the run created and left clean;
-- watches `dispatch.json` in the board directories the panel shows;
+- watches `dispatch.json` in the focused board's directory (for the status bar item) and in the
+  board directories open panels show;
 - listens to `agent.status.changed` and `workspace.removed` for runs this plugin started, ignoring
   foreign workspaces and terminals and storing only plugin-side progress hints (never writing
   `dispatch.json`).

@@ -90,12 +90,12 @@ type StatusOutcome =
   | { kind: 'unbound' }
   | { kind: 'bound'; repoName: string; board: StatusRead }
   | { kind: 'busy'; dir: string; repoName: string }
-  | { kind: 'error'; dir: string; repoName: string; error: ViewError }
+  | { kind: 'error'; dir: string; repoName: string; stamp: string | null; error: ViewError }
 type StatusState =
   | { kind: 'unset' }
   | { kind: 'hidden'; reason: 'no-workspace' | 'no-repo' | 'unbound' | 'error' }
   | { kind: 'bound'; dir: string; repoName: string; stamp: string | null }
-  | { kind: 'error'; dir: string; repoName: string | null }
+  | { kind: 'error'; dir: string; repoName: string | null; stamp: string | null }
 
 const REPO_CACHE_MS = 30_000
 /** How often the worker checks dispatch.json's stamp for the status bar while no panel is open. */
@@ -138,7 +138,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       orca.log(`dispatch.json changed in ${dir}`)
       orca.panels.post('board.changed', { reason: 'disk', dir, stamp })
       if ((statusState.kind === 'bound' || statusState.kind === 'error') && statusState.dir === dir) {
-        if (statusState.kind !== 'bound' || statusState.stamp !== stamp)
+        if (statusState.stamp !== stamp)
           void refreshStatusBoard(dir, statusState.repoName ?? '')
       }
     },
@@ -352,7 +352,9 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (!read.ok) {
         if (read.error.code === 'no_board') return { kind: 'unbound' }
         if (read.error.code === 'busy') return { kind: 'busy', dir: binding.dir, repoName: repo.name }
-        return { kind: 'error', dir: binding.dir, repoName: repo.name, error: fromDispatch(read.error) }
+        const stamp = await boardStamp(binding.dir)
+        watchers.arm(binding.dir, stamp)
+        return { kind: 'error', dir: binding.dir, repoName: repo.name, stamp, error: fromDispatch(read.error) }
       }
       watchers.arm(binding.dir, read.value.stamp)
       return { kind: 'bound', repoName: repo.name, board: read.value }
@@ -364,7 +366,9 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (!read.ok) {
         if (read.error.code === 'no_board') return { kind: 'unbound' }
         if (read.error.code === 'busy') return { kind: 'busy', dir: parent, repoName: repo.name }
-        return { kind: 'error', dir: parent, repoName: repo.name, error: fromDispatch(read.error) }
+        const stamp = await boardStamp(parent)
+        watchers.arm(parent, stamp)
+        return { kind: 'error', dir: parent, repoName: repo.name, stamp, error: fromDispatch(read.error) }
       }
       if (await samePath(read.value.repoPath, repo.path)) {
         watchers.arm(parent, read.value.stamp)
@@ -411,7 +415,9 @@ export default function activate(orca: OrcaWorkerApi): void {
       case 'error':
         if (view.error.code === 'busy' && statusState.kind === 'bound' && statusState.dir === view.dir) return
         if (view.dir) {
-          statusState = { kind: 'error', dir: view.dir, repoName: view.repo?.name ?? null }
+          const stamp = await boardStamp(view.dir)
+          watchers.arm(view.dir, stamp)
+          statusState = { kind: 'error', dir: view.dir, repoName: view.repo?.name ?? null, stamp }
           await pushStatusBar(statusBarForError({ repoName: view.repo?.name ?? null, error: view.error }))
         } else {
           statusState = { kind: 'hidden', reason: 'error' }
@@ -476,6 +482,12 @@ export default function activate(orca: OrcaWorkerApi): void {
         )
         return
       case 'busy':
+        // Keep counts only when this same board was already shown; switching onto a different busy
+        // board must not leave the previous repo's counts on screen or let its watcher cancel retry.
+        if (statusState.kind !== 'bound' || statusState.dir !== out.dir) {
+          statusState = { kind: 'hidden', reason: 'error' }
+          await pushStatusBar(statusBarHidden())
+        }
         if (!retried) {
           statusBusyTimer = setTimeout(() => {
             statusBusyTimer = null
@@ -485,7 +497,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         }
         return
       case 'error':
-        statusState = { kind: 'error', dir: out.dir, repoName: out.repoName }
+        statusState = { kind: 'error', dir: out.dir, repoName: out.repoName, stamp: out.stamp }
         await pushStatusBar(statusBarForError({ repoName: out.repoName, error: out.error }))
     }
   }
@@ -516,7 +528,9 @@ export default function activate(orca: OrcaWorkerApi): void {
         }
         return
       }
-      statusState = { kind: 'error', dir, repoName }
+      const stamp = await boardStamp(dir)
+      watchers.arm(dir, stamp)
+      statusState = { kind: 'error', dir, repoName, stamp }
       await pushStatusBar(statusBarForError({ repoName, error: fromDispatch(read.error) }))
       return
     }
@@ -534,12 +548,12 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   async function checkStatusStamp(): Promise<void> {
-    if (deactivated || statusState.kind !== 'bound') return
+    if (deactivated || (statusState.kind !== 'bound' && statusState.kind !== 'error')) return
     const { dir, repoName, stamp: known } = statusState
     watchers.arm(dir)
     const stamp = await boardStamp(dir)
-    if (deactivated || statusState.kind !== 'bound' || statusState.dir !== dir) return
-    if (stamp !== known) await refreshStatusBoard(dir, repoName)
+    if (deactivated || (statusState.kind !== 'bound' && statusState.kind !== 'error') || statusState.dir !== dir) return
+    if (stamp !== known) await refreshStatusBoard(dir, repoName ?? '')
   }
 
   async function resolvePluginKey(

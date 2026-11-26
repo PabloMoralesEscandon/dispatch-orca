@@ -361,6 +361,98 @@ test('clicking the status bar item (open-panel) finds this plugin key, opens the
   // No live Dispatch Orca plugin in plugin list -> rejects clearly.
   await orcaAnswerWith(box, 'plugin_list', okOrca({ plugins: [] }))
   await assert.rejects(() => worker.command(OPEN_PANEL_COMMAND_ID), /Could not find the enabled Dispatch Orca plugin/)
+
+  // Failing open on the same live key (e.g. no_workspace) does not retry `plugin open` twice.
+  await orcaAnswerWith(
+    box,
+    'plugin_list',
+    okOrca({ plugins: [{ pluginKey: 'local.dispatch-orca', status: 'running', panels: [{ id: 'dispatch-orca' }] }] })
+  )
+  await orcaAnswerWith(
+    box,
+    'plugin_open',
+    okOrca({ pluginKey: 'local.dispatch-orca', kind: 'panel', panelId: 'dispatch-orca', title: 'Dispatch' })
+  )
+  await worker.command(OPEN_PANEL_COMMAND_ID) // populates cache
+  const callsBeforeSameKeyFail = (await box.orcaCalls()).length
+  await orcaAnswerWith(box, 'plugin_open', failOrca('no_workspace', 'No workspace is open.'))
+  await assert.rejects(() => worker.command(OPEN_PANEL_COMMAND_ID), /No workspace is open/)
+  assert.deepEqual((await box.orcaCalls()).slice(callsBeforeSameKeyFail), [
+    'plugin open local.dispatch-orca --panel dispatch-orca --json',
+    'plugin list --json'
+  ])
   assert.deepEqual(worker.refusals, [])
+  await worker.deactivate()
+})
+
+test('switching from a bound repo onto a busy board hides stale counts instead of keeping the old repo', async () => {
+  const box = await sandbox()
+  const { dispatchRepo, heraldRepo } = await world(box)
+  const dBoard = path.join(box.root, 'boards', 'dispatch')
+  const hBoard = path.join(box.root, 'boards', 'herald')
+  await writeBoard(dBoard, dispatchRepo, { status: statusDoc(dispatchRepo, { ready: 4, review: 1 }) })
+  await writeBoard(hBoard, heraldRepo, { status: statusDoc(heraldRepo, { ready: 0, review: 2 }, 'Herald') })
+  const host = mockHost({
+    settings: { boards: `${DISPATCH_ID} = ${dBoard}\n${HERALD_ID} = ${hBoard}`, dispatchPath: box.dispatch, orcaPath: box.orca }
+  })
+  const worker = await mountWorker(main, { host })
+
+  await worker.emit('workspace.changed', { context: ctx('issue-1') })
+  assert.equal(updates(host).at(-1)?.text, '4 ready · 1 review')
+
+  await dispatchMode(box, 'busy')
+  await worker.emit('workspace.changed', { context: ctx('main', 'main', ['term_h']) })
+  assert.deepEqual(updates(host).at(-1), { id: STATUS_BAR_ITEM_ID, visible: false }, 'never keeps Dispatch counts while in Herald')
+
+  await clearDispatchMode(box, 'busy')
+  assert.ok(await until(() => updates(host).at(-1)?.text === '0 ready · 2 review'), 'retry populates Herald counts')
+  await worker.deactivate()
+})
+
+test('error state watches dispatch.json and recovers once the board reads cleanly again', async () => {
+  const box = await sandbox()
+  const { dispatchRepo } = await world(box)
+  const dir = path.join(box.root, 'boards', 'dispatch')
+  await writeBoard(dir, dispatchRepo, { status: statusDoc(dispatchRepo, { ready: 2, review: 1 }) })
+  await dispatchMode(box, 'fail-status')
+  const host = mockHost({
+    settings: { boards: `PabloMoralesEscandon/Dispatch = ${dir}`, dispatchPath: box.dispatch, orcaPath: box.orca }
+  })
+  const worker = await mountWorker(main, { host })
+
+  await worker.emit('workspace.changed', { context: ctx('issue-1') })
+  assert.equal(updates(host).at(-1)?.tone, 'danger')
+
+  await clearDispatchMode(box, 'fail-status')
+  await dispatchSave(dir, `${dispatchRepo}\n`)
+  assert.ok(await until(() => updates(host).at(-1)?.text === '2 ready · 1 review'), 'recovered from error on disk save')
+  assert.equal(updates(host).at(-1)?.tone, 'warning')
+  await worker.deactivate()
+})
+
+test('a parent board belonging to another repo stays hidden, and board.current syncs the focused workspace', async () => {
+  const box = await sandbox()
+  const { dispatchRepo, heraldRepo } = await world(box)
+  // Parent of heraldRepo holds a board recording dispatchRepo, not heraldRepo.
+  await writeBoard(path.dirname(heraldRepo), dispatchRepo, { status: statusDoc(dispatchRepo, { ready: 5 }) })
+  const dBoard = path.join(box.root, 'boards', 'dispatch')
+  await writeBoard(dBoard, dispatchRepo, { list: LIST_MIXED, status: STATUS_MIXED })
+  const host = mockHost({
+    settings: { boards: `PabloMoralesEscandon/Dispatch = ${dBoard}`, dispatchPath: box.dispatch, orcaPath: box.orca }
+  })
+  const worker = await mountWorker(main, { host })
+
+  await worker.emit('workspace.changed', { context: ctx('main', 'main', ['term_h']) })
+  assert.deepEqual(updates(host).at(-1), { id: STATUS_BAR_ITEM_ID, visible: false })
+
+  await worker.emit('workspace.changed', { context: ctx('issue-1') })
+  assert.equal(updates(host).at(-1)?.text, '0 ready · 1 review')
+
+  // Panel calls board.current after counts changed on disk: status bar syncs from that read directly.
+  await writeBoard(dBoard, dispatchRepo, { list: LIST_DONE, status: STATUS_DONE })
+  const view = await worker.request('board.current', { context: ctx('issue-1'), reuse: true })
+  assert.equal(view.state, 'bound')
+  assert.equal(updates(host).at(-1)?.text, '0 ready · 0 review')
+  assert.equal(updates(host).at(-1)?.tone, 'neutral')
   await worker.deactivate()
 })
