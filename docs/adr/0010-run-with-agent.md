@@ -3,6 +3,8 @@
 - **Status:** Accepted
 - **Date:** 2026-11-17
 - **Decides:** issue #7 (DO-07)
+- **Amended:** 2026-11-25 by AG-10 (a brief Orca does not confirm keeps the run); 2026-11-26 by
+  AG-12, issue #36 (the agent is the worktree's first tab; the brief is sent after `start`)
 
 ## Context
 
@@ -57,6 +59,40 @@ registered in Orca for the test and removed afterwards.
 - **`plugin.request` waits at most 120 s**, and so does `orca plugin dev request --timeout-ms`.
   An idle worker can be stopped (plugin authoring guide).
 
+**Orca, checked for AG-12 on 2026-11-26** (Orca 1.4.256, throwaway worktrees of this repo, all
+removed afterwards; the output is in `src/fixtures-run.ts`):
+- A worktree made with `worktree create` and then `agent launch` has two tabs: an empty shell
+  "Terminal 1" (which the workspace opens on) and the agent. This task's own worktree had exactly
+  that.
+- `orca worktree create … --agent claude --surface terminal --json`, with no `--prompt`, answered in
+  about 1 s with the agent as the worktree's only tab (`terminal list`: one terminal, "Claude Code",
+  `agentIdentity: claude`).
+  - `result.launch.outcome` is `{kind: "terminal", handle}`. The help says an older host answers
+    `result.agentTerminalHandle` instead.
+  - With `--agent nosuchagent` it answered `invalid_argument` (`Unknown TUI agent`) and created
+    nothing.
+- `orca terminal send --terminal <handle> --text <text> --enter --wait-submit <s> --json` types a
+  prompt into a running agent (bracketed paste, so a multi-line text is one message) and reports
+  `result.send.accepted` and `result.send.prompt.stages`:
+  - claude, sent right after create: `["input_accepted", "turn_started"]` in 2.5 s. Orca waited for
+    the TUI; claude answered. Sent a few seconds later, the same.
+  - claude busy with an earlier prompt, `--wait-submit 2`: `["input_accepted"]` and a warning that
+    no turn start was seen.
+  - codex showing its update dialog: `ok: false`, `agent_prompt_blocked`. The text sat unsubmitted
+    in codex's input box; a `--retry-request` after dismissing the dialog answered
+    `operation_unknown` and did not resend.
+  - a plain shell: `["input_accepted"]`, `observation: "unsupported"`.
+  - a closed terminal: `ok: false`, `terminal_not_writable`; `terminal show` then says
+    `connected: false`.
+- `orca terminal close` on the first-tab agent answered `ptyKilled: true` (unlike the
+  `tab_not_found` seen for an `agent launch` terminal, which the rollback still handles).
+- The real worker code (`runTask`, run with Orca's bundled Node on a scratch board bound to this
+  repo) then:
+  - ran a one-line task with claude: one tab, the whole brief as one message, `turn_started`
+    about 4 s after the run began, and claude ran `dispatch show` and answered;
+  - with a `dispatch` wrapper that refused `start`: closed the agent's terminal, removed the
+    workspace record and the worktree and its branch, and left the task `ready`.
+
 ## Decision
 
 **One request, `task.run { dir, repoId, id, agent, sequence? }`, runs the whole flow in the
@@ -74,25 +110,39 @@ can never leave a half-done run.
 
    A missing binary shows up here as `not_installed` or `orca_not_found`, with the setting to fix.
 2. `orca worktree create --repo id:<repo> --name <agent>-<task> --no-parent [--issue N | --reference
-   URL]`, planned by `worktreeCreateArgs`. Then `orca reference add <url>` when the plan says so
-   (ADR 0009).
+   URL] --agent <agent> --surface terminal`, planned by `worktreeCreateArgs` (AG-12). The agent is
+   the worktree's first and only tab, so the workspace opens on it, and it starts with no prompt.
+   - The answer must have the worktree and a terminal handle (`result.launch.outcome`, or the older
+     `result.agentTerminalHandle`). Without a terminal, the worktree is rolled back.
+   - Then `orca reference add <url>` when the plan says so (ADR 0009).
 3. `dispatch workspace adopt <task> --actor <agent> --path <worktree> [--sequence] --external
    orca:<worktree id>`.
    - When the worktree id does not fit Dispatch's rule, the external id is
      `orca:<identity key>`, which is also an Orca selector.
    - If neither fits, there is no external id. DO-08 matches by path anyway (ADR 0003).
 4. `dispatch start <task> --actor <agent>`.
-5. `orca agent launch --agent <agent> --surface terminal --worktree id:<id> --prompt <brief>`.
-   - The outcome must be a terminal. The brief counts as confirmed only if `prompt.outcome` is
-     `handed-to-terminal`.
-   - *Amended by AG-10 (2026-11-25):* any other prompt outcome, or none, no longer fails the run.
-     The agent is already running, so nothing is rolled back. The run is kept with
-     `prompt.confirmed: false`, the worker logs the outcome, and the panel shows "Brief not
-     confirmed: check the agent's terminal" with an Open terminal button. That button calls
-     `terminal.switch { handle }`, which runs `orca terminal switch --terminal <handle>`.
+5. `orca terminal send --terminal <handle> --text <brief> --enter --wait-submit 25` (AG-12). The
+   brief goes in only after `start`, so the agent's first act is on a task that is already `doing`
+   as it.
+   - The brief counts as confirmed only when the send is accepted and its stages include
+     `turn_started`. `AgentRun.prompt` keeps Orca's observation as `delivery` and the furthest
+     stage, or Orca's refusal code, as `outcome`.
+   - *AG-10 (2026-11-25), kept by AG-12:* a brief that is not confirmed does not fail the run. The
+     run is kept with `prompt.confirmed: false`, the worker logs the outcome, and the panel shows
+     "Brief not confirmed: check the agent's terminal" with an Open terminal button. That button
+     calls `terminal.switch { handle }`, which runs `orca terminal switch --terminal <handle>`.
+   - When the send fails outright (`agent_prompt_blocked`, a timeout, …), `terminal show` decides:
+     a terminal still `connected` keeps the run as not confirmed (the brief may be in the agent's
+     input, as with codex's update dialog). Otherwise no agent works on the task, and the run is
+     rolled back.
+   - Until AG-12 this step was `orca agent launch --agent <agent> --surface terminal --worktree
+     id:<id> --prompt <brief>`, confirmed by `prompt.outcome: handed-to-terminal`. That left an
+     empty "Terminal 1" before the agent's tab, and the agent got its brief only after the task
+     was started anyway. Runs stored before AG-12 keep that `prompt` shape.
    - The host's `agent.launch` is not used (ADR 0002).
 
-**Rollback.** On a failure at any step, what was done is undone newest first. Every rollback
+**Rollback.** On a failure at any step, what was done is undone newest first. Since AG-12 the agent's
+terminal exists from step 2, so every rollback after create closes it. Every rollback
 step runs and reports itself, so the answer lists what was undone and what was left:
 - **close the agent's terminal:** `terminal close`. If that errors, `terminal show` with
   `connected: false` counts as closed;
@@ -103,9 +153,11 @@ step runs and reports itself, so the answer lists what was undone and what was l
   `git status --porcelain` there prints nothing. Then `orca worktree rm --worktree id:<id>
   --delete-branch`. A worktree with changes is left in place, and the answer says so.
 
-**Timeouts fit the 120 s request:** worktree create gets 75 s, agent launch 35 s, and every
-other call is far below that. If create times out, the error says the worktree may still
-appear. Its id is unknown, so it cannot be rolled back.
+**Timeouts fit the 120 s request:** worktree create (with the agent) gets 75 s, the brief 35 s
+(`--wait-submit 25` plus a margin), the `terminal show` after a refused brief 5 s, and every other
+call is far below that. If create times out,
+the error says the worktree may still appear, with the agent idle in it. Its id is unknown, so it
+cannot be rolled back.
 
 **The brief** (`agentBrief`) is self-contained:
 - the task's title, description (up to 4,000 characters) and issue;
@@ -144,10 +196,15 @@ agent starts each next one, as Dispatch's own protocol says.
 
 ## Consequences
 
-- One click gives a worktree linked to the issue, a running agent that has its brief, and the
-  task in `doing` under the agent's name. This was verified live with claude on a scratch board.
+- One click gives a worktree linked to the issue that opens on its agent (no empty Terminal 1), an
+  agent that got its brief only once the task was `doing` under its name. This was verified live
+  with claude on a scratch board, for DO-07 and again for AG-12.
   The rollback was also verified live on the real Dispatch and Orca, for a failed start and for
-  a failed launch of a sequence.
+  a failed launch of a sequence (DO-07), and for a failed start with the agent as the first tab
+  (AG-12).
+- An agent whose first screen is a dialog (codex's update prompt) holds the brief unsubmitted. The
+  run is kept as not confirmed and the panel sends the person to the terminal. The run cannot
+  answer the dialog itself: that is the person's choice.
 - A run never leaves Dispatch half-changed without saying so. The one case it cannot clean up is
   an Orca create that times out.
 - Once the agent has its brief, the plugin changes nothing more: the agent moves the task on with
@@ -157,5 +214,6 @@ agent starts each next one, as Dispatch's own protocol says.
   through storage.
 - The agent list is fixed (claude, codex). Revisit when Orca exposes the agent kinds it can
   launch.
-- Recorded output in `src/fixtures-run.ts` pins Dispatch's and Orca's shapes, including the one
-  real launch. The stub `orca` replays it per command.
+- Recorded output in `src/fixtures-run.ts` pins Dispatch's and Orca's shapes, including a real
+  `worktree create --agent` and real `terminal send` answers. The stub `orca` replays it per
+  command.

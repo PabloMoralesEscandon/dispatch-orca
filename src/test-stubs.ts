@@ -153,7 +153,7 @@ export function terminalRow(handle: string, repoId: string, worktreePath: string
 }
 
 /**
- * Makes the fake orca answer `<a> <b>` (key `<a>_<b>`: `worktree_create`, `agent_launch`, …) with a
+ * Makes the fake orca answer `<a> <b>` (key `<a>_<b>`: `worktree_create`, `terminal_send`, …) with a
  * recorded run (src/fixtures-run.ts): the same stdout, stderr and exit code.
  */
 export async function orcaAnswerWith(box: Sandbox, key: string, run: { code: number; stdout: string; stderr: string }): Promise<void> {

@@ -1,5 +1,7 @@
 // DO-07: "Run with agent" through the worker (`task.run`), with the stub dispatch and the stub orca
-// replaying output recorded from Dispatch master and Orca 1.4.256 (src/fixtures-run.ts). Each test
+// replaying output recorded from Dispatch master and Orca 1.4.256 (src/fixtures-run.ts). Since AG-12
+// the agent starts in the worktree's first tab (`worktree create --agent`) and gets its brief from
+// `terminal send` after `dispatch start`. Each test
 // checks the exact commands run, in order, and for failures what was rolled back. The worktree the
 // stub orca "creates" is a real directory, so the clean check before removing it runs real git.
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
@@ -49,11 +51,11 @@ async function setup(o: Options = {}) {
   await answerWith(dir, 'unassign', localize(RUN_DISPATCH.unassign, root))
   await answerWith(dir, 'workspace_remove', localize(RUN_DISPATCH.remove, root))
   await box.orcaAnswers({ repos: [repoRow(REPO_ID, repo, o.slug === undefined ? SLUG : o.slug)] })
-  await orcaAnswerWith(box, 'worktree_create', localize(RUN_ORCA.worktree_create_reference, root, swap))
+  await orcaAnswerWith(box, 'worktree_create', localize(RUN_ORCA.worktree_create_agent, root, swap))
   await orcaAnswerWith(box, 'reference_add', localize(RUN_ORCA.reference_add, root, swap))
-  await orcaAnswerWith(box, 'agent_launch', localize(RUN_ORCA.agent_launch, root, swap))
+  await orcaAnswerWith(box, 'terminal_send', localize(RUN_ORCA.terminal_send_brief, root, swap))
   await orcaAnswerWith(box, 'worktree_rm', localize(RUN_ORCA.worktree_rm, root, swap))
-  await orcaAnswerWith(box, 'terminal_close', localize(RUN_ORCA.terminal_close_agent, root, swap))
+  await orcaAnswerWith(box, 'terminal_close', localize(RUN_ORCA.terminal_close_first_tab, root, swap))
   await orcaAnswerWith(box, 'terminal_show', localize(RUN_ORCA.terminal_show_closed, root, swap))
   const worker = await mountWorker(main, {
     host: mockHost({ settings: { boards: '', dispatchPath: o.dispatchPath ?? box.dispatch, orcaPath: o.orcaPath ?? box.orca } })
@@ -83,21 +85,23 @@ function failed(answer: RunAnswer) {
   return answer
 }
 
-const launchOf = (orca: string[]) => orca.find((c) => c.startsWith('agent launch ')) ?? ''
+/** The agent's terminal: the first tab of the recorded `worktree create --agent`. */
+const TERMINAL = 'term_2f56262d-b95b-4973-b10e-299e564090d8'
+const sendOf = (orca: string[]) => orca.find((c) => c.startsWith('terminal send ')) ?? ''
 
-test('run: worktree with the issue, adopt, start as the agent, launch with the brief; the run is kept', async () => {
+test('run: worktree with the issue and the agent as its first tab, adopt, start, then the brief; the run is kept', async () => {
   const t = await setup()
   const { answer, dispatch, orca, steps, storage } = await run(t)
   assert.equal(answer.ok, true, JSON.stringify(answer).slice(0, 400))
   if (!answer.ok) return
   assert.deepEqual(orca.slice(0, 3), [
     'repo list --json',
-    `worktree create --repo id:${REPO_ID} --name claude-DE-01 --no-parent --issue 7 --json`,
+    `worktree create --repo id:${REPO_ID} --name claude-DE-01 --no-parent --issue 7 --agent claude --surface terminal --json`,
     `reference add ${ISSUE_URL} --worktree id:${t.wtId} --json`
   ])
-  assert.ok(launchOf(orca).startsWith(`agent launch --agent claude --surface terminal --worktree id:${t.wtId} --prompt You are claude`), launchOf(orca).slice(0, 200))
-  assert.ok(launchOf(orca).endsWith(' --json'))
-  assert.equal(orca.length, 4, 'nothing else ran in Orca')
+  assert.ok(orca[3].startsWith(`terminal send --terminal ${TERMINAL} --text You are claude`), orca[3].slice(0, 200))
+  assert.ok(orca[3].endsWith(' --enter --wait-submit 25 --json'), orca[3].slice(-80))
+  assert.equal(orca.length, 4, 'nothing else ran in Orca: no agent launch, no second tab')
   assert.deepEqual(dispatch, [
     'show DE-01 --json',
     'workspace --help',
@@ -107,7 +111,7 @@ test('run: worktree with the issue, adopt, start as the agent, launch with the b
     'status --json'
   ])
   // The brief: the task, its issue, where to work, and Dispatch's protocol.
-  const brief = launchOf(orca)
+  const brief = sendOf(orca)
   for (const part of [
     'Task DE-01: Say hello',
     `GitHub issue: PabloMoralesEscandon/dispatch-orca#7 (${ISSUE_URL})`,
@@ -127,27 +131,28 @@ test('run: worktree with the issue, adopt, start as the agent, launch with the b
     [
       'DE-01',
       'claude',
-      'term_567f4a07-6976-4bb0-9e94-18eb922c8adb',
+      TERMINAL,
       t.wtPath,
       'claude-DE-01',
       'DE-01',
       `orca:${t.wtId}`,
       ['DE-01'],
       ISSUE_URL,
-      { delivery: 'submit', outcome: 'handed-to-terminal', confirmed: true }
+      { delivery: 'supported', outcome: 'turn_started', confirmed: true }
     ]
   )
   assert.ok(answer.board, 'the board is read again')
-  assert.deepEqual(steps, ['check', 'worktree', 'reference', 'adopt', 'start', 'launch'])
+  // The brief is the last step, after Dispatch has started the task as the agent.
+  assert.deepEqual(steps, ['check', 'worktree', 'reference', 'adopt', 'start', 'brief'])
   const runs = storage.runs as Record<string, { terminal: string }>
-  assert.equal(runs[`${t.dir}\nDE-01`]?.terminal, 'term_567f4a07-6976-4bb0-9e94-18eb922c8adb', 'the terminal is kept with the task for DO-08')
+  assert.equal(runs[`${t.dir}\nDE-01`]?.terminal, TERMINAL, 'the terminal is kept with the task for DO-08')
 })
 
 test('run: an issue in another repo goes in as --reference, with no follow-up', async () => {
   const t = await setup({ slug: 'acme/widgets' })
   const { answer, orca } = await run(t)
   assert.equal(answer.ok, true)
-  assert.equal(orca[1], `worktree create --repo id:${REPO_ID} --name claude-DE-01 --no-parent --reference ${ISSUE_URL} --json`)
+  assert.equal(orca[1], `worktree create --repo id:${REPO_ID} --name claude-DE-01 --no-parent --reference ${ISSUE_URL} --agent claude --surface terminal --json`)
   assert.ok(!orca.some((c) => c.startsWith('reference add')))
 })
 
@@ -160,9 +165,9 @@ test('run: --sequence adopts the chain and the brief walks it', async () => {
   assert.equal(answer.ok, true, JSON.stringify(answer).slice(0, 300))
   if (!answer.ok) return
   assert.equal(dispatch[2], `workspace adopt DE-03 --actor claude --path ${t.wtPath} --sequence --external orca:${t.wtId} --json`)
-  assert.equal(dispatch[4], 'list all --json', 'the chain is read for its titles before the launch')
+  assert.equal(dispatch[4], 'list all --json', 'the chain is read for its titles before the brief')
   assert.deepEqual([answer.run.tasks, answer.run.reviewGate], [['DE-03', 'DE-04', 'DE-05'], 'DE-05'])
-  const brief = launchOf(orca)
+  const brief = sendOf(orca)
   for (const part of ['DE-03 → DE-04 → DE-05; DE-05 needs review', '- DE-04: Seq B', '- DE-05: Seq C', 'dispatch start <id> --actor claude'])
     assert.ok(brief.includes(part), `the brief has: ${part}`)
 })
@@ -223,18 +228,46 @@ test('worktree create fails: Orca\'s code is shown, and there is nothing to roll
   const { answer, dispatch, orca } = await run(t)
   const f = failed(answer)
   assert.deepEqual([f.error.step, f.error.code, f.rollback], ['worktree', 'repo_not_found', []])
-  assert.equal(f.error.message, 'Orca could not create the worktree: repo_not_found')
+  assert.equal(f.error.message, 'Orca could not create the worktree with claude: repo_not_found')
   assert.equal(orca.length, 2)
   assert.deepEqual(dispatch, ['show DE-01 --json', 'workspace --help'])
 })
 
-test('reference add fails: the clean new worktree is removed', async () => {
+test('worktree create refuses the agent: nothing was created, nothing to roll back', async () => {
+  const t = await setup()
+  await orcaAnswerWith(t.box, 'worktree_create', RUN_ORCA.worktree_create_unknown_agent)
+  const { answer, dispatch, orca } = await run(t)
+  const f = failed(answer)
+  assert.deepEqual([f.error.step, f.error.code, f.rollback], ['worktree', 'invalid_argument', []])
+  assert.match(f.error.message, /Unknown TUI agent/)
+  assert.equal(orca.length, 2)
+  assert.deepEqual(dispatch, ['show DE-01 --json', 'workspace --help'])
+})
+
+test('worktree create starts no agent terminal: the new worktree is removed before Dispatch is asked', async () => {
+  const t = await setup()
+  await orcaAnswerWith(t.box, 'worktree_create', localize(RUN_ORCA.worktree_create_reference, t.root))
+  const { answer, dispatch, orca } = await run(t)
+  const f = failed(answer)
+  assert.deepEqual([f.error.step, f.error.code], ['worktree', 'bad_output'])
+  assert.match(f.error.message, /did not start claude in a terminal \(launch outcome missing\)/)
+  assert.deepEqual(f.rollback.map((s) => [s.step, s.ok]), [['remove-worktree', true]])
+  assert.equal(orca.at(-1), `worktree rm --worktree id:${t.wtId} --delete-branch --json`)
+  assert.deepEqual(dispatch.slice(0, 2), ['show DE-01 --json', 'workspace --help'])
+  assert.ok(!dispatch.some((c) => c.startsWith('workspace adopt')))
+})
+
+test('reference add fails: the idle agent is closed and the clean new worktree removed', async () => {
   const t = await setup()
   await orcaAnswerWith(t.box, 'reference_add', RUN_ORCA.reference_add_bad_worktree)
   const { answer, dispatch, orca } = await run(t)
   const f = failed(answer)
   assert.deepEqual([f.error.step, f.error.code], ['reference', 'selector_not_found'])
-  assert.deepEqual(f.rollback.map((s) => [s.step, s.ok]), [['remove-worktree', true]])
+  assert.deepEqual(f.rollback.map((s) => [s.step, s.ok, s.command]), [
+    ['close-terminal', true, `orca terminal close --terminal ${TERMINAL} --json`],
+    ['remove-worktree', true, `orca worktree rm --worktree id:${t.wtId} --delete-branch --json`]
+  ])
+  assert.ok(!orca.some((c) => c.startsWith('terminal send')), 'the agent never got a brief')
   assert.equal(orca.at(-1), `worktree rm --worktree id:${t.wtId} --delete-branch --json`)
   assert.ok(!dispatch.some((c) => c.startsWith('workspace adopt')), 'Dispatch was never asked')
 })
@@ -245,61 +278,65 @@ test('adopt fails: Dispatch\'s refusal is shown and only the worktree is undone'
   const { answer, dispatch, orca } = await run(t)
   const f = failed(answer)
   assert.deepEqual([f.error.step, f.error.code, f.error.taskId], ['adopt', 'not_a_worktree', 'DE-01'])
-  assert.deepEqual(f.rollback.map((s) => [s.step, s.ok]), [['remove-worktree', true]])
+  assert.deepEqual(f.rollback.map((s) => [s.step, s.ok]), [['close-terminal', true], ['remove-worktree', true]])
   assert.ok(!dispatch.some((c) => c.startsWith('unassign') || c.startsWith('workspace remove')))
-  assert.ok(!orca.some((c) => c.startsWith('agent launch')))
+  assert.ok(!orca.some((c) => c.startsWith('terminal send')))
 })
 
-test('start fails: the workspace record and the worktree are undone', async () => {
+test('start fails: the agent, the workspace record and the worktree are undone, and no brief is sent', async () => {
   const t = await setup()
   await answerWith(t.dir, 'start', localize(RUN_DISPATCH.start_owner_mismatch, t.root))
   const { answer, dispatch, orca } = await run(t)
   const f = failed(answer)
   assert.deepEqual([f.error.step, f.error.code], ['start', 'workspace_owner_mismatch'])
   assert.deepEqual(f.rollback.map((s) => [s.step, s.ok, s.command]), [
+    ['close-terminal', true, `orca terminal close --terminal ${TERMINAL} --json`],
     ['unadopt', true, 'dispatch workspace remove DE-01 --json'],
     ['remove-worktree', true, `orca worktree rm --worktree id:${t.wtId} --delete-branch --json`]
   ])
   assert.deepEqual(dispatch.slice(3), ['start DE-01 --actor claude --json', 'workspace remove DE-01 --json', 'list all --json', 'status --json'])
-  assert.ok(!orca.some((c) => c.startsWith('agent launch')))
+  assert.ok(!orca.some((c) => c.startsWith('terminal send')))
 })
 
-test('launch fails: unassigned, unadopted and the worktree removed, newest first', async () => {
+test('the brief finds the agent\'s terminal gone: closed, unassigned, unadopted and the worktree removed, newest first', async () => {
   const t = await setup()
-  await orcaAnswerWith(t.box, 'agent_launch', RUN_ORCA.agent_launch_bad_worktree)
+  await orcaAnswerWith(t.box, 'terminal_send', localize(RUN_ORCA.terminal_send_closed, t.root))
   const { answer, dispatch, orca } = await run(t)
   const f = failed(answer)
-  assert.deepEqual([f.error.step, f.error.code], ['launch', 'selector_not_found'])
-  assert.ok(f.error.command?.endsWith('--prompt <brief> --json'), 'the error names the command without the brief')
-  assert.deepEqual(f.rollback.map((s) => [s.step, s.ok]), [['unassign', true], ['unadopt', true], ['remove-worktree', true]])
+  assert.deepEqual([f.error.step, f.error.code], ['brief', 'terminal_not_writable'])
+  assert.equal(f.error.command, `orca terminal send --terminal ${TERMINAL} --text <brief> --enter --wait-submit 25 --json`, 'the error names the command without the brief')
+  assert.deepEqual(f.rollback.map((s) => [s.step, s.ok]), [['close-terminal', true], ['unassign', true], ['unadopt', true], ['remove-worktree', true]])
+  assert.deepEqual(orca.slice(4, 6), [`terminal show --terminal ${TERMINAL} --json`, `terminal close --terminal ${TERMINAL} --json`])
   assert.deepEqual(dispatch.slice(4, 6), ['unassign DE-01 --actor user --json', 'workspace remove DE-01 --json'])
   assert.equal(orca.at(-1), `worktree rm --worktree id:${t.wtId} --delete-branch --json`)
   assert.ok(f.board, 'the board is read again after the rollback')
 })
 
-for (const outcome of ['not-ready', null]) {
-  test(`a brief Orca did not confirm (prompt outcome ${outcome ?? 'missing'}): the run is kept, nothing is rolled back, and it is logged`, async () => {
+const UNCONFIRMED: [string, string, boolean][] = [
+  // Typed, but no turn start seen in the wait: the agent was busy, or slow.
+  ['terminal_send_no_turn', 'input_accepted', false],
+  // Refused while a dialog covers the agent (codex's update prompt): the terminal is still live.
+  ['terminal_send_blocked', 'agent_prompt_blocked', true]
+]
+for (const [fixture, outcome, checksTerminal] of UNCONFIRMED) {
+  test(`a brief Orca did not confirm (${outcome}): the run is kept, nothing is rolled back, and it is logged`, async () => {
     const t = await setup()
-    const doc = JSON.parse(localize(RUN_ORCA.agent_launch, t.root).stdout)
-    if (outcome) doc.result.prompt.outcome = outcome
-    else delete doc.result.prompt
-    await orcaAnswerWith(t.box, 'agent_launch', { code: 0, stdout: JSON.stringify(doc), stderr: '' })
+    await orcaAnswerWith(t.box, 'terminal_send', localize(RUN_ORCA[fixture], t.root))
+    await orcaAnswerWith(t.box, 'terminal_show', localize(RUN_ORCA.terminal_show_live, t.root))
     const { answer, dispatch, orca, storage } = await run(t)
     const logs = t.worker.logs
     assert.equal(answer.ok, true, JSON.stringify(answer).slice(0, 400))
     if (!answer.ok) return
-    assert.equal(answer.run.terminal, 'term_567f4a07-6976-4bb0-9e94-18eb922c8adb')
-    assert.deepEqual(answer.run.prompt, { delivery: outcome ? 'submit' : null, outcome, confirmed: false })
+    assert.equal(answer.run.terminal, TERMINAL)
+    assert.deepEqual(answer.run.prompt, { delivery: checksTerminal ? null : 'supported', outcome, confirmed: false })
+    assert.equal(orca.some((c) => c.startsWith('terminal show')), checksTerminal, 'a refused send checks that the agent is still there')
     // The agent is running: its terminal stays open and Dispatch keeps the task started as the agent.
     assert.ok(!orca.some((c) => c.startsWith('terminal close') || c.startsWith('worktree rm')), orca.join('\n'))
     assert.ok(!dispatch.some((c) => c.startsWith('unassign') || c.startsWith('workspace remove')), dispatch.join('\n'))
     assert.ok(answer.board, 'the board is read again')
     const runs = storage.runs as Record<string, { prompt: { confirmed: boolean } }>
     assert.equal(runs[`${t.dir}\nDE-01`]?.prompt.confirmed, false, 'the run is kept for DO-08')
-    assert.ok(
-      logs.some((l) => l.includes(`brief is not confirmed (prompt outcome: ${outcome ?? 'none'}`)),
-      `the outcome is logged: ${logs.join(' | ')}`
-    )
+    assert.ok(logs.some((l) => l.includes(`brief is not confirmed (prompt outcome: ${outcome}`)), `the outcome is logged: ${logs.join(' | ')}`)
   })
 }
 
@@ -316,7 +353,7 @@ test('a worktree with changes is never removed: the rollback says it was left', 
 
 test('a rollback step that fails is reported, and the later steps still run', async () => {
   const t = await setup()
-  await orcaAnswerWith(t.box, 'agent_launch', RUN_ORCA.agent_launch_bad_worktree)
+  await orcaAnswerWith(t.box, 'terminal_send', localize(RUN_ORCA.terminal_send_closed, t.root))
   await answerWith(t.dir, 'unassign', localize(RUN_DISPATCH.unassign_not_assigned, t.root))
   await answerWith(t.dir, 'workspace_remove', localize(RUN_DISPATCH.remove_doing, t.root))
   await orcaAnswerWith(t.box, 'worktree_rm', localize(RUN_ORCA.worktree_rm_dirty, t.root))
@@ -325,6 +362,7 @@ test('a rollback step that fails is reported, and the later steps still run', as
   assert.deepEqual(
     f.rollback.map((s) => [s.step, s.ok, s.message]),
     [
+      ['close-terminal', true, `Closed the agent's terminal ${TERMINAL}.`],
       ['unassign', false, 'Could not unassign DE-01: Task DE-01 is not assigned'],
       ['unadopt', false, "Could not remove Dispatch's workspace record DE-01: Workspace task DE-01 is doing; use --force to remove"],
       ['remove-worktree', false, `Could not remove the worktree ${t.wtPath}: Failed to delete worktree at ${t.root}/workspaces/repo/claude-DE-01. ?? untracked.txt`]

@@ -1,11 +1,13 @@
 // "Run with agent" (DO-07, ADR 0010): one ready task, one agent, one Orca worktree. Every step is a
-// CLI call with --json: `orca worktree create` (with the task's issue), `orca reference add`,
-// `dispatch workspace adopt --external orca:<id>`, `dispatch start --actor <agent>` and
-// `orca agent launch --prompt <brief>` (ADR 0002: never the host's agent.launch, which drops the
-// prompt). Once the agent runs in its terminal the run is kept, even when Orca does not confirm the
-// brief reached it (AG-10). When a step before that fails, what the run did is undone in reverse
-// and the answer says what was undone: the agent's terminal is closed, the task unassigned, the
-// workspace record removed, and the worktree removed only if this run created it and it is clean.
+// CLI call with --json: `orca worktree create --agent <agent> --surface terminal` (with the task's
+// issue), so the agent is the worktree's first and only tab (AG-12); `orca reference add`;
+// `dispatch workspace adopt --external orca:<id>`; `dispatch start --actor <agent>`; and only then
+// `orca terminal send --enter --wait-submit` with the brief, so the agent acts on a started task
+// (ADR 0002: never the host's agent.launch, which drops the prompt). Once the brief is typed into a
+// live agent the run is kept, even when Orca does not confirm a turn started (AG-10). When a step
+// fails before that, or the agent's terminal is gone, what the run did is undone in reverse and the
+// answer says what was undone: the agent's terminal is closed, the task unassigned, the workspace
+// record removed, and the worktree removed only if this run created it and it is clean.
 import path from 'node:path'
 import { realpath } from 'node:fs/promises'
 import { ACTOR } from './actions.ts'
@@ -28,9 +30,9 @@ import {
   agentBrief,
   externalIdFor,
   isRunAgent,
+  parseBriefSend,
+  parseCreatedAgent,
   parseCreatedWorktree,
-  parseLaunch,
-  PROMPT_DELIVERED,
   RUN_AGENTS,
   runWorktreeName,
   shellQuote,
@@ -55,11 +57,13 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 /**
  * The panel waits at most 120 s for `task.run` (Orca's cap on `plugin.request`), and an idle worker
  * can be stopped, so a run is not left running in the background: it finishes or rolls back inside
- * that time. Creating the worktree (which can run the repo's setup) gets most of it; launching
- * waits for the agent to be ready to take the prompt. The other calls take well under a second.
+ * that time. Creating the worktree with its agent (which can run the repo's setup) gets most of it;
+ * the brief waits for the agent to take it and start a turn (`--wait-submit`, plus a margin for
+ * the CLI). The other calls take well under a second.
  */
 export const CREATE_TIMEOUT_MS = 75_000
-export const LAUNCH_TIMEOUT_MS = 35_000
+export const BRIEF_WAIT_S = 25
+export const BRIEF_TIMEOUT_MS = 35_000
 
 export async function runTask(req: RunRequest, deps: RunDeps): Promise<RunOutcome> {
   const { dir, id, agent, repoId } = req
@@ -114,24 +118,36 @@ export async function runTask(req: RunRequest, deps: RunDeps): Promise<RunOutcom
   const done: Done = { worktree: null, workspace: null, started: false, terminal: null }
   const undo = () => rollback(done, { id, repoPath: repo.path, opts, orca })
 
+  // The agent starts in the worktree's first tab, with no prompt: it waits until the brief comes
+  // after `dispatch start`, so it never acts on a task Dispatch has not given it.
+  const create = [...plan.create, '--agent', agent, '--surface', 'terminal']
   deps.progress('worktree')
-  const created = await orca(plan.create, CREATE_TIMEOUT_MS)
+  const created = await orca(create, CREATE_TIMEOUT_MS)
   if (!created.ok && created.error.code === 'timeout')
     return fail('worktree', {
       code: 'timeout',
-      message: `Orca did not finish creating the worktree ${runWorktreeName(agent, id)} within ${CREATE_TIMEOUT_MS / 1000} s. It may still appear: remove it in Orca if it does. Dispatch was not changed.`,
-      command: orcaCommand(plan.create)
+      message: `Orca did not finish creating the worktree ${runWorktreeName(agent, id)} within ${CREATE_TIMEOUT_MS / 1000} s. It may still appear, with ${agent} idle in it: remove it in Orca if it does. Dispatch was not changed.`,
+      command: orcaCommand(create)
     })
-  if (!created.ok) return fail('worktree', fromOrca(created.error, 'Orca could not create the worktree'))
+  if (!created.ok) return fail('worktree', fromOrca(created.error, `Orca could not create the worktree with ${agent}`))
   const worktree = parseCreatedWorktree(created.value)
   if (!worktree)
     return fail('worktree', {
       code: 'bad_output',
       message: 'orca worktree create answered without a worktree id and path. Look for the new worktree in Orca and remove it if it is there.',
-      command: orcaCommand(plan.create)
+      command: orcaCommand(create)
     })
   done.worktree = worktree
-  deps.log(`run ${id}: created worktree ${worktree.id}`)
+  const started = parseCreatedAgent(created.value)
+  done.terminal = started.handle
+  deps.log(`run ${id}: created worktree ${worktree.id} with ${agent} in ${started.handle ?? 'no terminal'}`)
+  if (!started.handle || (started.kind !== null && started.kind !== 'terminal'))
+    return fail(
+      'worktree',
+      { code: 'bad_output', message: `orca worktree create did not start ${agent} in a terminal (launch outcome ${started.kind ?? 'missing'}).`, command: orcaCommand(create) },
+      await undo()
+    )
+  const terminal = started.handle
 
   if (plan.attach) {
     deps.progress('reference')
@@ -150,8 +166,8 @@ export async function runTask(req: RunRequest, deps: RunDeps): Promise<RunOutcom
   done.workspace = record.id
 
   deps.progress('start')
-  const started = await runMutation(['start', id, '--actor', agent], opts)
-  if (!started.ok) return fail('start', fromDispatch(started.error), await undo())
+  const begun = await runMutation(['start', id, '--actor', agent], opts)
+  if (!begun.ok) return fail('start', fromDispatch(begun.error), await undo())
   done.started = true
 
   // The brief names the chain's later tasks with their titles; only a sequence needs the read.
@@ -171,19 +187,25 @@ export async function runTask(req: RunRequest, deps: RunDeps): Promise<RunOutcom
     reviewGate: record.reviewGate
   })
 
-  deps.progress('launch')
-  const launchArgs = ['agent', 'launch', '--agent', agent, '--surface', 'terminal', '--worktree', `id:${worktree.id}`, '--prompt', brief]
-  const launched = await orca(launchArgs, LAUNCH_TIMEOUT_MS)
-  if (!launched.ok) return fail('launch', fromOrca({ ...launched.error, command: LAUNCH_COMMAND(agent, worktree.id) }, `Orca could not start ${agent}`), await undo())
-  const l = parseLaunch(launched.value)
-  done.terminal = l.handle
-  if (!l.handle || (l.kind !== null && l.kind !== 'terminal'))
-    return fail('launch', { code: 'bad_output', message: `orca agent launch did not answer with the agent's terminal (outcome ${l.kind ?? 'missing'}).`, command: LAUNCH_COMMAND(agent, worktree.id) }, await undo())
-  // The agent is running in its terminal from here on, so the run is kept whatever became of the
-  // brief: only `handed-to-terminal` confirms it reached the agent (AG-10). Another outcome, or none,
-  // is logged and shown as "brief not confirmed" with a link to the terminal; nothing is rolled back.
-  const confirmed = l.outcome === PROMPT_DELIVERED
-  if (!confirmed) deps.log(`run ${id}: ${agent} is running in ${l.handle}, but the brief is not confirmed (prompt outcome: ${l.outcome ?? 'none'}, delivery: ${l.delivery ?? 'none'})`)
+  // The brief goes in only now, so the agent's first act is on a task that is already `doing` as it.
+  deps.progress('brief')
+  const sendArgs = ['terminal', 'send', '--terminal', terminal, '--text', brief, '--enter', '--wait-submit', String(BRIEF_WAIT_S)]
+  const sent = await orca(sendArgs, BRIEF_TIMEOUT_MS)
+  let prompt: AgentRun['prompt']
+  if (sent.ok) {
+    const b = parseBriefSend(sent.value)
+    prompt = { delivery: b.observation, outcome: b.stage, confirmed: b.confirmed }
+  } else {
+    // Refused or lost (`agent_prompt_blocked` by a trust or update dialog, a timeout, …). While the
+    // agent's terminal is still live the brief may be in its input, and the person can see to it:
+    // the run is kept. A terminal that is gone means no agent works on the task: undo the run.
+    const live = await terminalLive(terminal, orca)
+    if (!live) return fail('brief', fromOrca({ ...sent.error, command: BRIEF_COMMAND(terminal) }, `Orca could not hand ${agent} its brief`), await undo())
+    prompt = { delivery: null, outcome: sent.error.orcaCode ?? sent.error.code, confirmed: false }
+  }
+  // Only a started turn confirms the brief reached the agent (AG-10). Anything less is logged and
+  // shown as "brief not confirmed" with a link to the terminal; nothing is rolled back.
+  if (!prompt.confirmed) deps.log(`run ${id}: ${agent} is running in ${terminal}, but the brief is not confirmed (prompt outcome: ${prompt.outcome ?? 'none'}, delivery: ${prompt.delivery ?? 'none'})`)
 
   const run: AgentRun = {
     dir,
@@ -192,20 +214,30 @@ export async function runTask(req: RunRequest, deps: RunDeps): Promise<RunOutcom
     worktree: { id: worktree.id, path: worktree.path, branch: worktree.branch, name: worktree.name },
     workspace: record.id,
     externalId: external,
-    terminal: l.handle,
+    terminal,
     tasks: record.tasks,
     reviewGate: record.reviewGate,
     issueUrl: task.issue?.url ?? null,
-    prompt: { delivery: l.delivery, outcome: l.outcome, confirmed },
+    prompt,
     startedAt: (deps.now ?? Date.now)()
   }
-  deps.log(`run ${id}: ${agent} in ${l.handle}, worktree ${worktree.path}${record.tasks.length > 1 ? `, sequence ${record.tasks.join(' ')}` : ''}`)
+  deps.log(`run ${id}: ${agent} in ${terminal}, worktree ${worktree.path}${record.tasks.length > 1 ? `, sequence ${record.tasks.join(' ')}` : ''}`)
   return { ok: true, run }
 }
 
-/** `orca agent launch …` without the brief, which is long and already in the panel's answer. */
-const LAUNCH_COMMAND = (agent: string, worktreeId: string) =>
-  `orca agent launch --agent ${agent} --surface terminal --worktree id:${worktreeId} --prompt <brief> --json`
+/** `orca terminal send …` without the brief, which is long. */
+const BRIEF_COMMAND = (terminal: string) => `orca terminal send --terminal ${terminal} --text <brief> --enter --wait-submit ${BRIEF_WAIT_S} --json`
+
+/**
+ * True only when `orca terminal show` says the terminal is still connected. It runs after the brief
+ * has used its 35 s, so it gets a short timeout to keep the run inside the 120 s request.
+ */
+export const LIVE_CHECK_TIMEOUT_MS = 5_000
+async function terminalLive(handle: string, orca: OrcaRunner): Promise<boolean> {
+  const shown = await orca(['terminal', 'show', '--terminal', handle], LIVE_CHECK_TIMEOUT_MS)
+  const t = shown.ok ? (shown.value as { terminal?: { connected?: unknown } } | null)?.terminal : undefined
+  return t?.connected === true
+}
 
 type OrcaRunner = (args: string[], timeoutMs?: number) => Promise<OrcaResult<unknown>>
 

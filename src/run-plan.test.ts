@@ -8,9 +8,10 @@ import {
   BRIEF_DESCRIPTION_LIMIT,
   externalIdFor,
   isRunAgent,
+  BRIEF_TURN_STARTED,
+  parseBriefSend,
+  parseCreatedAgent,
   parseCreatedWorktree,
-  parseLaunch,
-  PROMPT_DELIVERED,
   RUN_AGENTS,
   runWorktreeName,
   shellQuote,
@@ -124,12 +125,26 @@ test('recorded orca worktree create output gives the id, path, branch, name and 
   for (const bad of [null, {}, { worktree: { id: '', path: '/x' } }, { worktree: { id: 'x' } }]) assert.equal(parseCreatedWorktree(bad), null)
 })
 
-test('recorded orca agent launch output gives the terminal and the prompt delivery', () => {
-  assert.deepEqual(parseLaunch(result('agent_launch')), {
-    kind: 'terminal',
-    handle: 'term_567f4a07-6976-4bb0-9e94-18eb922c8adb',
-    delivery: 'submit',
-    outcome: PROMPT_DELIVERED
+test('recorded orca worktree create --agent output gives the worktree and the agent\'s first-tab terminal', () => {
+  const created = result('worktree_create_agent')
+  assert.deepEqual(parseCreatedWorktree(created), {
+    id: `${REPO}::/work/workspaces/repo/claude-DE-01`,
+    path: '/work/workspaces/repo/claude-DE-01',
+    branch: 'claude-DE-01',
+    name: 'claude-DE-01',
+    identityKey: 'wt2:local:4a6e9ade-5624-4840-bd26-433ac9eae17c'
   })
-  assert.deepEqual(parseLaunch(null), { kind: null, handle: null, delivery: null, outcome: null })
+  assert.deepEqual(parseCreatedAgent(created), { kind: 'terminal', handle: 'term_2f56262d-b95b-4973-b10e-299e564090d8' })
+  // An older host answers only the handle; a create without --agent answers neither.
+  assert.deepEqual(parseCreatedAgent({ agentTerminalHandle: 'term_x' }), { kind: 'terminal', handle: 'term_x' })
+  assert.deepEqual(parseCreatedAgent(result('worktree_create_reference')), { kind: null, handle: null })
+  assert.deepEqual(parseCreatedAgent({ launch: { outcome: { kind: 'chat' } } }), { kind: 'chat', handle: null })
+  assert.deepEqual(parseCreatedAgent(null), { kind: null, handle: null })
+})
+
+test('recorded orca terminal send output: only a started turn confirms the brief', () => {
+  assert.deepEqual(parseBriefSend(result('terminal_send_brief')), { stage: BRIEF_TURN_STARTED, observation: 'supported', confirmed: true })
+  assert.deepEqual(parseBriefSend(result('terminal_send_no_turn')), { stage: 'input_accepted', observation: 'supported', confirmed: false })
+  assert.equal(parseBriefSend({ send: { accepted: false, prompt: { stages: ["turn_started"] } } }).confirmed, false, 'never confirmed unless accepted')
+  assert.deepEqual(parseBriefSend(null), { stage: null, observation: null, confirmed: false })
 })

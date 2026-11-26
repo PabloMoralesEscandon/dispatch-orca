@@ -180,7 +180,7 @@ export type TaskDetailAnswer = { ok: true; task: TaskDetail; stamp: string | nul
 export type RunRequest = { dir: string; repoId: string; id: string; agent: string; sequence?: boolean }
 
 /** The steps of a run, in order; an error names the one that failed. */
-export type RunStep = 'check' | 'worktree' | 'reference' | 'adopt' | 'start' | 'launch'
+export type RunStep = 'check' | 'worktree' | 'reference' | 'adopt' | 'start' | 'brief'
 
 /** One thing a failed run undid, or tried to. */
 export type RollbackStep = {
@@ -202,15 +202,18 @@ export type AgentRun = {
   workspace: string
   /** The `--external` value Dispatch stores, or null when adopt ran without one. */
   externalId: string | null
-  /** The agent's terminal (`result.outcome.handle` of `orca agent launch`). */
+  /** The agent's terminal: the worktree's first tab (`result.launch.outcome.handle` of `orca worktree create --agent`). */
   terminal: string
   /** `--sequence`: the chain the worktree covers, the task itself first; else just the task. */
   tasks: string[]
   reviewGate: string | null
   issueUrl: string | null
   /**
-   * How Orca reported the brief's delivery (`result.prompt`). `confirmed` only for the outcome
-   * `handed-to-terminal`; otherwise the agent runs but may not have the brief (AG-10).
+   * How Orca reported the brief (`orca terminal send --wait-submit`): `delivery` is Orca's
+   * observation (`supported`), `outcome` the furthest stage (`turn_started`, `input_accepted`) or
+   * Orca's refusal (`agent_prompt_blocked`). `confirmed` only for `turn_started`; otherwise the
+   * agent runs but may not have the brief (AG-10). Runs kept before AG-12 have `orca agent launch`'s
+   * `submit` / `handed-to-terminal`.
    */
   prompt: { delivery: string | null; outcome: string | null; confirmed: boolean }
   /** Unix milliseconds. */
@@ -330,8 +333,9 @@ declare module 'orca' {
     /** `dispatch show <id> --json` in `dir`: the task in full, for the inspector. */
     'task.show': { input: { dir: string; id: string }; output: TaskDetailAnswer }
     /**
-     * Runs a ready task with an agent (ADR 0010): an Orca worktree with the task's issue, `dispatch
-     * workspace adopt` and `start` as the agent, then `orca agent launch` with the brief. A failure
+     * Runs a ready task with an agent (ADR 0010): an Orca worktree with the task's issue and the
+     * agent as its first tab, `dispatch workspace adopt` and `start` as the agent, then the brief
+     * typed into the agent with `orca terminal send`. A failure
      * undoes what was done and says what it undid.
      */
     'task.run': { input: RunRequest; output: RunAnswer }

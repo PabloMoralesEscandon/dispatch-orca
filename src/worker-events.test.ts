@@ -417,9 +417,9 @@ test('starting a fresh task.run clears stale progress from an earlier run of the
   await answerWith(dir, 'workspace_adopt', localize(RUN_DISPATCH.adopt))
   await answerWith(dir, 'start', localize(RUN_DISPATCH.start))
   await box.orcaAnswers({ repos: [repoRow(REPO_ID, repo, 'PabloMoralesEscandon/dispatch-orca')] })
-  await orcaAnswerWith(box, 'worktree_create', localize(RUN_ORCA.worktree_create_reference))
+  await orcaAnswerWith(box, 'worktree_create', localize(RUN_ORCA.worktree_create_agent))
   await orcaAnswerWith(box, 'reference_add', localize(RUN_ORCA.reference_add))
-  await orcaAnswerWith(box, 'agent_launch', localize(RUN_ORCA.agent_launch))
+  await orcaAnswerWith(box, 'terminal_send', localize(RUN_ORCA.terminal_send_brief))
 
   // Seed an old stopped/removed run for DE-01 before launching a fresh run.
   const key = runStorageKey(dir, 'DE-01')
