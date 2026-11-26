@@ -62,6 +62,19 @@ case "$cmd" in
     fi
     printf '{"schema_version":1,"command":"status","board":{"name":"Dispatch","repo_path":"%s","groups":[]},"query":{"task_id":null,"group":null,"include_done":null,"states":["ready","review"]},"summary":{"total":4,"returned":1,"states":{"proposed":0,"ready":1,"blocked":1,"doing":1,"review":0,"done":1,"paused":0},"agents":{"enabled":0,"archived":0,"with_current_task":0},"workspaces":{"active":0,"removed":0}},"tasks":[],"warnings":[{"code":"missing_commit","message":"x","task_id":"DE-01","agent":null}]}\n' "$repo"
     ;;
+  workspace)
+    if [ "$2" = "list" ]; then
+      [ -f "$root/busy" ] && { echo "Could not load dispatch.json: Dispatch board is being updated; retry shortly." >&2; exit 1; }
+      [ -f "$root/garbage" ] && { echo "No workspaces"; exit 0; }
+      [ -f "$root/schema2" ] && { echo '{"schema_version":2}'; exit 0; }
+      [ -f dispatch.json ] || { echo "No dispatch board in this directory; run dispatch init <repo-path> or cd to the workflow directory" >&2; exit 1; }
+      repo=$(cat dispatch.json)
+      [ -f workspaces.json ] && { cat workspaces.json; exit 0; }
+      printf '{"schema_version":1,"command":"workspace list","board":{"name":"Dispatch","repo_path":"%s"},"query":{"workspace":null,"external_id":null},"summary":{"total":0,"returned":0,"active":0,"removed":0},"workspaces":[]}\n' "$repo"
+      exit 0
+    fi
+    echo "Unknown Dispatch workspace command: $2" >&2; exit 1
+    ;;
   *)
     echo "Unknown Dispatch command: $cmd" >&2; exit 1
     ;;

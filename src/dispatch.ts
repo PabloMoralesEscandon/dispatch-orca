@@ -70,6 +70,15 @@ export type DispatchEnvelope = {
   warnings: { code: string; message: string; task_id: string | null; agent: string | null }[]
 }
 
+/** The version 1 envelope of `dispatch workspace list --json`. */
+export type DispatchWorkspaceEnvelope = {
+  schema_version: 1
+  command: string
+  board: { name: string; repo_path: string }
+  summary: { total: number; returned: number; active: number; removed: number }
+  workspaces: unknown[]
+}
+
 export const SUPPORTED_SCHEMA = 1
 const DEFAULT_TIMEOUT_MS = 30_000
 
@@ -292,6 +301,75 @@ export function dispatchStatus(options: DispatchOptions): Promise<DispatchResult
  */
 export function dispatchListAll(options: DispatchOptions): Promise<DispatchResult<DispatchEnvelope>> {
   return readTaskEnvelope(['list', 'all'], options)
+}
+
+/**
+ * `dispatch workspace list --json`: every workspace record Dispatch tracks for this board.
+ * Older Dispatch builds before JSON workspace output (Dispatch#2) refuse `--json` with a usage
+ * line (reported as `json_unsupported`) or print text (`bad_output`).
+ */
+export async function dispatchWorkspaceList(options: DispatchOptions): Promise<DispatchResult<DispatchWorkspaceEnvelope>> {
+  const bin = expandHome(options.bin.trim() || 'dispatch')
+  const argv = ['workspace', 'list', '--json']
+  const command = ['dispatch', ...argv].join(' ')
+  const fail = (code: DispatchErrorCode, message: string, extra: Partial<DispatchError> = {}) =>
+    ({ ok: false, error: { code, message, command, ...extra } }) as const
+
+  const cwdProblem = await checkCwd(options.cwd)
+  if (cwdProblem) return fail('invalid_cwd', cwdProblem)
+
+  const outcome = await runProcess(bin, argv, {
+    cwd: options.cwd,
+    timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    signal: options.signal
+  })
+  if (outcome.kind === 'exit' && outcome.code !== 0) {
+    const stderr = outcome.stderr.trim()
+    const doc = errorDocument(stderr)
+    if (doc) {
+      const extra = { exitCode: outcome.code, stderr, taskId: doc.taskId }
+      if (doc.code === 'board_locked') return fail('busy', 'The board is being updated; retry shortly.', extra)
+      if (doc.code === 'board_missing') return fail('no_board', 'There is no dispatch.json in this directory.', extra)
+      if (doc.code === 'usage' && /--json|workspace list/i.test(doc.message))
+        return fail(
+          'json_unsupported',
+          `This dispatch (${bin}) does not print workspaces as JSON ("workspace list --json"). Update Dispatch to a newer build (PabloMoralesEscandon/Dispatch#2).`,
+          extra
+        )
+      return fail('rejected', doc.message, { ...extra, reason: doc.code })
+    }
+    if (/--json|^usage:/im.test(stderr))
+      return fail(
+        'json_unsupported',
+        `This dispatch (${bin}) does not print workspaces as JSON ("workspace list --json"). Update Dispatch to a newer build (PabloMoralesEscandon/Dispatch#2).`,
+        { exitCode: outcome.code, stderr }
+      )
+  }
+  const result = classify(outcome, bin, true, fail)
+  if (!result.ok) return result
+  const doc = result.value as Record<string, unknown>
+  const board = doc.board
+  const summary = doc.summary
+  if (!isObject(board) || typeof board.repo_path !== 'string' || !Array.isArray(doc.workspaces))
+    return fail('bad_output', `${command} is missing board or workspaces.`)
+  return {
+    ok: true,
+    value: {
+      schema_version: 1,
+      command: String(doc.command ?? 'workspace list'),
+      board: {
+        name: typeof board.name === 'string' ? board.name : '',
+        repo_path: board.repo_path
+      },
+      summary: {
+        total: isObject(summary) ? numberOr(summary.total, doc.workspaces.length) : doc.workspaces.length,
+        returned: isObject(summary) ? numberOr(summary.returned, doc.workspaces.length) : doc.workspaces.length,
+        active: isObject(summary) ? numberOr(summary.active, 0) : 0,
+        removed: isObject(summary) ? numberOr(summary.removed, 0) : 0
+      },
+      workspaces: doc.workspaces
+    }
+  }
 }
 
 /** Runs a read command that prints the task envelope and checks the parts every caller reads. */

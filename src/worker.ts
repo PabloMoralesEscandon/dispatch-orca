@@ -32,6 +32,7 @@ import {
   dispatchListAll,
   dispatchShow,
   dispatchStatus,
+  dispatchWorkspaceList,
   runMutation,
   type DispatchError,
   type DispatchResult
@@ -44,6 +45,8 @@ import type {
   AgentRun,
   BoardData,
   BoardView,
+  DispatchWorkspace,
+  OrcaWorktree,
   RepoSummary,
   RunAnswer,
   RunRequest,
@@ -51,11 +54,15 @@ import type {
   TaskAction,
   TaskDetailAnswer,
   TerminalSwitchAnswer,
+  UnmatchedWorktree,
   ViewError,
-  WorkspaceContext
+  WorkspaceContext,
+  WorkspaceEntry,
+  WorkspacesAnswer,
+  WorktreeStatus
 } from './protocol.ts'
 import { matchWorkspace, type RepoRow, type TerminalRow, type WorktreeRow } from './resolve.ts'
-import { expandHome } from './run.ts'
+import { expandHome, runProcess } from './run.ts'
 import { runTask } from './run-task.ts'
 import {
   findPluginKey,
@@ -71,6 +78,14 @@ import {
 } from './status-bar.ts'
 import { BoardWatchers, boardStamp } from './watch.ts'
 import { defaultRunners, SetupChecker } from './setup.ts'
+import {
+  externalWorktreeSelector,
+  pairWorkspaces,
+  parseDispatchWorkspace,
+  parseOrcaWorktree,
+  parsePorcelainStatus,
+  sortWorkspaceEntries
+} from './workspaces.ts'
 
 export { PROGRESS_KEY }
 
@@ -115,6 +130,12 @@ export const RUNS_KEY = 'runs'
 const RUNS_LIMIT = 100
 /** An Orca terminal handle, as `orca worktree create --agent` gives it; never read as an option. */
 const TERMINAL_HANDLE = /^term_[A-Za-z0-9-]{1,100}$/
+/** An Orca repo id passed to `--repo id:<id>`; never starts with `-` or holds spaces. */
+const REPO_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/
+/** Max concurrent local `git status --porcelain` probes when listing workspaces. */
+const WORKTREE_PROBE_CONCURRENCY = 6
+/** Per-worktree timeout for `git status --porcelain`. */
+const GIT_STATUS_TIMEOUT_MS = 10_000
 /** How many focused contexts the worker remembers the repo of, for `board.current` with `reuse`. */
 const RESOLVED_LIMIT = 32
 
@@ -649,6 +670,94 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   /**
+   * Lists Dispatch workspaces in `rawDir` paired with Orca worktrees of `rawRepoId`, probing local
+   * worktrees for filesystem existence and `git status --porcelain` cleanliness (WS-01, DO-09).
+   */
+  async function listWorkspaces(rawDir: string, rawRepoId: string, signal?: AbortSignal): Promise<WorkspacesAnswer> {
+    const dir = boardDir(rawDir)
+    if (!dir) return { ok: false, error: { code: 'invalid_action', message: `Not a board directory: ${String(rawDir)}` } }
+    const repoId = typeof rawRepoId === 'string' ? rawRepoId.trim() : ''
+    if (!REPO_ID.test(repoId))
+      return { ok: false, error: { code: 'invalid_action', message: `Not a valid repo id: ${String(rawRepoId)}` } }
+    const cfg = await config()
+    const stamp = await boardStamp(dir)
+    const [wsRes, wtRes] = await Promise.all([
+      dispatchWorkspaceList({ bin: cfg.dispatchPath, cwd: dir, signal }),
+      runOrca<{ worktrees?: unknown[]; truncated?: unknown }>(['worktree', 'list', '--repo', `id:${repoId}`], {
+        bin: resolveOrcaBin(cfg.orcaPath),
+        signal
+      })
+    ])
+    if (!wsRes.ok) return { ok: false, error: fromAction(wsRes.error) }
+    if (!wtRes.ok) return { ok: false, error: fromOrca(wtRes.error) }
+
+    const dispatchWorkspaces = wsRes.value.workspaces
+      .map((w) => parseDispatchWorkspace(w, dir))
+      .filter((w): w is DispatchWorkspace => w !== null)
+    const rawWorktrees = Array.isArray(wtRes.value?.worktrees) ? wtRes.value.worktrees : []
+    const repoWorktrees = rawWorktrees
+      .map(parseOrcaWorktree)
+      .filter((w): w is OrcaWorktree => w !== null && w.repoId === repoId)
+
+    const normalize = await canonicalNormalizer([
+      ...dispatchWorkspaces.map((w) => w.path),
+      ...dispatchWorkspaces.map((w) => worktreePathFromWorkspaceId(externalWorktreeSelector(w.externalId)) ?? ''),
+      ...repoWorktrees.map((w) => w.path)
+    ])
+    const { pairs, otherWorktrees } = pairWorkspaces(dispatchWorkspaces, repoWorktrees, normalize)
+
+    const jobs = new Map<string, { path: string; isLocal: boolean }>()
+    const jobKey = (targetPath: string, isLocal: boolean) => `${isLocal ? 'L' : 'R'}\n${normalize(targetPath) || targetPath}`
+    for (const p of pairs) {
+      const isLocal = !p.worktree || p.worktree.hostId === 'local'
+      const k = jobKey(p.path, isLocal)
+      if (!jobs.has(k)) jobs.set(k, { path: p.path, isLocal })
+    }
+    for (const wt of otherWorktrees) {
+      const isLocal = wt.hostId === 'local'
+      const k = jobKey(wt.path, isLocal)
+      if (!jobs.has(k)) jobs.set(k, { path: wt.path, isLocal })
+    }
+
+    const statuses = new Map<string, WorktreeStatus>()
+    const queue = [...jobs.entries()]
+    const workers = Array.from({ length: Math.min(WORKTREE_PROBE_CONCURRENCY, queue.length) }, async () => {
+      for (;;) {
+        const next = queue.shift()
+        if (!next) return
+        const [k, job] = next
+        statuses.set(k, await probeWorktree(job.path, job.isLocal, signal))
+      }
+    })
+    await Promise.all(workers)
+    if (signal?.aborted) return { ok: false, error: { code: 'cancelled', message: 'Cancelled.' } }
+
+    const unknownStatus: WorktreeStatus = { exists: null, dirty: null, dirtyFiles: null }
+    const entries: WorkspaceEntry[] = sortWorkspaceEntries(
+      pairs.map((p) => {
+        const isLocal = !p.worktree || p.worktree.hostId === 'local'
+        return { ...p, status: statuses.get(jobKey(p.path, isLocal)) ?? unknownStatus }
+      })
+    )
+    const unmatched: UnmatchedWorktree[] = otherWorktrees.map((wt) => {
+      const isLocal = wt.hostId === 'local'
+      return { worktree: wt, status: statuses.get(jobKey(wt.path, isLocal)) ?? unknownStatus }
+    })
+
+    return {
+      ok: true,
+      data: {
+        dir,
+        repoId,
+        entries,
+        otherWorktrees: unmatched,
+        orcaTruncated: wtRes.value?.truncated === true,
+        stamp
+      }
+    }
+  }
+
+  /**
    * Runs a ready task with an agent (ADR 0010). The board is read again either way, since a run
    * that failed late has rolled back changes of its own; other panels hear it through `board.changed`.
    */
@@ -834,6 +943,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const dir = boardDir(input?.dir)
     return json(await setup.report(cfg, dir, input?.force === true))
   })
+  orca.panels.handle('workspaces.list', async ({ dir, repoId }, { signal }) => json(await listWorkspaces(dir, repoId, signal)))
 
   const subscriptions: Disposable[] = [
     orca.events.on('agent.status.changed', (event) => enqueueEvent(() => onAgentStatus(event))),
@@ -945,6 +1055,34 @@ async function exists(p: string): Promise<boolean> {
   } catch {
     return false
   }
+}
+
+async function dirExists(p: string): Promise<boolean> {
+  try {
+    return (await stat(p)).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Checks whether a local worktree directory exists on disk and whether `git status --porcelain`
+ * reports uncommitted or untracked changes. Remote worktrees (`!isLocal`) are not probed locally.
+ * Checking `<dir>/.git` prevents `git` from climbing out of a non-git folder into a parent repo.
+ */
+async function probeWorktree(targetPath: string, isLocal: boolean, signal?: AbortSignal): Promise<WorktreeStatus> {
+  if (!isLocal) return { exists: null, dirty: null, dirtyFiles: null }
+  if (!targetPath || !path.isAbsolute(targetPath)) return { exists: false, dirty: null, dirtyFiles: null }
+  if (!(await dirExists(targetPath))) return { exists: false, dirty: null, dirtyFiles: null }
+  if (!(await exists(path.join(targetPath, '.git')))) return { exists: true, dirty: null, dirtyFiles: null }
+  const status = await runProcess('git', ['status', '--porcelain'], {
+    cwd: targetPath,
+    timeoutMs: GIT_STATUS_TIMEOUT_MS,
+    signal
+  })
+  if (status.kind !== 'exit' || status.code !== 0) return { exists: true, dirty: null, dirtyFiles: null }
+  const { dirty, dirtyFiles } = parsePorcelainStatus(status.stdout)
+  return { exists: true, dirty, dirtyFiles }
 }
 
 async function canonical(p: string): Promise<string> {
