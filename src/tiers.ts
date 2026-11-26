@@ -23,10 +23,13 @@ export function computeTiers(tasks: readonly TierInput[]): Tiers {
   const order = new Map<string, number>()
   const deps: string[][] = []
   const unknown: Tiers['unknown'] = []
-  for (const t of tasks) if (!order.has(t.id)) order.set(t.id, order.size)
-  const ids = [...order.keys()]
   const byId = new Map<string, TierInput>()
-  for (const t of tasks) if (!byId.has(t.id)) byId.set(t.id, t)
+  for (const t of tasks) {
+    if (byId.has(t.id)) continue
+    order.set(t.id, order.size)
+    byId.set(t.id, t)
+  }
+  const ids = [...order.keys()]
   for (const id of ids) {
     const seen = new Set<string>()
     const known: string[] = []

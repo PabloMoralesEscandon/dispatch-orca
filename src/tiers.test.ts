@@ -1,5 +1,6 @@
 // Tier calculation for the graph view (src/tiers.ts).
 import { assert, test } from 'orca/testing'
+import { LIST_MIXED, recordedBoard, STATUS_MIXED } from './fixtures.ts'
 import { computeTiers, type TierInput } from './tiers.ts'
 
 const t = (id: string, ...dependsOn: string[]): TierInput => ({ id, dependsOn })
@@ -52,6 +53,12 @@ test('unknown dependency ids are ignored and reported', () => {
 
 test('a repeated task id keeps its first entry', () => {
   assert.deepEqual(tiers([t('A'), t('B', 'A'), t('A', 'B')]), { A: 1, B: 2 })
+})
+
+test('a recorded board is tiered from the tasks board.ts parsed', () => {
+  const r = computeTiers(recordedBoard(LIST_MIXED, STATUS_MIXED).tasks)
+  assert.deepEqual(Object.fromEntries(r.tier), { 'DE-01': 1, 'DE-02': 2, 'DE-03': 1, 'DE-04': 1, 'DO-01': 1, 'DO-02': 1 })
+  assert.deepEqual([r.cycles, r.unknown], [[], []])
 })
 
 test('a long chain does not overflow the stack', () => {
