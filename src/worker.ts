@@ -139,14 +139,31 @@ export { HEALTH_CHECK_INTERVAL_MS, PROGRESS_KEY, STALL_THRESHOLD_MS }
  */
 export const setupTesting = { ghBin: 'gh' }
 
+const defaultHealthSetInterval = (fn: () => unknown, ms: number): unknown =>
+  setInterval(() => {
+    void fn()
+  }, ms)
+const defaultHealthClearInterval = (timer: unknown): void => {
+  clearInterval(timer as ReturnType<typeof setInterval>)
+}
+
 /**
- * For tests only: overrides the periodic health-check interval, stall threshold and clock.
+ * For tests only: overrides the periodic health-check interval, stall threshold, clock and timer.
  * Worker tests adjust these before mounting the worker and restore them afterwards.
  */
 export const healthTesting = {
   intervalMs: HEALTH_CHECK_INTERVAL_MS,
   stallThresholdMs: STALL_THRESHOLD_MS,
-  now: (): number => Date.now()
+  now: (): number => Date.now(),
+  setInterval: defaultHealthSetInterval,
+  clearInterval: defaultHealthClearInterval,
+  reset(): void {
+    this.intervalMs = HEALTH_CHECK_INTERVAL_MS
+    this.stallThresholdMs = STALL_THRESHOLD_MS
+    this.now = () => Date.now()
+    this.setInterval = defaultHealthSetInterval
+    this.clearInterval = defaultHealthClearInterval
+  }
 }
 
 type Config = { boards: string; dispatchPath: string; orcaPath: string }
@@ -2107,20 +2124,29 @@ export default function activate(orca: OrcaWorkerApi): void {
   }, STATUS_WATCH_INTERVAL_MS)
   unrefTimer(statusWatchTimer)
 
-  const healthCheckTimer = setInterval(() => {
-    if (deactivated || healthCheckInFlight) return
+  const healthAbort = new AbortController()
+  const clearHealthInterval = healthTesting.clearInterval
+  const runPeriodicHealthCheck = (): Promise<void> => {
+    if (deactivated || healthCheckInFlight) return Promise.resolve()
     healthCheckInFlight = true
-    void checkHealth().finally(() => {
-      healthCheckInFlight = false
-    })
-  }, healthTesting.intervalMs)
+    return checkHealth({ signal: healthAbort.signal }).then(
+      () => {
+        healthCheckInFlight = false
+      },
+      () => {
+        healthCheckInFlight = false
+      }
+    )
+  }
+  const healthCheckTimer = healthTesting.setInterval(runPeriodicHealthCheck, healthTesting.intervalMs)
   unrefTimer(healthCheckTimer)
 
   cleanup = () => {
     deactivated = true
+    healthAbort.abort()
     clearBusyTimer()
     clearInterval(statusWatchTimer)
-    clearInterval(healthCheckTimer)
+    clearHealthInterval(healthCheckTimer)
     for (const sub of subscriptions) sub.dispose()
     watchers.closeAll()
   }

@@ -22,6 +22,20 @@ export async function boardStamp(dir: string): Promise<string | null> {
   }
 }
 
+export type WatchListener = (event: 'rename' | 'change', filename: string | null) => void
+
+export type WatchFn = (dir: string, options: { persistent?: boolean }, listener: WatchListener) => FSWatcher
+
+export type WatchTimers = {
+  setTimeout: (fn: () => void, ms: number) => unknown
+  clearTimeout: (timer: unknown) => void
+}
+
+const defaultTimers: WatchTimers = {
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>)
+}
+
 export type BoardWatchersOptions = {
   /** Called once per settled change, with the directory and dispatch.json's new stamp. */
   onChange: (dir: string, stamp: string | null) => void
@@ -31,6 +45,12 @@ export type BoardWatchersOptions = {
   idleMs?: number
   now?: () => number
   log?: (message: string) => void
+  /** Overrides `node:fs` `watch` (for deterministic tests). */
+  watch?: WatchFn
+  /** Overrides `boardStamp` (for deterministic tests). */
+  stamp?: (dir: string) => Promise<string | null>
+  /** Overrides `setTimeout` / `clearTimeout` for debouncing (for deterministic tests). */
+  timers?: WatchTimers
 }
 
 type Entry = {
@@ -38,7 +58,7 @@ type Entry = {
   /** The stamp last seen: from a board read or an earlier change. */
   known: string | null
   armedAt: number
-  timer: ReturnType<typeof setTimeout> | null
+  timer: unknown
   closed: boolean
 }
 
@@ -47,11 +67,17 @@ export class BoardWatchers {
   private readonly debounceMs: number
   private readonly idleMs: number
   private readonly now: () => number
+  private readonly watchDir: WatchFn
+  private readonly readStamp: (dir: string) => Promise<string | null>
+  private readonly timers: WatchTimers
 
   constructor(private readonly options: BoardWatchersOptions) {
     this.debounceMs = options.debounceMs ?? 150
     this.idleMs = options.idleMs ?? 120_000
     this.now = options.now ?? Date.now
+    this.watchDir = options.watch ?? watch
+    this.readStamp = options.stamp ?? boardStamp
+    this.timers = options.timers ?? defaultTimers
   }
 
   /**
@@ -88,7 +114,7 @@ export class BoardWatchers {
   private open(dir: string, entry: Entry): void {
     try {
       // persistent: false, so a watch never keeps the worker (or a test run) alive on its own.
-      entry.watcher = watch(dir, { persistent: false }, (_event, filename) => {
+      entry.watcher = this.watchDir(dir, { persistent: false }, (_event, filename) => {
         if (filename && !String(filename).startsWith(BOARD_FILE)) return
         this.schedule(dir, entry)
       })
@@ -105,15 +131,15 @@ export class BoardWatchers {
   }
 
   private schedule(dir: string, entry: Entry): void {
-    if (entry.timer) clearTimeout(entry.timer)
-    entry.timer = setTimeout(() => {
+    if (entry.timer !== null) this.timers.clearTimeout(entry.timer)
+    entry.timer = this.timers.setTimeout(() => {
       entry.timer = null
       void this.check(dir, entry)
     }, this.debounceMs)
   }
 
   private async check(dir: string, entry: Entry): Promise<void> {
-    const stamp = await boardStamp(dir)
+    const stamp = await this.readStamp(dir)
     if (entry.closed || stamp === entry.known) return
     entry.known = stamp
     this.options.onChange(dir, stamp)
@@ -123,7 +149,10 @@ export class BoardWatchers {
     const entry = this.entries.get(dir)
     if (!entry) return
     entry.closed = true
-    if (entry.timer) clearTimeout(entry.timer)
+    if (entry.timer !== null) {
+      this.timers.clearTimeout(entry.timer)
+      entry.timer = null
+    }
     entry.watcher?.close()
     this.entries.delete(dir)
   }
