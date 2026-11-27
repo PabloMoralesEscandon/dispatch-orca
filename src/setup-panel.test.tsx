@@ -155,8 +155,8 @@ test('when the worker cannot answer, Setup says so, collapsed, and the panel sti
   assert.equal(button('New task')?.disabled, false, 'nothing is turned off without a report')
 })
 
-test('Install skills asks the worker for the runners missing them, shows what it did, and checks again', async () => {
-  let report = recordedReport({ skills: recordedSkills('list_none') })
+test('board-only skills: Install skills globally asks the worker for the runners missing them, shows what it did, and checks again', async () => {
+  let report = recordedReport({ skills: recordedSkills('list_current') })
   const installs: unknown[] = []
   const asked: unknown[] = []
   const host = mockHost({
@@ -166,26 +166,26 @@ test('Install skills asks the worker for the runners missing them, shows what it
       'setup.skills': (input) => {
         installs.push(input)
         report = recordedReport()
-        return { ok: true, message: `Installed skills for claude and codex in ${DIR}: 18 installed.`, warnings: ['kept .claude/skills/dispatch-work: it was edited after it was installed'] }
+        return { ok: true, message: 'Installed skills for claude and codex globally: 6 installed.', warnings: ['kept /work/home/.claude/skills/dispatch-work: it was edited after it was installed'] }
       }
     }
   })
   view = await mount(panel, { host })
   await view.emit('workspace.changed', focus)
   assert.equal(setupSection()?.props.open, true)
-  assert.ok(shows('The Dispatch skills are not installed for claude and codex in the board or globally.'))
-  assert.ok(view.find({ type: 'Code', text: 'dispatch skills install' }))
-  await view.press({ type: 'Button', text: 'Install skills' })
+  assert.ok(shows('The Dispatch skills for claude and codex are installed in the board only; agents started in worktrees outside it won’t see them.'))
+  assert.ok(view.find({ type: 'Code', text: 'dispatch skills install --global' }))
+  await view.press({ type: 'Button', text: 'Install skills globally' })
   assert.deepEqual(installs, [{ dir: DIR, action: 'install', runners: ['claude', 'codex'] }])
-  assert.ok(shows(`Installed skills for claude and codex in ${DIR}: 18 installed.`))
-  assert.ok(shows('kept .claude/skills/dispatch-work: it was edited after it was installed'))
+  assert.ok(shows('Installed skills for claude and codex globally: 6 installed.'))
+  assert.ok(shows('kept /work/home/.claude/skills/dispatch-work: it was edited after it was installed'))
   assert.deepEqual(asked, [{ dir: DIR }, { dir: DIR }], 'checked again, not forced')
-  assert.equal(button('Install skills'), null, 'installed now')
+  assert.equal(button('Install skills globally'), null, 'installed now')
   assert.equal(setupSection()?.props.description, 'All checks pass')
 })
 
 test('Update skills on outdated copies; a failed request is shown', async () => {
-  await show(recordedReport({ skills: recordedSkills('list_outdated') }), bound(), {
+  await show(recordedReport({ skills: recordedSkills('list_outdated_global') }), bound(), {
     'setup.skills': () => {
       throw new Error('worker gone')
     }

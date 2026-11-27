@@ -356,8 +356,10 @@ export type SetupFix =
   /** A button that opens a page (an install guide, the Dispatch change a feature needs). */
   | { kind: 'link'; url: string; label: string }
   /**
-   * Install skills / Update skills (ST-05): `setup.skills` runs `dispatch skills install|update`
-   * for `runners`, in the board's directory, or globally when no board is bound (`global`).
+   * Install skills / Update skills (ST-05): `setup.skills` runs `dispatch skills install --global`
+   * or `dispatch skills update` for `runners`. Install is always global: agents started in Orca
+   * worktrees load only the global copies. `global` on an update: no board was listed, so it
+   * reaches only the global copies.
    */
   | { kind: 'skills'; action: 'install' | 'update'; runners: string[]; global: boolean; label: string }
 
@@ -566,9 +568,10 @@ declare module 'orca' {
      */
     'setup.check': { input: { dir: string | null; force?: boolean }; output: SetupReport }
     /**
-     * Install skills / Update skills (ST-05): `dispatch skills install|update --json --runner <r>`
-     * for each of `runners` (Run with agent's runners only), never with --force. In the board in
-     * `dir`, or globally when null. Drops the cached skills check, so the next `setup.check` reads
+     * Install skills / Update skills (ST-05): `dispatch skills install --global` or `dispatch
+     * skills update`, with `--json --runner <r>` for each of `runners` (Run with agent's runners
+     * only), never with --force. Run in the board in `dir` (update then covers its copies too), or a
+     * temp directory when null. Drops the cached skills check, so the next `setup.check` reads
      * them again.
      */
     'setup.skills': { input: { dir: string | null; action: 'install' | 'update'; runners: string[] }; output: SkillsAnswer }

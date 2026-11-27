@@ -165,7 +165,7 @@ function counting() {
   const runners: SetupRunners = {
     dispatch: async (bin) => (calls.push(`dispatch ${bin}`), recordedDispatch('master')),
     doctor: async (bin, dir) => (calls.push(`doctor ${dir}`), recordedDoctor('clean')),
-    skills: async (bin, dir) => (calls.push(`skills ${dir}`), recordedSkills(dir ? 'list_current' : 'list_no_board')),
+    skills: async (bin, dir) => (calls.push(`skills ${dir}`), recordedSkills(dir ? 'list_global' : 'list_no_board')),
     orca: async (setting) => (calls.push(`orca ${setting}`), ORCA_FOUND),
     gh: async () => (calls.push('gh'), recordedGh('json_logged_in')),
     now: () => now++

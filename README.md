@@ -45,8 +45,8 @@ With that access, the plugin only:
 - runs `dispatch` in a bound board's directory: `list all`, `status`, `show` and `workspace list` to
   read (when the panel opens, on Refresh, when switching to the Workspaces tab, and when
   `dispatch.json` changes; `status` alone for the status bar item while the panel is closed);
-  `init` from Create board; `skills list` for the Setup check, and `skills install` or `skills
-  update` (one `--runner` each, never `--force`) when you press Install skills or Update skills; and
+  `init` from Create board; `skills list` for the Setup check, and `skills install --global` or
+  `skills update` (one `--runner` each, never `--force`) when you press Install skills or Update skills; and
   the mutations of the action you press, as actor `user` ([ADR 0008](docs/adr/0008-panel-actions.md)).
   Run with agent adds `workspace adopt` and `start` as the agent, and to undo a run that failed
   part-way, `unassign` and `workspace remove` ([ADR 0010](docs/adr/0010-run-with-agent.md)). It never
@@ -160,12 +160,16 @@ the panel, open when a check fails and collapsed when all pass. It checks:
   CLAUDE.md (shell completions and the workflow `dispatch` entry are only counted; doctor's skill
   warnings move to the next check);
 - **Dispatch skills** (Dispatch#21 and #22): from `dispatch skills list --json`, whether
-  `dispatch-plan`, `dispatch-work` and `dispatch-board` are installed for the runners Run with agent
-  launches (claude and codex), in the board or globally, and whether any copy is older than the
-  binary. Missing skills offer **Install skills** (`dispatch skills install` in the board, or
-  `--global` when no board is bound), outdated ones **Update skills** (`dispatch skills update`).
-  Copies you edited are listed and left alone. A `dispatch` from before the skills says to update
-  it. Nothing is turned off: agents still have AGENTS.md / CLAUDE.md and their brief;
+  `dispatch-plan`, `dispatch-work` and `dispatch-board` are installed **globally** (`~/.claude/skills`,
+  `~/.agents/skills`) for the runners Run with agent launches (claude and codex), and whether those
+  copies are older than the binary. Only global copies count. Run with agent starts agents in Orca
+  worktrees outside the workflow directory, where the board's own copies (which `dispatch init`
+  installs) are not loaded (Dispatch#31). Skills found in the board only get a warning that
+  worktrees won't see them. Missing skills offer **Install skills globally**
+  (`dispatch skills install --global`, also with a board bound). Outdated ones offer **Update
+  skills** (`dispatch skills update`, run in the board so it covers both scopes). Copies you edited
+  are listed and left alone. A `dispatch` from before the skills says to update it. Nothing is
+  turned off: agents still have AGENTS.md / CLAUDE.md and their brief;
 - **orca CLI:** found (the setting, inside Orca, or PATH) and its version;
 - **gh:** installed and logged in, naming the issue features that need it (only Run with agent on a
   task with an issue; nothing in the panel is turned off).

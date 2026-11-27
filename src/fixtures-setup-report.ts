@@ -106,14 +106,14 @@ export type ReportParts = {
 
 /**
  * A report from recorded parts; by default every check passes (master build, a clean board, the
- * skills installed in it, gh logged in).
+ * skills installed globally, gh logged in).
  */
 export function recordedReport(parts: ReportParts = {}): SetupReport {
   const dir = parts.dir === undefined ? SETUP_DIR : parts.dir
   return buildSetupReport({
     dispatch: parts.dispatch ?? recordedDispatch('master'),
     doctor: parts.doctor === undefined ? (dir ? recordedDoctor('clean') : null) : parts.doctor,
-    skills: parts.skills === undefined ? recordedSkills(dir ? 'list_current' : 'list_no_board') : parts.skills,
+    skills: parts.skills === undefined ? recordedSkills(dir ? 'list_global' : 'list_no_board') : parts.skills,
     orca: parts.orca ?? ORCA_FOUND,
     gh: parts.gh ?? recordedGh('json_logged_in'),
     dir,

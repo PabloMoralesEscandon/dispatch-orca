@@ -34,7 +34,7 @@ async function world(build: SetupBuild, auth: 'json_logged_in' | 'json_logged_ou
   await writeBoard(board, path.join(box.root, 'repo'))
   await writeFile(path.join(board, 'CLAUDE.md'), '')
   await answerWith(board, 'doctor_--json', DOCTOR.no_instructions)
-  await answerWith(board, 'skills_list', SKILLS.list_current)
+  await answerWith(board, 'skills_list', SKILLS.list_global)
   const host = mockHost({ settings: { boards: '', dispatchPath: box.dispatch, orcaPath: box.orca } })
   const worker = await mountWorker(main, { host })
   return { box, board, host, worker }
@@ -105,7 +105,7 @@ test('skills: listed in the board; with no board, in a fresh directory for the g
   const { box, board, worker } = await world('master')
   const r = (await worker.request('setup.check', { dir: board })) as SetupReport
   assert.equal(r.checks[2].status, 'ok')
-  assert.equal(r.checks[2].summary, 'Installed for claude and codex (dispatch 0.1.0)')
+  assert.equal(r.checks[2].summary, 'Installed globally for claude and codex (dispatch 0.1.0)')
   const n = (await worker.request('setup.check', { dir: null })) as SetupReport
   assert.equal(n.checks[2].status, 'ok')
   assert.ok(n.checks[2].details.includes('No board bound: only global skills were checked.'))
@@ -116,24 +116,28 @@ test('skills: listed in the board; with no board, in a fresh directory for the g
   await worker.deactivate()
 })
 
-test('setup.skills installs per runner in the board, never with --force, and drops the cached list', async () => {
+test('board-only skills: setup.skills installs globally per runner, never with --force, and drops the cached list', async () => {
   const { box, board, worker } = await world('master')
-  await answerWith(board, 'skills_list', SKILLS.list_none)
-  const before = (await worker.request('setup.check', { dir: board })) as SetupReport
-  assert.equal(before.checks[2].status, 'warn')
-  await answerWith(board, 'skills_install', SKILLS.install_project)
   await answerWith(board, 'skills_list', SKILLS.list_current)
+  const before = (await worker.request('setup.check', { dir: board })) as SetupReport
+  assert.equal(before.checks[2].status, 'warn', 'project copies alone do not reach agents in worktrees')
+  await answerWith(board, 'skills_install', SKILLS.install_global_board)
+  await answerWith(board, 'skills_list', SKILLS.list_global)
   const answer = await worker.request('setup.skills', { dir: board, action: 'install', runners: ['claude', 'codex', 'opencode', 'claude'] })
-  assert.deepEqual(answer, { ok: true, message: `Installed skills for claude and codex in ${board}: 18 installed.`, warnings: [] })
+  assert.deepEqual(answer, { ok: true, message: 'Installed skills for claude and codex globally: 6 installed.', warnings: [] })
   const installs = (await skillsCalls(box)).filter((c) => c.includes('install'))
-  assert.deepEqual(installs, [`${board} | skills install --json --runner claude`, `${board} | skills install --json --runner codex`], 'only Run with agent’s runners, once each')
+  assert.deepEqual(
+    installs,
+    [`${board} | skills install --json --runner claude --global`, `${board} | skills install --json --runner codex --global`],
+    'global even with a board bound; only Run with agent’s runners, once each'
+  )
   const after = (await worker.request('setup.check', { dir: board })) as SetupReport
   assert.equal(after.checks[2].status, 'ok', 'listed again')
   assert.equal(await probes(box), 5, 'the other checks stayed cached')
   await worker.deactivate()
 })
 
-test('setup.skills without a board installs globally; update and kept copies are reported', async () => {
+test('setup.skills without a board installs globally too; update and kept copies are reported', async () => {
   const { box, board, worker } = await world('master')
   await answerWith(await box.dir('probe-answers'), 'skills_install', SKILLS.install_global)
   const global = await worker.request('setup.skills', { dir: null, action: 'install', runners: ['claude'] })
@@ -141,9 +145,10 @@ test('setup.skills without a board installs globally; update and kept copies are
   assert.match(global.message, /^Installed skills for claude globally: 9 installed\.$/)
   assert.ok((await skillsCalls(box)).some((c) => c.endsWith('| skills install --json --runner claude --global')))
 
-  await answerWith(board, 'skills_update', SKILLS.update)
-  const update = await worker.request('setup.skills', { dir: board, action: 'update', runners: ['codex'] })
-  assert.equal(update.message, `Updated skills for codex in ${board}: 6 updated, 3 unchanged.`)
+  await answerWith(board, 'skills_update', SKILLS.update_global)
+  const update = await worker.request('setup.skills', { dir: board, action: 'update', runners: ['claude'] })
+  assert.equal(update.message, `Updated skills for claude globally and in ${board}: 3 updated, 3 unchanged.`)
+  assert.ok((await skillsCalls(box)).includes(`${board} | skills update --json --runner claude`), 'run in the board, so it covers both scopes')
   await answerWith(board, 'skills_install', SKILLS.install_modified)
   const kept = await worker.request('setup.skills', { dir: board, action: 'install', runners: ['claude'] })
   assert.equal(kept.ok, true)
@@ -159,7 +164,7 @@ test('setup.skills refuses an unknown action or no runner, and reports a refusal
   await answerWith(board, 'skills_install', SKILLS.old)
   const old = await worker.request('setup.skills', { dir: board, action: 'install', runners: ['claude', 'codex'] })
   assert.equal(old.ok, false)
-  assert.match(old.message, /^dispatch skills install --json --runner claude: This dispatch build has no skills command \(PabloMoralesEscandon\/Dispatch#22\)/)
+  assert.match(old.message, /^dispatch skills install --json --runner claude --global: This dispatch build has no skills command \(PabloMoralesEscandon\/Dispatch#22\)/)
   assert.equal((await skillsCalls(box)).length, 1, 'stops at the first refusal')
   await worker.deactivate()
 })

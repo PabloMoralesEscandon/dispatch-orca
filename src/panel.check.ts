@@ -214,15 +214,23 @@ export default defineCheck(withSetup({
     events: focused,
     requests: { ...setupAnswer(recordedReport({ doctor: recordedDoctor('old_instructions') })), ...answer(bound(recordedBoard(LIST_MIXED, STATUS_MIXED, DIR))) }
   },
-  /** No Dispatch skills in the board or globally (ST-05): Install skills for claude and codex. */
+  /** No Dispatch skills anywhere (ST-05): Install skills globally for claude and codex. */
   'setup-missing-skills': {
     events: focused,
     requests: { ...setupAnswer(recordedReport({ skills: recordedSkills('list_none') })), ...answer(bound(recordedBoard(LIST_MIXED, STATUS_MIXED, DIR))) }
   },
-  /** Skills installed by an older dispatch (ST-05): Update skills. */
+  /**
+   * Skills in the board only, as `dispatch init` leaves them (ST-05): agents in worktrees won't see
+   * them, so Install skills globally.
+   */
+  'setup-board-only-skills': {
+    events: focused,
+    requests: { ...setupAnswer(recordedReport({ skills: recordedSkills('list_current') })), ...answer(bound(recordedBoard(LIST_MIXED, STATUS_MIXED, DIR))) }
+  },
+  /** Global skills installed by an older dispatch (ST-05): Update skills. */
   'setup-old-skills': {
     events: focused,
-    requests: { ...setupAnswer(recordedReport({ skills: recordedSkills('list_outdated') })), ...answer(bound(recordedBoard(LIST_MIXED, STATUS_MIXED, DIR))) }
+    requests: { ...setupAnswer(recordedReport({ skills: recordedSkills('list_outdated_global') })), ...answer(bound(recordedBoard(LIST_MIXED, STATUS_MIXED, DIR))) }
   },
   /** A dispatch from before `dispatch skills` (ST-05): update Dispatch, linked to Dispatch#22. */
   'setup-no-skills-command': {

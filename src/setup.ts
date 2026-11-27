@@ -11,7 +11,7 @@ import type { SetupCheckView, SetupFix, SetupGate, SetupProblem, SetupReport, Se
 import { checkGhCli, checkOrcaCli, GH_AFFECTS, GH_UNAFFECTED, ORCA_NEEDS, type GhCliCheck, type OrcaCliCheck } from './setup-cli.ts'
 import { checkDispatchBinary, DISPATCH_FEATURES, FEATURE_INFO, type DispatchBinaryCheck, type DispatchFeature } from './setup-dispatch.ts'
 import { checkBoardDoctor, type BoardDoctorCheck, type DoctorWarning } from './setup-doctor.ts'
-import { checkSkills, list, runnerSkills, SKILLS_DISPATCH_ISSUE, type SkillLocation, type SkillsCheck } from './setup-skills.ts'
+import { checkSkills, list, runnerSkills, SKILLS_DISPATCH_ISSUE, type RunnerSkills, type SkillLocation, type SkillsCheck } from './setup-skills.ts'
 
 export const DISPATCH_REPO_URL = 'https://github.com/PabloMoralesEscandon/Dispatch'
 export const GH_INSTALL_URL = 'https://cli.github.com'
@@ -170,8 +170,6 @@ function doctorProblem(w: DoctorWarning, dir: string): SetupProblem {
 
 // ------------------------------------------------------------------------------------------ skills
 
-const SCOPE_WORD = { project: 'in the board', global: 'globally' } as const
-
 /**
  * The Dispatch skills for each runner Run with agent launches. Missing or outdated skills are a
  * warning, not a failure: an agent without them still has the board's AGENTS.md / CLAUDE.md and
@@ -214,32 +212,28 @@ function skillsView(c: SkillsCheck | null, dispatch: DispatchBinaryCheck, dir: s
     }
 
   const runners = runnerSkills(c)
-  const global = !c.project
-  const where = global ? 'globally' : 'in the board or globally'
+  const boardChecked = c.project
   const problems: SetupProblem[] = []
   const missing = runners.filter((r) => r.missing.length > 0)
   if (missing.length > 0) {
-    const sameSet = missing.every((r) => r.missing.join() === missing[0].missing.join())
-    const allOf = (r: { missing: string[] }) => r.missing.length === c.skills.length
-    const cause = sameSet
-      ? allOf(missing[0])
-        ? `The Dispatch skills are not installed for ${list(missing.map((r) => r.runner))} ${where}.`
-        : `${list(missing[0].missing)} ${missing[0].missing.length === 1 ? 'is' : 'are'} not installed for ${list(missing.map((r) => r.runner))} ${where}.`
-      : `Not installed ${where}: ${missing.map((r) => `${list(r.missing)} for ${r.runner}`).join('; ')}.`
+    // In the board only: every missing skill has a project copy, which agents in worktrees skip.
+    const boardOnly = missing.filter((r) => r.projectOnly.length === r.missing.length)
+    const absent = missing.filter((r) => r.projectOnly.length < r.missing.length)
+    const sentences: string[] = []
+    if (boardOnly.length > 0)
+      sentences.push(
+        `${upperFirst(skillWords(boardOnly, c.skills, (r) => r.missing))} for ${list(boardOnly.map((r) => r.runner))} ${boardOnly.some((r) => r.missing.length > 1) ? 'are' : 'is'} installed in the board only; agents started in worktrees outside it won’t see them.`
+      )
+    if (absent.length > 0)
+      sentences.push(`${upperFirst(skillWords(absent, c.skills, (r) => r.missing))} ${absent.some((r) => r.missing.length > 1) ? 'are' : 'is'} not installed globally for ${list(absent.map((r) => r.runner))}.`)
     problems.push({
-      cause,
+      cause: sentences.join(' '),
       affects,
       fixes: [
-        { kind: 'skills', action: 'install', runners: missing.map((r) => r.runner), global, label: global ? 'Install skills globally' : 'Install skills' },
-        global ? { kind: 'command', command: 'dispatch skills install --global' } : { kind: 'command', command: 'dispatch skills install', cwd: dir ?? undefined }
+        { kind: 'skills', action: 'install', runners: missing.map((r) => r.runner), global: true, label: 'Install skills globally' },
+        { kind: 'command', command: 'dispatch skills install --global' }
       ],
-      ...(global
-        ? {
-            note: dir
-              ? 'This board has no dispatch.json yet, so they go in your user skills folders. Create the board to install them next to its AGENTS.md instead.'
-              : 'No board is bound, so they go in your user skills folders. Bind a board to install them next to its AGENTS.md instead.'
-          }
-        : {})
+      note: 'Run with agent starts agents in Orca worktrees outside the workflow directory, where only your user skills folders (~/.claude/skills, ~/.agents/skills) are loaded.'
     })
   }
   const outdated = runners.filter((r) => r.outdated.length > 0)
@@ -247,18 +241,20 @@ function skillsView(c: SkillsCheck | null, dispatch: DispatchBinaryCheck, dir: s
     const copies = outdated.flatMap((r) => r.outdated)
     const versions = [...new Set(copies.map((l) => l.installedVersion ?? 'an unknown build'))]
     problems.push({
-      cause: `${list([...new Set(copies.map((l) => l.skill))])} for ${list(outdated.map((r) => r.runner))} ${copies.length === 1 ? 'is' : 'are'} older than dispatch${c.dispatchVersion ? ` ${c.dispatchVersion}` : ''} (installed by ${list(versions)}).`,
+      cause: `The global ${list([...new Set(copies.map((l) => l.skill))])} for ${list(outdated.map((r) => r.runner))} ${copies.length === 1 ? 'is' : 'are'} older than dispatch${c.dispatchVersion ? ` ${c.dispatchVersion}` : ''} (installed by ${list(versions)}).`,
       affects: 'agents load skills that may describe commands this dispatch has changed',
       fixes: [
-        { kind: 'skills', action: 'update', runners: outdated.map((r) => r.runner), global, label: 'Update skills' },
-        global ? { kind: 'command', command: 'dispatch skills update --global' } : { kind: 'command', command: 'dispatch skills update', cwd: dir ?? undefined }
+        { kind: 'skills', action: 'update', runners: outdated.map((r) => r.runner), global: !boardChecked, label: 'Update skills' },
+        boardChecked && dir
+          ? { kind: 'command', command: 'dispatch skills update', cwd: dir }
+          : { kind: 'command', command: 'dispatch skills update --global' }
       ]
     })
   }
 
-  const details = runners.map((r) => `${r.runner}: ${r.scopes.length > 0 ? r.scopes.map((s) => SCOPE_WORD[s]).join(' and ') : 'none'}${r.missing.length > 0 && r.scopes.length > 0 ? ` (no ${list(r.missing)})` : ''}`)
+  const details = runners.map((r) => `${r.runner}: ${scopeWords(r)}`)
   for (const l of runners.flatMap((r) => r.kept)) details.push(keptLine(l))
-  if (global) details.push(dir ? 'The board has no dispatch.json yet: only global skills were checked.' : 'No board bound: only global skills were checked.')
+  if (!boardChecked) details.push(dir ? 'The board has no dispatch.json yet: only global skills were checked.' : 'No board bound: only global skills were checked.')
   const version = c.dispatchVersion ? ` (dispatch ${c.dispatchVersion})` : ''
   return {
     id: 'skills',
@@ -266,13 +262,34 @@ function skillsView(c: SkillsCheck | null, dispatch: DispatchBinaryCheck, dir: s
     status: problems.length > 0 ? 'warn' : 'ok',
     summary:
       problems.length === 0
-        ? `Installed for ${list(runners.map((r) => r.runner))}${version}`
+        ? `Installed globally for ${list(runners.map((r) => r.runner))}${version}`
         : missing.length > 0
-          ? `Not installed for ${list(missing.map((r) => r.runner))}`
+          ? missing.every((r) => r.projectOnly.length === r.missing.length)
+            ? `In the board only for ${list(missing.map((r) => r.runner))}: not seen from worktrees`
+            : `Not installed globally for ${list(missing.map((r) => r.runner))}`
           : `Older than this dispatch for ${list(outdated.map((r) => r.runner))}`,
     problems,
     details
   }
+}
+
+/** "The Dispatch skills" when every runner lacks all of them, else the skill names (per runner if they differ). */
+function skillWords(runners: RunnerSkills[], all: string[], pick: (r: RunnerSkills) => string[]): string {
+  const sets = runners.map(pick)
+  if (sets.every((x) => x.length === all.length)) return 'the Dispatch skills'
+  if (sets.every((x) => x.join() === sets[0].join())) return list(sets[0])
+  return runners.map((r) => `${list(pick(r))} (${r.runner})`).join(', ')
+}
+
+function upperFirst(t: string): string {
+  return t ? `${t[0].toUpperCase()}${t.slice(1)}` : t
+}
+
+function scopeWords(r: RunnerSkills): string {
+  const global = r.scopes.includes('global')
+  const board = r.scopes.includes('project')
+  const where = global && board ? 'globally and in the board' : global ? 'globally' : board ? 'in the board only' : 'none'
+  return global && r.missing.length > 0 ? `${where} (no global ${list(r.missing)})` : where
 }
 
 function keptLine(l: SkillLocation): string {

@@ -1,15 +1,21 @@
 // Setup check of the Dispatch skills (ST-05, issue #21): whether the agent skills Dispatch bundles
-// (Dispatch#21, `dispatch-plan`, `dispatch-work`, `dispatch-board`) are installed for the runners
-// Run with agent launches (RUN_AGENTS), and whether any installed copy is older than the binary.
-// It reads `dispatch skills list --json` (Dispatch#22); a build from before that command calls it an
-// unknown command. Install skills and Update skills run `dispatch skills install|update --json`,
-// never with --force, so a copy the person edited is left alone (Dispatch reports it skipped).
+// (Dispatch#21, `dispatch-plan`, `dispatch-work`, `dispatch-board`) reach the agents Run with agent
+// launches (RUN_AGENTS), and whether those copies are older than the binary. It reads
+// `dispatch skills list --json` (Dispatch#22); a build from before that command calls it an unknown
+// command.
 //
-// Project skills live in the workflow directory, so the check and the buttons run there when a board
-// is bound (and has its dispatch.json: builds from before FX-12 created a board wherever they ran).
-// Without one they run in a fresh empty directory, where Dispatch looks only at the global copies,
-// and Install skills installs globally (`--global`). What each answer looks like is recorded in
-// src/fixtures-skills.ts.
+// Only global copies count (~/.claude/skills, ~/.agents/skills). Run with agent starts each agent in
+// an Orca worktree outside the workflow directory, so the project copies in the board
+// (<board>/.claude/skills, …) never load there (Dispatch#31). A skill copied only into the board is
+// reported as "in the board only". Install skills therefore always runs
+// `dispatch skills install --global`. Update skills runs `dispatch skills update` in the board, which
+// covers both scopes. Neither uses --force, so a copy the person edited is left alone (Dispatch
+// reports it skipped).
+//
+// The check and the buttons run in the bound board's directory, when it has its dispatch.json
+// (builds from before FX-12 created a board wherever they ran), so the board's copies are listed
+// too. Without one, they run in a fresh empty directory, where Dispatch looks only at the global
+// copies. What each answer looks like is recorded in src/fixtures-skills.ts.
 import { existsSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -130,9 +136,11 @@ function location(l: unknown, skill: string): SkillLocation | null {
 
 export type RunnerSkills = {
   runner: RunAgent
-  /** Bundled skills with no copy for this runner in any checked scope. */
+  /** Bundled skills with no global copy for this runner: agents in worktrees do not get them. */
   missing: string[]
-  /** Installed copies older than the binary. */
+  /** The part of `missing` that has a copy in the board only. */
+  projectOnly: string[]
+  /** Global copies older than the binary (still loaded, but stale). */
   outdated: SkillLocation[]
   /** Copies Dispatch will not replace without --force: edited, unstamped or from a newer build. */
   kept: SkillLocation[]
@@ -140,15 +148,22 @@ export type RunnerSkills = {
   scopes: ('project' | 'global')[]
 }
 
-/** What each runner Run with agent launches has, from a checked list. */
+/**
+ * What each runner Run with agent launches has, from a checked list. A skill is available to the
+ * runner's agents only through a global copy that is current, outdated, modified, unmanaged or
+ * newer: any copy Dispatch found there loads.
+ */
 export function runnerSkills(c: Extract<SkillsCheck, { status: 'checked' }>): RunnerSkills[] {
   return RUN_AGENTS.map((runner) => {
     const mine = c.locations.filter((l) => l.runner === runner && l.status !== 'missing')
+    const global = mine.filter((l) => l.scope === 'global')
+    const missing = c.skills.filter((s) => !global.some((l) => l.skill === s))
     return {
       runner,
-      missing: c.skills.filter((s) => !mine.some((l) => l.skill === s)),
-      outdated: mine.filter((l) => l.status === 'outdated'),
-      kept: mine.filter((l) => l.status === 'modified' || l.status === 'unmanaged' || l.status === 'newer'),
+      missing,
+      projectOnly: missing.filter((s) => mine.some((l) => l.skill === s && l.scope === 'project')),
+      outdated: global.filter((l) => l.status === 'outdated'),
+      kept: global.filter((l) => l.status === 'modified' || l.status === 'unmanaged' || l.status === 'newer'),
       scopes: (['project', 'global'] as const).filter((scope) => mine.some((l) => l.scope === scope))
     }
   })
@@ -164,20 +179,19 @@ export type SkillsActionOptions = SkillsOptions & { action: SkillsAction; runner
 export type SkillsActionResult = { ok: boolean; message: string; warnings: string[] }
 
 /**
- * Runs `dispatch skills install|update --json --runner <r>` for each runner, in the board's
- * directory (project skills) or, with no board, a temp directory (`install --global`; `update` then
- * looks only at global copies by itself).
+ * Runs `dispatch skills install --global` or `dispatch skills update` (`--json --runner <r>`) for
+ * each runner, in the board's directory or, with no board, a temp directory. There, `update` covers
+ * the global copies and the board's; in a temp directory it covers only the global ones.
  */
 export async function runSkillsAction(options: SkillsActionOptions): Promise<SkillsActionResult> {
   const bin = expandHome(options.bin.trim() || 'dispatch')
   const board = skillsBoardDir(options.dir)
-  const argvFor = (runner: RunAgent) => skillsActionArgv(options.action, runner, board === null)
   return inDir(board, async (cwd) => {
     const counts: Record<string, number> = {}
     const warnings: string[] = []
     const done: string[] = []
     for (const runner of options.runners) {
-      const argv = argvFor(runner)
+      const argv = skillsActionArgv(options.action, runner)
       const command = `dispatch ${argv.join(' ')}`
       const run = await runProcess(bin, argv, { cwd, timeoutMs: options.timeoutMs ?? ACTION_TIMEOUT_MS, signal: options.signal })
       if (run.kind !== 'exit') return failed(notRun(run, bin, command).message, done, warnings)
@@ -187,13 +201,14 @@ export async function runSkillsAction(options: SkillsActionOptions): Promise<Ski
       warnings.push(...parsed.warnings)
       done.push(runner)
     }
-    const where = board ? `in ${board}` : 'globally'
+    const where = options.action === 'update' && board ? `globally and in ${board}` : 'globally'
     return { ok: true, message: `${options.action === 'install' ? 'Installed' : 'Updated'} skills for ${list(done)} ${where}: ${countWords(counts)}.`, warnings: [...new Set(warnings)] }
   })
 }
 
-export function skillsActionArgv(action: SkillsAction, runner: RunAgent, global: boolean): string[] {
-  return ['skills', action, '--json', '--runner', runner, ...(global && action === 'install' ? ['--global'] : [])]
+/** Install always goes to the global skills folders, where agents in worktrees load them. */
+export function skillsActionArgv(action: SkillsAction, runner: RunAgent): string[] {
+  return ['skills', action, '--json', '--runner', runner, ...(action === 'install' ? ['--global'] : [])]
 }
 
 const COUNT_KEYS = ['installed', 'updated', 'replaced', 'unchanged', 'skipped'] as const

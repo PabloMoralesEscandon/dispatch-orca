@@ -241,7 +241,7 @@ function fixKey(b: Exclude<SetupFix, { kind: 'command' }>): string {
 function FixButton({ fix, dir }: { fix: Exclude<SetupFix, { kind: 'command' }>; dir: string | null }) {
   if (fix.kind === 'skills') {
     const busy = read(skillsBusy)
-    const where = fix.global ? 'in your user skills folders' : `in ${dir ?? 'the board'}`
+    const where = fix.action === 'install' || fix.global ? 'in your user skills folders' : `in your user skills folders and ${dir ?? 'the board'}`
     return (
       <Button
         size="xs"

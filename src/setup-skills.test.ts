@@ -36,22 +36,27 @@ test('skills list outside a board has global locations only', () => {
   assert.ok(c.locations.every((l) => l.scope === 'global' && l.path.startsWith('/work/home/')))
 })
 
-test('per runner: missing, outdated and edited copies, for claude and codex only', () => {
+test('per runner: only global copies count; board-only, outdated and edited copies', () => {
   const none = runnerSkills(checked(recordedSkills('list_none')))
   assert.deepEqual(none.map((r) => r.runner), ['claude', 'codex'], 'opencode is not a Run with agent runner')
   assert.deepEqual(none[0].missing, ['dispatch-board', 'dispatch-plan', 'dispatch-work'])
+  assert.deepEqual(none[0].projectOnly, [])
   assert.deepEqual(none[0].scopes, [])
 
-  const old = runnerSkills(checked(recordedSkills('list_outdated')))
-  assert.deepEqual(old.map((r) => r.outdated.length), [3, 3])
-  assert.ok(old.every((r) => r.outdated.every((l) => l.installedVersion === '0.0.9')))
+  const boardOnly = runnerSkills(checked(recordedSkills('list_current')))
+  assert.deepEqual(boardOnly.map((r) => [r.missing.length, r.projectOnly.length, r.scopes]), [[3, 3, ['project']], [3, 3, ['project']]])
 
-  const edited = runnerSkills(checked(recordedSkills('list_modified')))
-  assert.deepEqual(edited[0].kept.map((l) => [l.skill, l.status]), [['dispatch-work', 'modified']])
-  assert.deepEqual(edited[0].missing, [], 'an edited copy is installed')
+  const mixed = runnerSkills(checked(recordedSkills('list_claude_global')))
+  assert.deepEqual(mixed.map((r) => [r.runner, r.missing.length, r.scopes]), [['claude', 0, ['project', 'global']], ['codex', 3, ['project']]])
+
+  const old = runnerSkills(checked(recordedSkills('list_outdated_global')))
+  assert.deepEqual(old.map((r) => [r.missing.length, r.outdated.length]), [[0, 3], [0, 3]], 'an outdated global copy still loads')
+  assert.ok(old.every((r) => r.outdated.every((l) => l.scope === 'global' && l.installedVersion === '0.0.9')))
+  const oldBoard = runnerSkills(checked(recordedSkills('list_outdated')))
+  assert.deepEqual(oldBoard.map((r) => r.outdated.length), [0, 0], 'outdated board copies do not reach agents')
 
   const global = runnerSkills(checked(recordedSkills('list_global')))
-  assert.deepEqual(global.map((r) => r.scopes), [['global'], ['global']])
+  assert.deepEqual(global.map((r) => [r.missing.length, r.scopes]), [[0, ['global']], [0, ['global']]])
 })
 
 test('the build before dispatch skills is unsupported; an error document is an error', () => {
@@ -80,74 +85,114 @@ test('install and update results: counts, changed, and the warning for a kept co
   assert.match(refused.ok ? '' : refused.message, /^No dispatch board in this directory/)
 })
 
-test('the argv: one runner, --json, never --force; --global only for an install with no board', () => {
-  assert.deepEqual(skillsActionArgv('install', 'claude', false), ['skills', 'install', '--json', '--runner', 'claude'])
-  assert.deepEqual(skillsActionArgv('install', 'codex', true), ['skills', 'install', '--json', '--runner', 'codex', '--global'])
-  assert.deepEqual(skillsActionArgv('update', 'claude', true), ['skills', 'update', '--json', '--runner', 'claude'])
+test('the argv: one runner, --json, never --force; install is always --global', () => {
+  assert.deepEqual(skillsActionArgv('install', 'claude'), ['skills', 'install', '--json', '--runner', 'claude', '--global'])
+  assert.deepEqual(skillsActionArgv('install', 'codex'), ['skills', 'install', '--json', '--runner', 'codex', '--global'])
+  assert.deepEqual(skillsActionArgv('update', 'claude'), ['skills', 'update', '--json', '--runner', 'claude'], 'in the board, update covers both scopes')
+  assert.equal(SKILLS.install_global_board.argv.join(' '), 'skills install --json --runner claude --global', 'the recorded run is this argv')
+  const p = parseSkillsAction(SKILLS.install_global_board)
+  assert.deepEqual(p.ok && p.counts, { installed: 3 })
+  const u = parseSkillsAction(SKILLS.update_global)
+  assert.deepEqual(u.ok && u.counts, { updated: 3, unchanged: 3 })
 })
 
 // -------------------------------------------------------------------------------------- report
 
-test('installed in the board: ok, with where each runner has them', () => {
-  const s = skills(recordedReport())
+const INSTALL_GLOBAL = (runners: string[]): SetupFix[] => [
+  { kind: 'skills', action: 'install', runners, global: true, label: 'Install skills globally' },
+  { kind: 'command', command: 'dispatch skills install --global' }
+]
+
+test('global only: ok, and says where each runner has them', () => {
+  const s = skills(recordedReport({ skills: recordedSkills('list_global') }))
   assert.equal(s.status, 'ok')
-  assert.equal(s.summary, 'Installed for claude and codex (dispatch 0.1.0)')
-  assert.deepEqual(s.details, ['claude: in the board', 'codex: in the board'])
+  assert.equal(s.summary, 'Installed globally for claude and codex (dispatch 0.1.0)')
+  assert.deepEqual(s.details, ['claude: globally', 'codex: globally'])
   assert.deepEqual(s.problems, [])
 })
 
-test('missing skills: a warning, nothing turned off, Install skills for both runners in the board', () => {
-  const r = recordedReport({ skills: recordedSkills('list_none') })
+test('in the board only: a warning that worktrees won’t see them, and Install skills globally', () => {
+  const r = recordedReport({ skills: recordedSkills('list_current') })
   const s = skills(r)
   assert.equal(s.status, 'warn')
   assert.equal(r.ok, false)
   assert.deepEqual(r.blocked, {}, 'agents still have AGENTS.md and the brief')
-  assert.equal(s.summary, 'Not installed for claude and codex')
-  assert.equal(s.problems[0].cause, 'The Dispatch skills are not installed for claude and codex in the board or globally.')
+  assert.equal(s.summary, 'In the board only for claude and codex: not seen from worktrees')
+  assert.equal(s.problems[0].cause, 'The Dispatch skills for claude and codex are installed in the board only; agents started in worktrees outside it won’t see them.')
+  assert.deepEqual(fixes(s), INSTALL_GLOBAL(['claude', 'codex']))
+  assert.match(s.problems[0].note ?? '', /Orca worktrees outside the workflow directory/)
+  assert.deepEqual(s.details, ['claude: in the board only', 'codex: in the board only'])
+})
+
+test('missing everywhere: not installed globally, Install skills globally for both runners', () => {
+  const s = skills(recordedReport({ skills: recordedSkills('list_none') }))
+  assert.equal(s.summary, 'Not installed globally for claude and codex')
+  assert.equal(s.problems[0].cause, 'The Dispatch skills are not installed globally for claude and codex.')
   assert.match(s.problems[0].affects ?? '', /Run with agent/)
-  assert.deepEqual(fixes(s), [
-    { kind: 'skills', action: 'install', runners: ['claude', 'codex'], global: false, label: 'Install skills' },
-    { kind: 'command', command: 'dispatch skills install', cwd: SETUP_DIR }
-  ])
+  assert.deepEqual(fixes(s), INSTALL_GLOBAL(['claude', 'codex']))
 })
 
-test('one runner missing: Install skills for that runner only', () => {
+test('claude global, codex in the board only: Install skills globally for codex only', () => {
+  const s = skills(recordedReport({ skills: recordedSkills('list_claude_global') }))
+  assert.equal(s.summary, 'In the board only for codex: not seen from worktrees')
+  assert.equal(s.problems[0].cause, 'The Dispatch skills for codex are installed in the board only; agents started in worktrees outside it won’t see them.')
+  assert.deepEqual(buttons(s).map((b) => [b.action, b.runners, b.global]), [['install', ['codex'], true]])
+  assert.deepEqual(s.details, ['claude: globally and in the board', 'codex: in the board only'])
+})
+
+test('one runner with nothing anywhere, the other in the board only: both sentences', () => {
   const s = skills(recordedReport({ skills: recordedSkills('list_no_codex') }))
-  assert.equal(s.summary, 'Not installed for codex')
-  assert.deepEqual(buttons(s).map((b) => b.runners), [['codex']])
-  assert.deepEqual(s.details, ['claude: in the board', 'codex: none'])
+  assert.equal(
+    s.problems[0].cause,
+    'The Dispatch skills for claude are installed in the board only; agents started in worktrees outside it won’t see them. The Dispatch skills are not installed globally for codex.'
+  )
+  assert.deepEqual(buttons(s).map((b) => b.runners), [['claude', 'codex']])
+  assert.deepEqual(s.details, ['claude: in the board only', 'codex: none'])
 })
 
-test('outdated copies: Update skills, with the version they came from', () => {
-  const s = skills(recordedReport({ skills: recordedSkills('list_outdated') }))
+test('outdated global copies: Update skills in the board, with the version they came from', () => {
+  const s = skills(recordedReport({ skills: recordedSkills('list_outdated_global') }))
   assert.equal(s.status, 'warn')
   assert.equal(s.summary, 'Older than this dispatch for claude and codex')
-  assert.equal(s.problems[0].cause, 'dispatch-board, dispatch-plan and dispatch-work for claude and codex are older than dispatch 0.1.0 (installed by 0.0.9).')
+  assert.equal(s.problems[0].cause, 'The global dispatch-board, dispatch-plan and dispatch-work for claude and codex are older than dispatch 0.1.0 (installed by 0.0.9).')
   assert.deepEqual(fixes(s), [
     { kind: 'skills', action: 'update', runners: ['claude', 'codex'], global: false, label: 'Update skills' },
     { kind: 'command', command: 'dispatch skills update', cwd: SETUP_DIR }
   ])
 })
 
-test('an edited copy is installed: ok, and says Install and Update leave it alone', () => {
-  const s = skills(recordedReport({ skills: recordedSkills('list_modified') }))
-  assert.equal(s.status, 'ok')
-  assert.ok(s.details.includes('dispatch-work for claude (.claude/skills/dispatch-work): edited since it was installed; Install and Update leave it as it is.'))
+test('outdated board copies alone do not warn as outdated: agents never load them', () => {
+  const s = skills(recordedReport({ skills: recordedSkills('list_outdated') }))
+  assert.equal(s.problems.length, 1)
+  assert.deepEqual(buttons(s).map((b) => b.action), ['install'])
 })
 
-test('no board: global skills only, and Install skills installs them globally', () => {
+test('an edited global copy is installed: ok, and says Install and Update leave it alone', () => {
+  const bare = checked(recordedSkills('list_global'))
+  const edited: SkillsCheck = {
+    ...bare,
+    locations: bare.locations.map((l) => (l.runner === 'claude' && l.scope === 'global' && l.skill === 'dispatch-work' ? { ...l, status: 'modified' as const } : l))
+  }
+  const s = skills(recordedReport({ skills: edited }))
+  assert.equal(s.status, 'ok')
+  assert.ok(s.details.includes('dispatch-work for claude (/work/home/.claude/skills/dispatch-work): edited since it was installed; Install and Update leave it as it is.'))
+})
+
+test('no board: global skills only; Install and Update skills both go global', () => {
   const ok = skills(recordedReport({ dir: null }))
   assert.equal(ok.status, 'ok')
   assert.deepEqual(ok.details, ['claude: globally', 'codex: globally', 'No board bound: only global skills were checked.'])
   const bare = checked(recordedSkills('list_no_board'))
   const none: SkillsCheck = { ...bare, locations: bare.locations.map((l) => ({ ...l, status: 'missing' as const, installedVersion: null })) }
   const s = skills(recordedReport({ dir: null, skills: none }))
-  assert.equal(s.problems[0].cause, 'The Dispatch skills are not installed for claude and codex globally.')
-  assert.deepEqual(fixes(s), [
-    { kind: 'skills', action: 'install', runners: ['claude', 'codex'], global: true, label: 'Install skills globally' },
-    { kind: 'command', command: 'dispatch skills install --global' }
+  assert.equal(s.problems[0].cause, 'The Dispatch skills are not installed globally for claude and codex.')
+  assert.deepEqual(fixes(s), INSTALL_GLOBAL(['claude', 'codex']))
+  const stale: SkillsCheck = { ...bare, locations: bare.locations.map((l) => ({ ...l, status: 'outdated' as const, installedVersion: '0.0.9' })) }
+  const u = skills(recordedReport({ dir: null, skills: stale }))
+  assert.deepEqual(fixes(u), [
+    { kind: 'skills', action: 'update', runners: ['claude', 'codex'], global: true, label: 'Update skills' },
+    { kind: 'command', command: 'dispatch skills update --global' }
   ])
-  assert.match(s.problems[0].note ?? '', /Bind a board/)
 })
 
 test('a dispatch without skills: update Dispatch, linked to Dispatch#22', () => {
@@ -179,12 +224,8 @@ test('doctor’s skill warnings move to the skills check; they stay when it coul
   assert.equal((unlisted.checks.find((c) => c.id === 'board') as SetupCheckView).status, 'warn')
 })
 
-test('a bound directory with no dispatch.json yet: global install, and the note says to create the board', () => {
-  const s = skills(recordedReport({ skills: (() => {
-    const bare = checked(recordedSkills('list_no_board'))
-    return { ...bare, locations: bare.locations.map((l) => ({ ...l, status: 'missing' as const, installedVersion: null })) }
-  })() }))
-  assert.equal(buttons(s)[0].global, true)
-  assert.match(s.problems[0].note ?? '', /^This board has no dispatch\.json yet/)
+test('a bound directory with no dispatch.json yet: only global copies were listed, and it says so', () => {
+  const s = skills(recordedReport({ skills: recordedSkills('list_no_board') }))
+  assert.equal(s.status, 'ok')
   assert.ok(s.details.includes('The board has no dispatch.json yet: only global skills were checked.'))
 })
