@@ -261,6 +261,10 @@ test('workspaceOpenError maps Orca host errors to clear ViewErrors', () => {
   assert.match(missing.message, /no longer has this workspace/i)
   assert.equal(missing.detail, 'selector_not_found: r::/gone')
 
+  const otherNotFound = workspaceOpenError('action_failed', 'Desktop window not found', 'r::/w')
+  assert.equal(otherNotFound.code, 'action_failed', 'unrelated "not found" error is not misclassified as workspace_not_found')
+  assert.equal(otherNotFound.message, 'Desktop window not found')
+
   const unavailable = workspaceOpenError('unavailable', '', 'r::/w')
   assert.equal(unavailable.code, 'unavailable')
   assert.match(unavailable.message, /desktop window/i)

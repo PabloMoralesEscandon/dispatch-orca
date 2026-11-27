@@ -244,7 +244,10 @@ export function workspaceOpenError(code: string, message: string, workspaceId: s
       ...(cleanMessage ? { detail: cleanMessage } : {})
     }
   }
-  if (cleanCode === 'action_failed' && /selector_not_found|workspace[_\s]+not[_\s]+found|not[_\s]+found/i.test(cleanMessage)) {
+  if (
+    cleanCode === 'action_failed' &&
+    /selector_not_found|work(?:space|tree)[_\s]+not[_\s]+found|unknown[_\s]+work(?:space|tree)/i.test(cleanMessage)
+  ) {
     return {
       code: 'workspace_not_found',
       message: 'Orca no longer has this workspace. Refresh Workspaces to update the list.',

@@ -66,7 +66,7 @@ export async function openWorkspace(dir: string, worktree: OrcaWorktree, rowKey:
   try {
     const answer = await plugin.request('workspaces.open', { workspaceId: worktree.id }, { signal: controller.signal, timeoutMs: OPEN_TIMEOUT_MS })
     if (mine !== openSeq) return
-    if (!answer.ok) set(openError, { dir, label, error: answer.error })
+    if (!answer.ok && answer.error.code !== 'cancelled') set(openError, { dir, label, error: answer.error })
   } catch (e) {
     if (mine !== openSeq || controller.signal.aborted) return
     set(openError, { dir, label, error: requestError(e) })
@@ -217,6 +217,7 @@ export function WorkspacesView({ board, repo }: { board: BoardData; repo: RepoSu
     return (
       <Stack gap="md">
         {data.orcaTruncated ? <TruncatedNote /> : null}
+        {myOpenError ? <OpenErrorCallout board={board} repo={repo} err={myOpenError} /> : null}
         <EmptyState
           icon="branch"
           title="No workspaces yet"
@@ -257,37 +258,7 @@ export function WorkspacesView({ board, repo }: { board: BoardData; repo: RepoSu
 
       {data.orcaTruncated ? <TruncatedNote /> : null}
 
-      {myOpenError ? (
-        <Callout tone="danger" title={openErrorTitle(myOpenError.error.code, myOpenError.label)}>
-          <Stack gap="xs">
-            <Text size="sm">{myOpenError.error.message}</Text>
-            {myOpenError.error.detail ? <Code block>{myOpenError.error.detail}</Code> : null}
-            {myOpenError.error.command ? (
-              <Text muted size="xs">
-                {`${myOpenError.error.command} · ${myOpenError.error.code}`}
-              </Text>
-            ) : null}
-            <Row justify="end" gap="xs">
-              {myOpenError.error.code === 'workspace_not_found' ? (
-                <Button
-                  variant="outline"
-                  size="xs"
-                  icon="refresh"
-                  onPress={() => {
-                    set(openError, null)
-                    void loadWorkspaces(board.dir, repo.id, board.stamp)
-                  }}
-                >
-                  Refresh
-                </Button>
-              ) : null}
-              <Button variant="ghost" size="xs" onPress={() => set(openError, null)}>
-                Dismiss
-              </Button>
-            </Row>
-          </Stack>
-        </Callout>
-      ) : null}
+      {myOpenError ? <OpenErrorCallout board={board} repo={repo} err={myOpenError} /> : null}
 
       {shownEntries.length > 0 ? (
         <Stack gap="xs">
@@ -317,6 +288,48 @@ export function WorkspacesView({ board, repo }: { board: BoardData; repo: RepoSu
         </Text>
       ) : null}
     </Stack>
+  )
+}
+
+function OpenErrorCallout({
+  board,
+  repo,
+  err
+}: {
+  board: BoardData
+  repo: RepoSummary
+  err: { dir: string; label: string; error: ViewError }
+}) {
+  return (
+    <Callout tone="danger" title={openErrorTitle(err.error.code, err.label)}>
+      <Stack gap="xs">
+        <Text size="sm">{err.error.message}</Text>
+        {err.error.detail ? <Code block>{err.error.detail}</Code> : null}
+        {err.error.command ? (
+          <Text muted size="xs">
+            {`${err.error.command} · ${err.error.code}`}
+          </Text>
+        ) : null}
+        <Row justify="end" gap="xs">
+          {err.error.code === 'workspace_not_found' ? (
+            <Button
+              variant="outline"
+              size="xs"
+              icon="refresh"
+              onPress={() => {
+                set(openError, null)
+                void loadWorkspaces(board.dir, repo.id, board.stamp)
+              }}
+            >
+              Refresh workspaces
+            </Button>
+          ) : null}
+          <Button variant="ghost" size="xs" onPress={() => set(openError, null)}>
+            Dismiss
+          </Button>
+        </Row>
+      </Stack>
+    </Callout>
   )
 }
 
@@ -384,7 +397,7 @@ function WorkspaceRow({ board, entry }: { board: BoardData; entry: WorkspaceEntr
               </Text>
             )}
           </Row>
-          {worktree ? <OpenWorkspaceButton dir={board.dir} worktree={worktree} rowKey={ws.id} /> : null}
+          {worktree ? <OpenWorkspaceButton dir={board.dir} worktree={worktree} rowKey={`ws:${ws.id}`} /> : null}
         </Row>
         <Row gap="xs" align="center" wrap>
           {taskState ? <StateBadge state={taskState} /> : <Badge tone="warning">task unknown</Badge>}
@@ -443,7 +456,7 @@ function OtherWorktreeRow({ dir, item }: { dir: string; item: UnmatchedWorktree 
             </Text>
             <Code>{wt.branch ?? '(detached)'}</Code>
           </Row>
-          <OpenWorkspaceButton dir={dir} worktree={wt} rowKey={wt.id} />
+          <OpenWorkspaceButton dir={dir} worktree={wt} rowKey={`wt:${wt.id}`} />
         </Row>
         <Row gap="xs" align="center" wrap>
           <Badge tone="neutral">no Dispatch workspace</Badge>

@@ -267,6 +267,8 @@ test('workspaces.open calls host workspace.open with the workspaceId and maps er
   assert.equal(!blank.ok && blank.error.code, 'invalid_action')
   const nul = (await worker.request('workspaces.open', { workspaceId: 'a\0b' })) as WorkspaceOpenAnswer
   assert.equal(!nul.ok && nul.error.code, 'invalid_action')
+  const missingInput = (await worker.request('workspaces.open', {} as { workspaceId: string })) as WorkspaceOpenAnswer
+  assert.equal(!missingInput.ok && missingInput.error.code, 'invalid_action')
   assert.equal(host.callsOf('workspace.open').length, 1)
 
   // Deleted/stale workspace maps selector_not_found to workspace_not_found.
@@ -285,6 +287,20 @@ test('workspaces.open calls host workspace.open with the workspaceId and maps er
   const unavailable = (await worker.request('workspaces.open', { workspaceId })) as WorkspaceOpenAnswer
   assert.equal(!unavailable.ok && unavailable.error.code, 'unavailable')
   assert.equal(!unavailable.ok && unavailable.error.message, 'Desktop window is not active')
+
+  // Unsupported method and consent refusal map cleanly.
+  host.respond('workspace.open', () => {
+    throw hostError('unknown_method', 'Method not available')
+  })
+  const unsupported = (await worker.request('workspaces.open', { workspaceId })) as WorkspaceOpenAnswer
+  assert.equal(!unsupported.ok && unsupported.error.code, 'workspace_open_unsupported')
+
+  host.respond('workspace.open', () => {
+    throw hostError('consent_required', 'Plugin approval required')
+  })
+  const consent = (await worker.request('workspaces.open', { workspaceId })) as WorkspaceOpenAnswer
+  assert.equal(!consent.ok && consent.error.code, 'consent_required')
+  assert.match(!consent.ok ? consent.error.message : '', /workspace:write/)
 
   await worker.deactivate()
 

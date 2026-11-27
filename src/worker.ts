@@ -818,6 +818,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (typeof raw !== 'string' || raw.trim() === '' || raw.includes('\0'))
       return { ok: false, error: { code: 'invalid_action', message: 'No Orca workspace id was given.' } }
     const workspaceId = raw
+    if (signal?.aborted) return { ok: false, error: workspaceOpenError('cancelled', '', workspaceId) }
     if (!orca.host.has('workspace.open')) {
       orca.log(`workspace.open ${workspaceId}: unsupported on this Orca host`)
       return {

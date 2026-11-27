@@ -410,17 +410,22 @@ test('an in-flight open shows Opening… and disables other Open buttons; errors
   assert.ok(shows('selector_not_found'))
   assert.equal(counts.wsCalls(), 1)
 
-  await view?.press({ type: 'Button', text: 'Refresh' })
-  assert.equal(counts.wsCalls(), 2, 'Refresh button in workspace_not_found callout reloads workspaces')
+  await view?.press({ type: 'Button', text: 'Refresh workspaces' })
+  assert.equal(counts.wsCalls(), 2, 'Refresh workspaces button in workspace_not_found callout reloads workspaces')
   assert.equal(shows('codex-DE-02 is no longer in Orca'), false)
 
-  // Capability denial shows the approval title and does not show Refresh.
+  // Capability denial shows the approval title and does not show Refresh workspaces;
+  // background workspace events preserve the unread error, while manual Refresh clears it.
   mode = 'denied'
   await view?.press(openFor('antigravity-DE-01')!)
   assert.ok(shows('Approval needed to open antigravity-DE-01'))
-  assert.equal(view?.find({ type: 'Button', text: 'Refresh' }), null)
+  assert.equal(view?.find({ type: 'Button', text: 'Refresh workspaces' }), null)
+  await view?.emit('workspace.created', { workspaceId: `${WS_REPO_ID}::/w/new`, kind: 'worktree', path: '/w/new', branch: 'new' })
+  assert.ok(shows('Approval needed to open antigravity-DE-01'), 'background refresh keeps unread open error visible')
+  await view?.press({ label: 'Refresh' })
+  assert.equal(shows('Approval needed to open antigravity-DE-01'), false, 'manual Refresh clears open error')
 
-  // Rejected request replaces the error callout and Dismiss clears it.
+  // Rejected request shows the error callout and Dismiss clears it.
   mode = 'reject'
   await view?.press(openFor('antigravity-DE-01')!)
   assert.ok(shows('Could not open antigravity-DE-01'))
