@@ -14,7 +14,8 @@
 // `setup.check` runs the Setup checks and caches them until a setting changes (src/setup.ts);
 // `setup.skills` runs Install skills / Update skills (src/setup-skills.ts).
 // `agents.installed` lists the harnesses Orca can launch for a repo, falling back to claude and
-// codex, and caches them the same way (src/harnesses.ts). Orca transpiles this file on load.
+// codex, and caches them the same way (src/harnesses.ts); `task.run` accepts only an agent from that
+// list (AG-09). Orca transpiles this file on load.
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
 import { mkdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
@@ -108,8 +109,8 @@ import {
 } from './status-bar.ts'
 import { BoardWatchers, boardStamp } from './watch.ts'
 import { defaultRunners, SetupChecker } from './setup.ts'
-import { runSkillsAction } from './setup-skills.ts'
-import { isRunAgent, parseBriefSend } from './run-plan.ts'
+import { isSkillRunner, runSkillsAction } from './setup-skills.ts'
+import { parseBriefSend } from './run-plan.ts'
 import {
   boardTaskIndex,
   classifyPruneEntry,
@@ -219,7 +220,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const action = input?.action
     if (action !== 'install' && action !== 'update') return { ok: false, message: `Unknown skills action: ${String(action)}.`, warnings: [] }
     const asked: unknown = input?.runners
-    const runners = [...new Set(Array.isArray(asked) ? asked.filter(isRunAgent) : [])]
+    const runners = [...new Set(Array.isArray(asked) ? asked.filter(isSkillRunner) : [])]
     if (runners.length === 0) return { ok: false, message: 'No runner to install skills for.', warnings: [] }
     const cfg = await config()
     const dir = boardDir(input?.dir)
@@ -1198,11 +1199,13 @@ export default function activate(orca: OrcaWorkerApi): void {
       return { ok: false, error: { step: 'check', code: 'invalid_action', message: `Not a board directory: ${String(input?.dir)}` }, rollback: [], board: null }
     const cfg = await config()
     const id = String(input.id)
+    const orcaBin = resolveOrcaBin(cfg.orcaPath)
     const out = await runTask(
       { dir, repoId: String(input.repoId), id, agent: String(input.agent), sequence: input.sequence === true, skills: input.skills === true },
       {
         dispatchBin: cfg.dispatchPath,
-        orcaBin: resolveOrcaBin(cfg.orcaPath),
+        orcaBin,
+        harnesses: (repo) => listHarnesses(orcaBin, repo.id, repo),
         log: (m) => orca.log(m),
         progress: (step) => orca.panels.post('run.progress', { dir, id, step })
       }
@@ -1680,12 +1683,20 @@ export default function activate(orca: OrcaWorkerApi): void {
     const raw = typeof input === 'object' && input !== null ? (input as { repoId?: unknown; force?: unknown }) : {}
     const repoId = typeof raw.repoId === 'string' && REPO_ID.test(raw.repoId) ? raw.repoId : null
     const cfg = await config()
-    const bin = resolveOrcaBin(cfg.orcaPath)
+    return listHarnesses(resolveOrcaBin(cfg.orcaPath), repoId, null, raw.force === true)
+  }
+
+  /**
+   * The cached list for `repoId`, kept per orca binary and repo. `given` is the repo when the
+   * caller already has it from `orca repo list` (a run, AG-09), so it is not listed again; the panel
+   * and a run then share one entry, and a run accepts what the panel offered.
+   */
+  function listHarnesses(bin: string, repoId: string | null, given: { id: string; path: string } | null, force = false): Promise<HarnessList> {
     return harnesses.get(
       `${bin}\n${repoId ?? ''}`,
       async () => {
-        const known = repoId ? await repos(bin) : null
-        const repo = known?.ok ? known.repos.find((r) => r.id === repoId) : undefined
+        const known = given || !repoId ? null : await repos(bin)
+        const repo = given ?? (known?.ok ? known.repos.find((r) => r.id === repoId) : undefined)
         if (!repo)
           orca.log(
             `agents.installed: ${known && !known.ok ? `orca repo list failed (${known.error.code})` : `no Orca repo ${repoId ?? '(none given)'}`}; listing this host's agents`
@@ -1700,7 +1711,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         )
         return list
       },
-      raw.force === true
+      force
     )
   }
 

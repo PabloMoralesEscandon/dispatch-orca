@@ -139,3 +139,21 @@ function sentence(s: string): string {
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
+
+/**
+ * The harness "Run with agent" preselects from `list`: the board's last choice while the list still
+ * has it, else Orca's default, else the first. Null when the list is empty.
+ */
+export function pickHarness(list: readonly Harness[], last: string | null | undefined): Harness | null {
+  return list.find((h) => h.id === last) ?? list.find((h) => h.default) ?? list[0] ?? null
+}
+
+/**
+ * Why `agent` cannot be run from `list`, or null when the list has it: the worker refuses anything
+ * the current list does not offer, before it creates a worktree (AG-09).
+ */
+export function harnessRefusal(list: HarnessList, agent: string): string | null {
+  if (list.harnesses.some((h) => h.id === agent)) return null
+  if (list.harnesses.length === 0) return `Orca reports no installed agents that can start, so ${agent} cannot be run. Install one, or turn one on in Settings → Agents.`
+  return `${agent} is not an agent Orca can launch here. Pick one of ${list.harnesses.map((h) => h.id).join(', ')}.`
+}

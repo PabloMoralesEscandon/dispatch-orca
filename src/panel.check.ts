@@ -10,6 +10,7 @@ import { parseTaskDetail } from './board.ts'
 import { LIST_RICH, RECORDED, SHOW_RICH, STATUS_RICH } from './fixtures-actions.ts'
 import { LIST_DONE, LIST_EMPTY, LIST_MIXED, recordedBoard, STATUS_DONE, STATUS_EMPTY, STATUS_MIXED } from './fixtures.ts'
 import { LIST_ISSUE, RECORDED_ISSUES, SHOW_ISSUE, STATUS_ISSUE } from './fixtures-issues.ts'
+import { recordedHarnessList } from './fixtures-harnesses.ts'
 import { RUN_DISPATCH } from './fixtures-run.ts'
 import { DISPATCH_MISSING, recordedDispatch, recordedDoctor, recordedGh, recordedReport, recordedSkills } from './fixtures-setup-report.ts'
 import { ORCA_WORKTREES_MIXED, WORKSPACE_LIST_MIXED, WS_REPO_ID } from './fixtures-workspaces.ts'
@@ -249,9 +250,17 @@ const FLAGS_STORAGE: Record<string, AgentProgress> = {
   })
 }
 
-/** Answers `setup.check` with `report` (all passing by default) where a scenario does not. */
+/**
+ * Answers `setup.check` with `report` (all passing by default), and `agents.installed` with the
+ * recorded five-agent list (AG-09), where a scenario does not.
+ */
 const withSetup = (scenarios: Record<string, CheckScenario>, report: SetupReport = recordedReport()): Record<string, CheckScenario> =>
-  Object.fromEntries(Object.entries(scenarios).map(([name, sc]) => [name, { ...sc, requests: { 'setup.check': () => report, ...sc.requests } }]))
+  Object.fromEntries(
+    Object.entries(scenarios).map(([name, sc]) => [
+      name,
+      { ...sc, requests: { 'setup.check': () => report, 'agents.installed': () => recordedHarnessList('installed'), ...sc.requests } }
+    ])
+  )
 const setupAnswer = (report: SetupReport) => ({ 'setup.check': () => report })
 
 export default defineCheck(withSetup({
@@ -400,13 +409,23 @@ export default defineCheck(withSetup({
       'task.show': () => ({ ok: false, error: { code: 'task_not_found', message: 'No task with id DE-07', command: 'dispatch show DE-07 --json' } })
     }
   },
-  /** DE-01 ready, unassigned and linked to #7: Run with an agent, with the agent picked last time (codex). */
+  /** DE-01 ready, unassigned and linked to #7: Run with an agent, offering the five recorded harnesses, with the one this board picked last time (Antigravity). */
   'run-ready': {
     events: focused,
-    persisted: { plugin: { screens: { [DIR]: { kind: 'task', id: 'DE-01' } }, runAgent: 'codex' } },
+    persisted: { plugin: { screens: { [DIR]: { kind: 'task', id: 'DE-01' } }, runAgents: { [DIR]: 'antigravity' } } },
     requests: {
       'board.current': () => bound(RUN_BOARD),
       'task.show': () => ({ ok: true, task: RUN_READY, stamp: 'stamp-1' })
+    }
+  },
+  /** DE-01 on an Orca older than 1.4.263: claude and codex offered, with why the list is short. */
+  'run-fallback': {
+    events: focused,
+    persisted: inspectorOn('DE-01'),
+    requests: {
+      'board.current': () => bound(RUN_BOARD),
+      'task.show': () => ({ ok: true, task: RUN_READY, stamp: 'stamp-1' }),
+      'agents.installed': () => recordedHarnessList('missing_command')
     }
   },
   /** DE-03, a no-review task with no-review dependents: Run offers the whole sequence. */

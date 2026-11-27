@@ -8,6 +8,7 @@ import { PROGRESS_KEY, runStorageKey, type AgentStatusEvent } from './agent-even
 import { parseTaskDetail } from './board.ts'
 import { HEALTH_TERMINAL_SHOW, recordedTerminalShow } from './fixtures-agent-health.ts'
 import { LIST_RICH, SHOW_RICH, STATUS_RICH } from './fixtures-actions.ts'
+import { recordedHarnessList } from './fixtures-harnesses.ts'
 import { recordedReport } from './fixtures-setup-report.ts'
 import { LIST_MIXED, recordedBoard, STATUS_MIXED } from './fixtures.ts'
 import type { AgentProgress, AgentRun, BoardData, BoardView, SendBackAnswer, TaskDetail, TerminalSwitchAnswer } from './protocol.ts'
@@ -300,6 +301,7 @@ test('starting a fresh task.run clears any stale live agent progress overlay for
     requests: {
       'board.current': () => bound(currentBoard),
       'task.show': () => ({ ok: true, task: currentTask, stamp: currentBoard.stamp }),
+      'agents.installed': () => recordedHarnessList('installed'),
       'task.run': () => {
         currentTask = doingTask
         currentBoard = { ...RICH, stamp: 'stamp-2' }
@@ -326,7 +328,7 @@ test('starting a fresh task.run clears any stale live agent progress overlay for
     })
   })
 
-  await view.press({ type: 'Button', text: 'Run with claude' })
+  await view.press({ type: 'Button', text: 'Run with Claude' })
   assert.equal(view.find({ type: 'Badge', text: 'agent stopped' }), null, 'stale live progress was cleared by fresh task.run')
   assert.equal(shows('Agent progress'), false)
   assert.deepEqual(view.errors, [])
@@ -457,7 +459,8 @@ test('worker events flow through plugin storage into the mounted panel without e
     storage: { [RUNS_KEY]: { [runStorageKey(boardDir, 'DO-01')]: run } as never },
     requests: {
       'board.current': () => bound(board),
-      'setup.check': () => recordedReport()
+      'setup.check': () => recordedReport(),
+      'agents.installed': () => recordedHarnessList('installed')
     }
   })
   const worker = await mountWorker(workerMain, { host })
@@ -537,7 +540,8 @@ test('storage updates from the worker clear stale live overlay entries so storag
     storage: { [RUNS_KEY]: { [runStorageKey(boardDir, 'DO-01')]: run } as never },
     requests: {
       'board.current': () => bound(board),
-      'setup.check': () => recordedReport()
+      'setup.check': () => recordedReport(),
+      'agents.installed': () => recordedHarnessList('installed')
     }
   })
 
@@ -750,7 +754,8 @@ test('worker health checks flow through shared plugin storage into the mounted p
     storage: { [RUNS_KEY]: { [runStorageKey(boardDir, 'DO-01')]: run } as never },
     requests: {
       'board.current': () => bound(board),
-      'setup.check': () => recordedReport()
+      'setup.check': () => recordedReport(),
+      'agents.installed': () => recordedHarnessList('installed')
     }
   })
 
@@ -846,6 +851,7 @@ test('re-attaching a stale handle updates the mounted panel Terminal link withou
     requests: {
       'board.current': () => bound(board),
       'setup.check': () => recordedReport(),
+      'agents.installed': () => recordedHarnessList('installed'),
       'terminal.switch': (input) => {
         switches.push(input)
         return { ok: true }

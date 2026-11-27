@@ -1,4 +1,4 @@
-// DO-07: the pure parts of a run: agents, names, the --external id, the brief, and reading the orca
+// DO-07: the pure parts of a run: names, the --external id, the brief, and reading the orca
 // CLI's recorded output (src/fixtures-run.ts).
 import { assert, test } from 'orca/testing'
 import { RUN_ORCA } from './fixtures-run.ts'
@@ -7,12 +7,10 @@ import {
   boardAgentsPath,
   BRIEF_DESCRIPTION_LIMIT,
   externalIdFor,
-  isRunAgent,
   BRIEF_TURN_STARTED,
   parseBriefSend,
   parseCreatedAgent,
   parseCreatedWorktree,
-  RUN_AGENTS,
   runWorktreeName,
   shellQuote,
   type BriefInput
@@ -22,11 +20,9 @@ import { dispatchCommand } from './run-task.ts'
 const REPO = '2095c085-d1ae-479e-b9f7-d66d2d4c40bf'
 const result = (name: string) => (JSON.parse(RUN_ORCA[name].stdout) as { result: unknown }).result
 
-test('claude and codex are offered; anything else is not an agent', () => {
-  assert.deepEqual([...RUN_AGENTS], ['claude', 'codex'])
-  assert.ok(isRunAgent('codex'))
-  for (const v of ['gemini', '', 'Claude', null, 1]) assert.equal(isRunAgent(v), false, String(v))
+test('the worktree is named <harness id>-<task>', () => {
   assert.equal(runWorktreeName('codex', 'DE-12'), 'codex-DE-12')
+  assert.equal(runWorktreeName('claude-agent-teams', 'DE-12'), 'claude-agent-teams-DE-12')
 })
 
 test('the external id is orca:<worktree id>, or Orca\'s identity key when the id does not fit Dispatch', () => {

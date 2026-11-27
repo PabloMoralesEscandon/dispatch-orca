@@ -11,6 +11,8 @@
 //   `agent installed`, which Orca older than 1.4.263 does not have.
 // - `selector_not_found`: `--worktree` naming a path Orca has no workspace for.
 import type { RecordedRun } from './fixtures-actions.ts'
+import { harnessListFrom } from './harnesses.ts'
+import type { HarnessList } from './protocol.ts'
 
 export const HARNESS_ORCA: Record<string, RecordedRun> = {
   "installed": {
@@ -61,4 +63,21 @@ export const HARNESS_ORCA: Record<string, RecordedRun> = {
     "stdout": "{\n  \"id\": \"req\",\n  \"ok\": false,\n  \"error\": {\n    \"code\": \"selector_not_found\",\n    \"message\": \"selector_not_found\",\n    \"data\": {\n      \"selector\": \"id:2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/nonexistent\",\n      \"validSelectorForms\": [\n        \"id:<repo-id>::<absolute-path>\",\n        \"folder:<folder-id>\",\n        \"path:<absolute-path>\",\n        \"name:<display-name>\",\n        \"branch:<branch>\",\n        \"identity:<identity-key>\",\n        \"issue:<number>\",\n        \"current\",\n        \"active\"\n      ],\n      \"suggestions\": [],\n      \"nextSteps\": [\n        \"No Orca workspace matched the worktree selector \\\"id:2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/nonexistent\\\".\",\n        \"Valid selector forms: id:<repo-id>::<absolute-path>, folder:<folder-id>, path:<absolute-path>, name:<display-name>, branch:<branch>, identity:<identity-key>, issue:<number>, current, active.\",\n        \"List the exact values, folder workspaces included, with `orca worktree ps --json` (add `--environment <id>` for a workspace in another environment); a bare repository id is not a worktree id.\"\n      ]\n    }\n  },\n  \"_meta\": {\n    \"runtimeId\": \"runtime\"\n  }\n}\n",
     "stderr": ""
   }
+}
+
+/**
+ * The `agents.installed` answer the worker builds from the recorded run `name`, for panel tests
+ * and check scenarios (AG-09).
+ */
+export function recordedHarnessList(name: string): HarnessList {
+  const run = HARNESS_ORCA[name]
+  const doc = JSON.parse(run.stdout) as { ok: boolean; result?: unknown; error?: { code: string; message: string } }
+  const command = ['orca', ...run.argv].join(' ')
+  return harnessListFrom(
+    doc.ok
+      ? { ok: true, value: doc.result }
+      : { ok: false, error: { code: 'orca_failed', orcaCode: doc.error?.code, message: doc.error?.message ?? '', command } },
+    command,
+    1794924554820
+  )
 }

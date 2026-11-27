@@ -198,7 +198,8 @@ export type HarnessList = {
 
 /**
  * "Run with agent" on a ready task (DO-07, ADR 0010): `repoId` is the Orca repo the board is bound
- * to. `agent` is one of `RUN_AGENTS` (src/run-plan.ts). `skills`: true when the Dispatch skills
+ * to. `agent` is a harness id from the worker's current `agents.installed` list for that repo
+ * (AG-09); it is also the worktree's name prefix and the task's actor. `skills`: true when the Dispatch skills
  * are installed for `agent`, so the brief points to `dispatch-work` and `dispatch-plan` instead of
  * repeating what they cover (AG-06); omitted or false sends the self-contained rules-only brief.
  */
