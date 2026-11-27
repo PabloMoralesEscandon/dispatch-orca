@@ -9,11 +9,31 @@
 // (`clear`) or Refresh (`force`) runs them again; concurrent asks share one run.
 import { AGENT_INSTALLED_SINCE, FALLBACK_HARNESSES, harnessListFrom } from './harnesses.ts'
 import { resolveOrcaBin, runOrca } from './orca-cli.ts'
-import type { Harness, HarnessList, SetupCheckView, SetupFix, SetupGate, SetupProblem, SetupReport, SetupStatus } from './protocol.ts'
+import type {
+  Harness,
+  HarnessList,
+  RunnerSkillsCheck,
+  SetupCheckView,
+  SetupFix,
+  SetupGate,
+  SetupProblem,
+  SetupReport,
+  SetupStatus
+} from './protocol.ts'
 import { checkGhCli, checkOrcaCli, GH_AFFECTS, GH_UNAFFECTED, ORCA_NEEDS, type GhCliCheck, type OrcaCliCheck } from './setup-cli.ts'
 import { checkDispatchBinary, DISPATCH_FEATURES, FEATURE_INFO, type DispatchBinaryCheck, type DispatchFeature } from './setup-dispatch.ts'
 import { checkBoardDoctor, type BoardDoctorCheck, type DoctorWarning } from './setup-doctor.ts'
-import { checkSkills, list, runnerSkills, SKILLS_DISPATCH_ISSUE, type RunnerSkills, type SkillLocation, type SkillsCheck } from './setup-skills.ts'
+import {
+  checkSkills,
+  list,
+  runnerSkills,
+  runnerSkillsCheck,
+  SKILL_RUNNERS,
+  SKILLS_DISPATCH_ISSUE,
+  type RunnerSkills,
+  type SkillLocation,
+  type SkillsCheck
+} from './setup-skills.ts'
 
 export const DISPATCH_REPO_URL = 'https://github.com/PabloMoralesEscandon/Dispatch'
 export const GH_INSTALL_URL = 'https://cli.github.com'
@@ -43,12 +63,22 @@ export function buildSetupReport(input: SetupInputs): SetupReport {
     harnessesView(input.harnesses, input.orca),
     ghView(input.gh)
   ]
+  const rawSkills = input.dispatch.status === 'found' ? input.skills : null
+  const perRunner: Record<string, RunnerSkillsCheck> | undefined = rawSkills
+    ? Object.fromEntries(
+        (rawSkills.status === 'checked'
+          ? [...new Set([...SKILL_RUNNERS, ...rawSkills.locations.map((l) => l.runner)])]
+          : [...SKILL_RUNNERS]
+        ).map((r) => [r, runnerSkillsCheck(rawSkills, r)])
+      )
+    : undefined
   return {
     checkedAt: input.checkedAt,
     dir: input.dir,
     ok: checks.every((c) => c.status === 'ok' || c.status === 'skip'),
     checks,
-    blocked: gates(input.dispatch, input.orca)
+    blocked: gates(input.dispatch, input.orca),
+    ...(perRunner ? { runnerSkills: perRunner } : {})
   }
 }
 
@@ -565,6 +595,11 @@ export class SetupChecker {
   /** Drops the harness results (`agents.installed` was forced), so the next report reads them again. */
   clearHarnesses(): void {
     this.harnesses.clear()
+  }
+
+  /** Stores a fresh skills check (from the pre-run check), keeping Setup in sync without listing twice. */
+  cacheSkills(dispatchPath: string, dir: string | null, check: SkillsCheck): void {
+    this.skills.set(dir ?? '', { key: `${dispatchPath}\n${dir ?? ''}`, at: this.runners.now(), value: Promise.resolve(check) })
   }
 
   async report(cfg: SetupConfig, dir: string | null, force = false, repoId: string | null = null): Promise<SetupReport> {

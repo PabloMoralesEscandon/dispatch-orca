@@ -6,7 +6,20 @@ import { parseTaskDetail } from './board.ts'
 import { recordedBoard } from './fixtures.ts'
 import { recordedHarnessList } from './fixtures-harnesses.ts'
 import { RUN_DISPATCH } from './fixtures-run.ts'
-import type { AgentRun, BoardData, BoardView, HarnessList, RunAnswer, RunRequest, TaskDetail, TerminalSwitchAnswer } from './protocol.ts'
+import { recordedReport, recordedSkills } from './fixtures-setup-report.ts'
+import type {
+  AgentRun,
+  BoardData,
+  BoardView,
+  HarnessList,
+  RunAnswer,
+  RunnerSkillsCheck,
+  RunRequest,
+  SetupReport,
+  SkillsAnswer,
+  TaskDetail,
+  TerminalSwitchAnswer
+} from './protocol.ts'
 
 let view: TestPanel | undefined
 afterEach(() => view?.unmount())
@@ -46,6 +59,9 @@ type OpenOptions = {
   harnesses?: (req: { repoId: string; force?: boolean }) => HarnessList
   /** The plugin's persisted atoms besides the inspector screen. */
   persisted?: Record<string, unknown>
+  skills?: (req: { dir: string; agent: string }) => RunnerSkillsCheck | Promise<RunnerSkillsCheck>
+  setupSkills?: (req: { dir: string | null; action: 'install' | 'update'; runners: string[] }) => SkillsAnswer | Promise<SkillsAnswer>
+  setupReport?: () => SetupReport
 }
 
 async function open(
@@ -57,6 +73,9 @@ async function open(
   const runs: RunRequest[] = []
   const switches: unknown[] = []
   const listed: unknown[] = []
+  const skillsChecks: { dir: string; agent: string }[] = []
+  const skillActions: { dir: string | null; action: 'install' | 'update'; runners: string[] }[] = []
+  const setupChecks: { dir: string | null; repoId?: string | null; force?: boolean }[] = []
   const host = mockHost({
     requests: {
       'agents.installed': (req: { repoId: string; force?: boolean }) => {
@@ -68,7 +87,24 @@ async function open(
         return switchAnswer()
       },
       'board.current': () => bound(BOARD),
+      'setup.check': (req: { dir: string | null; repoId?: string | null; force?: boolean }) => {
+        setupChecks.push(req)
+        return o.setupReport ? o.setupReport() : recordedReport({ dir: DIR })
+      },
       'task.show': () => ({ ok: true, task, stamp: 'stamp-1' }),
+      'task.skills': async (req: { dir: string; agent: string }): Promise<RunnerSkillsCheck> => {
+        skillsChecks.push(req)
+        if (o.skills) return o.skills(req)
+        if (req.agent === 'claude' || req.agent === 'codex' || req.agent === 'opencode')
+          return { status: 'present' as const, runner: req.agent, dispatchVersion: '0.1.0' }
+        return { status: 'unsupported' as const, runner: req.agent, detail: `This dispatch build does not manage skills for ${req.agent}.` }
+      },
+      'setup.skills': async (req: { dir: string | null; action: 'install' | 'update'; runners: string[] }) => {
+        skillActions.push(req)
+        return o.setupSkills
+          ? o.setupSkills(req)
+          : { ok: true, message: `Installed skills for ${req.runners.join(' and ')} globally: 3 installed.`, warnings: [] }
+      },
       'task.run': async (req: RunRequest) => {
         runs.push(req)
         return answer(req)
@@ -77,34 +113,39 @@ async function open(
   })
   view = await mount(panel, { host, persisted: { plugin: { screens: { [DIR]: { kind: 'task', id: task.id } }, ...o.persisted } } })
   await view.emit('workspace.changed', { context: { displayName: 'main', branch: 'main', terminals: [] } })
-  return { runs, switches, listed }
+  return { runs, switches, listed, skillsChecks, skillActions, setupChecks }
 }
 
-test('a ready task offers Run with Orca\'s default; it sends task.run and then says where the agent works', async () => {
-  const { runs, listed } = await open(READY)
+test('a ready task offers Run with Orca\'s default; it checks skills, sends task.run with skills: true and says where the agent works', async () => {
+  const { runs, listed, skillsChecks } = await open(READY)
   assert.deepEqual(listed, [{ repoId: REPO.id }], 'the panel asks for the repo\'s installed agents')
   assert.ok(shows('Run with an agent'))
   assert.equal(view?.valueOf({ label: 'Agent' }), 'claude')
   assert.ok(view?.find({ type: 'Button', text: 'Run with Claude' }))
   assert.ok(!view?.find({ label: 'Whole sequence' }), 'DE-01 needs review: no sequence to offer')
   await view?.press({ text: 'Run with Claude' })
-  assert.deepEqual(runs, [{ dir: DIR, repoId: REPO.id, id: 'DE-01', agent: 'claude' }])
+  assert.deepEqual(skillsChecks, [{ dir: DIR, agent: 'claude' }])
+  assert.deepEqual(runs, [{ dir: DIR, repoId: REPO.id, id: 'DE-01', agent: 'claude', skills: true }])
   assert.ok(shows('claude is working on DE-01'))
   assert.ok(shows('claude took the brief in terminal term_567f4a07-6976-4bb0-9e94-18eb922c8adb.'))
   assert.ok(shows('claude-DE-01'))
+  assert.equal(view?.find({ type: 'Callout', label: 'claude is working on DE-01' })?.props.tone, 'success')
   assert.deepEqual(view?.errors, [])
   assert.deepEqual(view?.warnings, [])
 })
 
 test('the picker offers every installed harness by display name; the id is what runs and is remembered for the board', async () => {
-  const { runs } = await open(READY)
+  const { runs, skillsChecks } = await open(READY)
   const text = tree()
   for (const name of ['"Claude"', '"Claude Agent Teams"', '"Codex"', '"Antigravity"', '"Cursor"']) assert.ok(text.includes(name), `offers ${name}`)
   await view?.select({ label: 'Agent' }, 'antigravity')
   assert.ok(view?.find({ type: 'Button', text: 'Run with Antigravity' }))
   assert.ok(shows('Creates the worktree antigravity-DE-01'))
+  assert.ok(shows('This dispatch build does not manage skills for antigravity. antigravity will launch with the rules-only brief.'))
   await view?.press({ text: 'Run with Antigravity' })
-  assert.equal(runs[0]?.agent, 'antigravity')
+  assert.deepEqual(skillsChecks, [{ dir: DIR, agent: 'antigravity' }])
+  assert.deepEqual(runs, [{ dir: DIR, repoId: REPO.id, id: 'DE-01', agent: 'antigravity' }], 'rules-only brief when dispatch does not manage skills for the picked harness')
+  assert.ok(shows('Launched with the rules-only brief: This dispatch build does not manage skills for antigravity.'))
   assert.deepEqual(view?.persisted.plugin.runAgents, { [DIR]: 'antigravity' })
 })
 
@@ -242,7 +283,7 @@ test('a no-review task with dependents offers the whole sequence', async () => {
   assert.ok(view?.find({ label: 'Whole sequence' }))
   await view?.toggle({ label: 'Whole sequence' })
   await view?.press({ text: 'Run with Claude' })
-  assert.deepEqual(runs, [{ dir: DIR, repoId: REPO.id, id: 'DE-03', agent: 'claude', sequence: true }])
+  assert.deepEqual(runs, [{ dir: DIR, repoId: REPO.id, id: 'DE-03', agent: 'claude', sequence: true, skills: true }])
 })
 
 test('a run whose brief Orca did not confirm is shown as kept, with a link to the agent\'s terminal', async () => {
@@ -272,4 +313,233 @@ test('when the terminal cannot be opened, the run says why', async () => {
   assert.ok(shows("the agent's tab was closed"))
   await view?.press({ text: 'Dismiss' })
   assert.ok(!shows("the agent's tab was closed"), 'the error goes with the outcome it belongs to')
+})
+
+// ------------------------------------------------------------------------------- AG-07 pre-run skills
+
+const MISSING_NONE: RunnerSkillsCheck = {
+  status: 'missing',
+  runner: 'claude',
+  missing: ['dispatch-board', 'dispatch-plan', 'dispatch-work'],
+  projectOnly: [],
+  allSkills: ['dispatch-board', 'dispatch-plan', 'dispatch-work'],
+  dispatchVersion: '0.1.0'
+}
+
+const MISSING_BOARD_ONLY = (runner = 'claude'): RunnerSkillsCheck => ({
+  status: 'missing',
+  runner,
+  missing: ['dispatch-board', 'dispatch-plan', 'dispatch-work'],
+  projectOnly: ['dispatch-board', 'dispatch-plan', 'dispatch-work'],
+  allSkills: ['dispatch-board', 'dispatch-plan', 'dispatch-work'],
+  dispatchVersion: '0.1.0'
+})
+
+const OUTDATED_GLOBAL = (runner = 'claude'): RunnerSkillsCheck => ({
+  status: 'outdated',
+  runner,
+  outdated: [
+    { skill: 'dispatch-board', installedVersion: '0.0.9' },
+    { skill: 'dispatch-plan', installedVersion: '0.0.9' },
+    { skill: 'dispatch-work', installedVersion: '0.0.9' }
+  ],
+  dispatchVersion: '0.1.0'
+})
+
+test('pre-run check: missing skills pause before launch; Install skills and run installs globally, re-checks, refreshes Setup and launches with skills: true', async () => {
+  let installed = false
+  const { runs, skillsChecks, skillActions, setupChecks } = await open(READY, undefined, undefined, {
+    skills: ({ agent }) => (installed ? { status: 'present', runner: agent, dispatchVersion: '0.1.0' } : MISSING_NONE),
+    setupReport: () => recordedReport({ dir: DIR, skills: recordedSkills(installed ? 'list_global' : 'list_none') }),
+    setupSkills: () => {
+      installed = true
+      return {
+        ok: true,
+        message: 'Installed skills for claude globally: 3 installed.',
+        warnings: ['kept /work/home/.claude/skills/dispatch-work: it was edited after it was installed']
+      }
+    }
+  })
+  await view?.press({ text: 'Run with Claude' })
+  assert.deepEqual(runs, [], 'paused before task.run')
+  assert.ok(shows('Dispatch skills are missing for claude'))
+  assert.ok(shows('The Dispatch skills are not installed globally for claude.'))
+  assert.ok(view?.find({ type: 'Button', text: 'Install skills and run' }))
+  assert.ok(view?.find({ type: 'Button', text: 'Run without skills' }))
+
+  await view?.press({ type: 'Button', text: 'Install skills and run' })
+  assert.deepEqual(skillActions, [{ dir: DIR, action: 'install', runners: ['claude'] }])
+  assert.equal(skillsChecks.length, 2, 'checked before prompt and again after install')
+  assert.deepEqual(setupChecks, [{ dir: DIR, repoId: REPO.id }, { dir: DIR, repoId: REPO.id }], 'Setup refreshed for the same repo after install')
+  assert.deepEqual(runs, [{ dir: DIR, repoId: REPO.id, id: 'DE-01', agent: 'claude', skills: true }])
+  assert.ok(shows('claude is working on DE-01'))
+  assert.ok(shows('kept /work/home/.claude/skills/dispatch-work: it was edited after it was installed'))
+  assert.deepEqual(view?.errors, [])
+  assert.deepEqual(view?.warnings, [])
+})
+
+test('pre-run check: board-only skills warn that worktrees won’t see them; Run without skills launches rules-only brief with a warning', async () => {
+  const { runs, skillActions } = await open(CHAIN_HEAD, undefined, undefined, {
+    skills: ({ agent }) => MISSING_BOARD_ONLY(agent),
+    setupReport: () => recordedReport({ dir: DIR, skills: recordedSkills('list_current') })
+  })
+  await view?.press({ text: 'Run with Claude' })
+  assert.deepEqual(runs, [])
+  assert.ok(shows('Dispatch skills for claude are in the board only'))
+  assert.ok(shows('agents started in Orca worktrees outside it won’t see them.'))
+  // Toggling Whole sequence while the prompt is open is respected on launch.
+  await view?.toggle({ label: 'Whole sequence' })
+
+  await view?.press({ type: 'Button', text: 'Run without skills' })
+  assert.deepEqual(skillActions, [], 'did not install')
+  assert.deepEqual(runs, [{ dir: DIR, repoId: REPO.id, id: 'DE-03', agent: 'claude', sequence: true }], 'skills omitted for rules-only brief')
+  assert.equal(view?.find({ type: 'Callout', label: 'claude is working on DE-01' })?.props.tone, 'warning')
+  assert.ok(shows('Launched with the rules-only brief: the Dispatch skills for claude were in the board only, not installed globally.'))
+})
+
+test('pre-run check: a failed skill install stays on the prompt with the error, and Run without skills still works', async () => {
+  const { runs } = await open(READY, undefined, undefined, {
+    skills: () => MISSING_NONE,
+    setupSkills: () => ({ ok: false, message: 'dispatch skills install: permission denied', warnings: [] })
+  })
+  await view?.press({ text: 'Run with Claude' })
+  await view?.press({ type: 'Button', text: 'Install skills and run' })
+  assert.deepEqual(runs, [], 'not launched after failed install')
+  assert.ok(shows('dispatch skills install: permission denied'))
+  assert.ok(view?.find({ type: 'Button', text: 'Install skills and run' }))
+
+  await view?.press({ type: 'Button', text: 'Run without skills' })
+  assert.deepEqual(runs, [{ dir: DIR, repoId: REPO.id, id: 'DE-01', agent: 'claude' }])
+  assert.ok(shows('Launched with the rules-only brief: the Dispatch skills were not installed globally for claude.'))
+})
+
+test('pre-run check: if skills are still missing or become outdated after install, does not launch with skills: true', async () => {
+  let stage: 'missing' | 'still-missing' | 'outdated' = 'missing'
+  const { runs } = await open(READY, undefined, undefined, {
+    skills: ({ agent }) => (stage === 'outdated' ? OUTDATED_GLOBAL(agent) : MISSING_NONE),
+    setupSkills: () => {
+      stage = stage === 'missing' ? 'still-missing' : 'outdated'
+      return { ok: true, message: 'Installed skills for claude globally: 1 installed.', warnings: [] }
+    }
+  })
+  await view?.press({ text: 'Run with Claude' })
+  await view?.press({ type: 'Button', text: 'Install skills and run' })
+  assert.deepEqual(runs, [], 'refuses to launch skills brief while still missing')
+  assert.ok(shows('Dispatch skills are still missing globally for claude after installation.'))
+
+  // Retry: now missing skill is installed, leaving outdated skills -> transitions to Update prompt.
+  await view?.press({ type: 'Button', text: 'Install skills and run' })
+  assert.deepEqual(runs, [], 'pauses to offer updating the outdated skills')
+  assert.ok(shows('Dispatch skills for claude are outdated'))
+  assert.ok(view?.find({ type: 'Button', text: 'Update skills and run' }))
+})
+
+test('pre-run check: Cancel dismisses the prompt, and switching the picked agent clears it', async () => {
+  const { runs } = await open(READY, undefined, undefined, {
+    skills: ({ agent }) => (agent === 'codex' ? MISSING_BOARD_ONLY('codex') : { status: 'present', runner: agent, dispatchVersion: '0.1.0' }),
+    setupReport: () => recordedReport({ dir: DIR, skills: recordedSkills('list_claude_global') })
+  })
+  // Claude is present: no inline hint in RunForm; switching to codex shows the board-only hint.
+  assert.ok(!shows('in the board only; worktrees won’t see them'))
+  await view?.select({ label: 'Agent' }, 'codex')
+  assert.ok(shows('Dispatch skills for codex are in the board only; worktrees won’t see them.'))
+
+  await view?.press({ text: 'Run with Codex' })
+  assert.ok(shows('Dispatch skills for codex are in the board only'))
+  await view?.press({ type: 'Button', text: 'Cancel' })
+  assert.ok(!view?.find({ type: 'Button', text: 'Install skills and run' }))
+  assert.deepEqual(runs, [])
+
+  // Open prompt for codex, then switch back to claude: prompt clears and claude launches immediately with skills: true.
+  await view?.press({ text: 'Run with Codex' })
+  assert.ok(view?.find({ type: 'Button', text: 'Install skills and run' }))
+  await view?.select({ label: 'Agent' }, 'claude')
+  assert.ok(!view?.find({ type: 'Button', text: 'Install skills and run' }))
+  await view?.press({ text: 'Run with Claude' })
+  assert.deepEqual(runs, [{ dir: DIR, repoId: REPO.id, id: 'DE-01', agent: 'claude', skills: true }])
+})
+
+test('pre-run check: outdated skills offer Update skills and run, or Run anyway with an outdated warning', async () => {
+  let updated = false
+  const { runs, skillActions } = await open(READY, undefined, undefined, {
+    skills: ({ agent }) => (updated ? { status: 'present', runner: agent, dispatchVersion: '0.1.0' } : OUTDATED_GLOBAL(agent)),
+    setupReport: () => recordedReport({ dir: DIR, skills: recordedSkills(updated ? 'list_global' : 'list_outdated_global') }),
+    setupSkills: () => {
+      updated = true
+      return { ok: true, message: 'Updated skills for claude globally and in /work/board: 3 updated, 3 unchanged.', warnings: [] }
+    }
+  })
+  assert.ok(shows('Global Dispatch skills for claude are older than dispatch 0.1.0 (installed by 0.0.9).'))
+  await view?.press({ text: 'Run with Claude' })
+  assert.deepEqual(runs, [])
+  assert.ok(shows('Dispatch skills for claude are outdated'))
+  assert.ok(shows('The global dispatch-board, dispatch-plan and dispatch-work for claude are older than dispatch 0.1.0 (installed by 0.0.9).'))
+  assert.ok(view?.find({ type: 'Button', text: 'Update skills and run' }))
+  assert.ok(view?.find({ type: 'Button', text: 'Run anyway' }))
+
+  await view?.press({ type: 'Button', text: 'Update skills and run' })
+  assert.deepEqual(skillActions, [{ dir: DIR, action: 'update', runners: ['claude'] }])
+  assert.deepEqual(runs, [{ dir: DIR, repoId: REPO.id, id: 'DE-01', agent: 'claude', skills: true }])
+  assert.equal(view?.find({ type: 'Callout', label: 'claude is working on DE-01' })?.props.tone, 'success')
+})
+
+test('pre-run check: Run anyway on outdated skills launches with skills: true and shows the outdated warning', async () => {
+  const { runs, skillActions } = await open(READY, undefined, undefined, {
+    skills: ({ agent }) => OUTDATED_GLOBAL(agent),
+    setupReport: () => recordedReport({ dir: DIR, skills: recordedSkills('list_outdated_global') })
+  })
+  await view?.press({ text: 'Run with Claude' })
+  await view?.press({ type: 'Button', text: 'Run anyway' })
+  assert.deepEqual(skillActions, [])
+  assert.deepEqual(runs, [{ dir: DIR, repoId: REPO.id, id: 'DE-01', agent: 'claude', skills: true }])
+  assert.equal(view?.find({ type: 'Callout', label: 'claude is working on DE-01' })?.props.tone, 'warning')
+  assert.ok(shows('Launched with outdated Dispatch skills for claude (installed by 0.0.9; dispatch is 0.1.0).'))
+})
+
+test('pre-run check: a harness Dispatch manages skills for outside setup.skills (opencode) shows the CLI command and Run without skills', async () => {
+  const withOpencode: HarnessList = {
+    ...recordedHarnessList('installed'),
+    harnesses: [
+      ...recordedHarnessList('installed').harnesses,
+      { id: 'opencode', name: 'OpenCode', isDefault: false, surfaces: ['terminal'] }
+    ]
+  }
+  const { runs, skillsChecks, skillActions } = await open(READY, undefined, undefined, {
+    harnesses: () => withOpencode,
+    persisted: { runAgents: { [DIR]: 'opencode' } },
+    skills: ({ agent }) => ({ ...MISSING_NONE, runner: agent, canInstall: false }),
+    setupReport: () => recordedReport({ dir: DIR, skills: recordedSkills('list_none') })
+  })
+  assert.ok(shows('show the install command'))
+  await view?.press({ text: 'Run with OpenCode' })
+  assert.deepEqual(skillsChecks, [{ dir: DIR, agent: 'opencode' }])
+  assert.deepEqual(runs, [])
+  assert.ok(shows('dispatch skills install --global --runner opencode'))
+  assert.equal(view?.find({ type: 'Button', text: 'Install skills and run' }), null, 'no broken install button when setup.skills cannot install for it')
+  await view?.press({ type: 'Button', text: 'Run without skills' })
+  assert.deepEqual(skillActions, [])
+  assert.deepEqual(runs, [{ dir: DIR, repoId: REPO.id, id: 'DE-01', agent: 'opencode' }])
+  assert.ok(shows('Launched with the rules-only brief: the Dispatch skills were not installed globally for opencode.'))
+})
+
+test('pre-run check: unsupported dispatch or check error launches with the rules-only brief and a warning', async () => {
+  const unsupported = await open(READY, undefined, undefined, {
+    skills: ({ agent }) => ({ status: 'unsupported', runner: agent, detail: 'This dispatch build has no skills command.' }),
+    setupReport: () => recordedReport({ dir: DIR, skills: recordedSkills('old') })
+  })
+  await view?.press({ text: 'Run with Claude' })
+  assert.deepEqual(unsupported.runs, [{ dir: DIR, repoId: REPO.id, id: 'DE-01', agent: 'claude' }])
+  assert.equal(view?.find({ type: 'Callout', label: 'claude is working on DE-01' })?.props.tone, 'warning')
+  assert.ok(shows('Launched with the rules-only brief: This dispatch build has no skills command.'))
+  await view?.unmount()
+
+  const errored = await open(READY, undefined, undefined, {
+    skills: () => {
+      throw new Error('skills check timed out')
+    }
+  })
+  await view?.press({ text: 'Run with Claude' })
+  assert.deepEqual(errored.runs, [{ dir: DIR, repoId: REPO.id, id: 'DE-01', agent: 'claude' }])
+  assert.equal(view?.find({ type: 'Callout', label: 'claude is working on DE-01' })?.props.tone, 'warning')
+  assert.ok(shows('Launched with the rules-only brief: could not check Dispatch skills (skills check timed out).'))
 })

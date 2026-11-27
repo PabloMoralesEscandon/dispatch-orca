@@ -130,7 +130,15 @@ repo's name:
   `orca agent installed` lists for the repo (claude and codex, with the reason, on an Orca older than
   1.4.263 or when the listing fails), and preselects the one last used on this board while Orca still
   lists it, else Orca's default. The worker refuses any agent that is not on its current list before
-  it creates anything. The harness id names the worktree and is the task's actor. The worker then:
+  it creates anything. The harness id names the worktree and is the task's actor. Before launching,
+  the panel checks the chosen runner's global Dispatch skills (`dispatch skills list --json`): when
+  present, it launches right away with the short skills brief; when missing (or in the board only,
+  where worktrees won't load them), it offers **Install skills and run**
+  (`dispatch skills install --global --runner <agent>`, or the command to run when Setup does not
+  install for that runner directly) or **Run without skills** (rules-only brief with a warning); when
+  outdated, it offers **Update skills and run** (or the command) or **Run anyway** with a warning; if
+  `dispatch` has no `skills` command, does not manage skills for that runner, or the check fails, it
+  launches with the rules-only brief and a warning. The worker then:
   - creates an Orca worktree `<agent>-<task>` with the task's issue and the agent as its first and
     only tab (`orca worktree create --agent`), so the workspace opens on the agent, with no empty
     Terminal 1. The agent waits without a prompt;
@@ -260,12 +268,12 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/worktree.ts` | The `orca worktree create` argv that links a task's issue (pure). |
 | `src/run-task.ts` | "Run with agent": worktree, adopt, start, launch, and the rollback. |
 | `src/run-plan.ts` | The agents, the worktree name, the `--external` id, the brief, orca output parsing (pure). |
-| `src/run-panel.tsx` | The inspector's "Run with an agent" block: picker, progress, outcome. |
+| `src/run-panel.tsx` | The inspector's "Run with an agent" block: picker, pre-run skills check, progress, outcome. |
 | `src/acting.ts` | The one panel action running now, shared by the inspector and the run block. |
 | `src/filters.ts` | The board's filters, search and grouping (pure; the panel uses them). |
 | `src/tiers.ts` | Task tiers from dependencies for the graph view, with cycles and unknown ids reported (pure). |
 | `src/status-bar.ts` | Status bar counts formatting, tones, tooltips and plugin key selection (pure). |
-| `src/worker.ts` | `board.current`, `board.open`, `board.create`, `board.watch`, `board.act`, `task.show`, `task.run`, `terminal.switch`, `agent.progress`, `setup.check`, `setup.skills`, `workspaces.list`, `workspaces.open` and `workspaces.prune` handlers, `agent.status.changed`, `workspace.removed` and `workspace.changed` listeners, status bar updates and `open-panel` command. |
+| `src/worker.ts` | `board.current`, `board.open`, `board.create`, `board.watch`, `board.act`, `task.show`, `task.skills`, `task.run`, `agents.installed`, `terminal.switch`, `agent.progress`, `setup.check`, `setup.skills`, `workspaces.list`, `workspaces.open` and `workspaces.prune` handlers, `agent.status.changed`, `workspace.removed` and `workspace.changed` listeners, status bar updates and `open-panel` command. |
 | `src/agent-events.ts` | Matches `agent.status.changed` and `workspace.removed` to launched runs by worktree path, drops repeats and classifies progress hints (pure). |
 | `src/agent-progress.ts` | Formats agent progress hints, matches them to `doing` tasks and sequences, and derives Attention filter ids (pure). |
 | `src/agent-progress-panel.tsx` | Board-row hint badge, inspector progress section and terminal switcher (`orca terminal switch`), reading plugin storage and live `agent.progress` posts. |

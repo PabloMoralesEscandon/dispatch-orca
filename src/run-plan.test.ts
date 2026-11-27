@@ -11,6 +11,8 @@ import {
   parseBriefSend,
   parseCreatedAgent,
   parseCreatedWorktree,
+  preRunSkillsDecision,
+  runSkillsHint,
   runWorktreeName,
   shellQuote,
   type BriefInput
@@ -217,4 +219,180 @@ test('recorded orca terminal send output: only a started turn confirms the brief
   assert.deepEqual(parseBriefSend(result('terminal_send_no_turn')), { stage: 'input_accepted', observation: 'supported', confirmed: false })
   assert.equal(parseBriefSend({ send: { accepted: false, prompt: { stages: ["turn_started"] } } }).confirmed, false, 'never confirmed unless accepted')
   assert.deepEqual(parseBriefSend(null), { stage: null, observation: null, confirmed: false })
+})
+
+test('preRunSkillsDecision: present launches with skills; missing and outdated prompt; unsupported and error fall back to rules-only with warning', () => {
+  assert.deepEqual(preRunSkillsDecision({ status: 'present', runner: 'claude', dispatchVersion: '0.1.0' }, 'DE-01'), {
+    kind: 'launch',
+    skills: true,
+    warning: null
+  })
+
+  const missingAll = preRunSkillsDecision(
+    {
+      status: 'missing',
+      runner: 'claude',
+      missing: ['dispatch-board', 'dispatch-plan', 'dispatch-work'],
+      projectOnly: [],
+      allSkills: ['dispatch-board', 'dispatch-plan', 'dispatch-work'],
+      dispatchVersion: '0.1.0'
+    },
+    'DE-01'
+  )
+  assert.equal(missingAll.kind, 'prompt')
+  if (missingAll.kind === 'prompt') {
+    assert.equal(missingAll.action, 'install')
+    assert.equal(missingAll.canInstall, true)
+    assert.equal(missingAll.command, 'dispatch skills install --global --runner claude')
+    assert.equal(missingAll.title, 'Dispatch skills are missing for claude')
+    assert.equal(missingAll.message, 'The Dispatch skills are not installed globally for claude.')
+    assert.match(missingAll.consequence, /rules-only brief/)
+    assert.equal(missingAll.fixLabel, 'Install skills and run')
+    assert.equal(missingAll.anywayLabel, 'Run without skills')
+    assert.equal(missingAll.anywaySkills, false)
+    assert.match(missingAll.anywayWarning, /rules-only brief.*not installed globally for claude/)
+  }
+
+  const boardOnly = preRunSkillsDecision(
+    {
+      status: 'missing',
+      runner: 'codex',
+      missing: ['dispatch-board', 'dispatch-plan', 'dispatch-work'],
+      projectOnly: ['dispatch-board', 'dispatch-plan', 'dispatch-work'],
+      allSkills: ['dispatch-board', 'dispatch-plan', 'dispatch-work'],
+      dispatchVersion: '0.1.0'
+    },
+    'DE-01'
+  )
+  assert.equal(boardOnly.kind, 'prompt')
+  if (boardOnly.kind === 'prompt') {
+    assert.equal(boardOnly.title, 'Dispatch skills for codex are in the board only')
+    assert.match(boardOnly.message, /installed in the board only; agents started in Orca worktrees outside it won’t see them/)
+    assert.equal(boardOnly.anywaySkills, false)
+    assert.match(boardOnly.anywayWarning, /in the board only, not installed globally/)
+  }
+
+  const partial = preRunSkillsDecision(
+    {
+      status: 'missing',
+      runner: 'claude',
+      missing: ['dispatch-plan', 'dispatch-work'],
+      projectOnly: ['dispatch-plan'],
+      allSkills: ['dispatch-board', 'dispatch-plan', 'dispatch-work'],
+      dispatchVersion: '0.1.0'
+    },
+    'DE-01'
+  )
+  assert.equal(partial.kind, 'prompt')
+  if (partial.kind === 'prompt') {
+    assert.match(partial.message, /^Dispatch-plan and dispatch-work are not installed globally for claude \(dispatch-plan is in the board only/)
+  }
+
+  const outdated = preRunSkillsDecision(
+    {
+      status: 'outdated',
+      runner: 'codex',
+      outdated: [
+        { skill: 'dispatch-plan', installedVersion: '0.0.9' },
+        { skill: 'dispatch-work', installedVersion: '0.0.9' }
+      ],
+      dispatchVersion: '0.1.0'
+    },
+    'DE-01'
+  )
+  assert.equal(outdated.kind, 'prompt')
+  if (outdated.kind === 'prompt') {
+    assert.equal(outdated.action, 'update')
+    assert.equal(outdated.title, 'Dispatch skills for codex are outdated')
+    assert.equal(outdated.message, 'The global dispatch-plan and dispatch-work for codex are older than dispatch 0.1.0 (installed by 0.0.9).')
+    assert.equal(outdated.fixLabel, 'Update skills and run')
+    assert.equal(outdated.anywayLabel, 'Run anyway')
+    assert.equal(outdated.anywaySkills, true, 'outdated global skills still load in the runner')
+    assert.equal(outdated.anywayWarning, 'Launched with outdated Dispatch skills for codex (installed by 0.0.9; dispatch is 0.1.0).')
+  }
+
+  const opencodeMissing = preRunSkillsDecision(
+    {
+      status: 'missing',
+      runner: 'opencode',
+      missing: ['dispatch-board', 'dispatch-plan', 'dispatch-work'],
+      projectOnly: [],
+      allSkills: ['dispatch-board', 'dispatch-plan', 'dispatch-work'],
+      dispatchVersion: '0.1.0',
+      canInstall: false
+    },
+    'DE-01'
+  )
+  assert.equal(opencodeMissing.kind, 'prompt')
+  if (opencodeMissing.kind === 'prompt') {
+    assert.equal(opencodeMissing.canInstall, false)
+    assert.equal(opencodeMissing.command, 'dispatch skills install --global --runner opencode')
+  }
+
+  const unsupported = preRunSkillsDecision({ status: 'unsupported', runner: 'claude', detail: 'This dispatch build has no skills command.' }, 'DE-01')
+  assert.deepEqual(unsupported, {
+    kind: 'launch',
+    skills: false,
+    warning: 'Launched with the rules-only brief: This dispatch build has no skills command.'
+  })
+
+  const failed = preRunSkillsDecision({ status: 'error', runner: 'claude', message: 'timed out' }, 'DE-01')
+  assert.deepEqual(failed, {
+    kind: 'launch',
+    skills: false,
+    warning: 'Launched with the rules-only brief: could not check Dispatch skills (timed out).'
+  })
+})
+
+test('runSkillsHint: silent when present, null or error; warns when missing, outdated or unsupported', () => {
+  assert.equal(runSkillsHint(null), null)
+  assert.equal(runSkillsHint({ status: 'present', runner: 'claude', dispatchVersion: '0.1.0' }), null)
+  assert.equal(runSkillsHint({ status: 'error', runner: 'claude', message: 'boom' }), null)
+  assert.match(
+    runSkillsHint({
+      status: 'missing',
+      runner: 'codex',
+      missing: ['dispatch-work'],
+      projectOnly: ['dispatch-work'],
+      allSkills: ['dispatch-board', 'dispatch-plan', 'dispatch-work'],
+      dispatchVersion: '0.1.0'
+    }) ?? '',
+    /in the board only; worktrees won’t see them/
+  )
+  assert.match(
+    runSkillsHint({
+      status: 'missing',
+      runner: 'codex',
+      missing: ['dispatch-work'],
+      projectOnly: [],
+      allSkills: ['dispatch-board', 'dispatch-plan', 'dispatch-work'],
+      dispatchVersion: '0.1.0'
+    }) ?? '',
+    /not installed globally for codex/
+  )
+  assert.match(
+    runSkillsHint({
+      status: 'outdated',
+      runner: 'claude',
+      outdated: [{ skill: 'dispatch-work', installedVersion: '0.0.9' }],
+      dispatchVersion: '0.1.0'
+    }) ?? '',
+    /older than dispatch 0\.1\.0 \(installed by 0\.0\.9\)/
+  )
+  assert.match(
+    runSkillsHint({
+      status: 'missing',
+      runner: 'opencode',
+      missing: ['dispatch-work'],
+      projectOnly: [],
+      allSkills: ['dispatch-board', 'dispatch-plan', 'dispatch-work'],
+      dispatchVersion: '0.1.0',
+      canInstall: false
+    }) ?? '',
+    /show the install command/
+  )
+  assert.match(
+    runSkillsHint({ status: 'unsupported', runner: 'claude', detail: 'This dispatch build has no skills command.' }) ?? '',
+    /rules-only brief/
+  )
 })

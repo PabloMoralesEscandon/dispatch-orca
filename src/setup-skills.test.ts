@@ -6,7 +6,7 @@ import { SKILLS } from './fixtures-skills.ts'
 import { DISPATCH_MISSING, recordedReport, recordedSkills, SETUP_DIR } from './fixtures-setup-report.ts'
 import type { SetupCheckView, SetupFix, SetupReport } from './protocol.ts'
 import type { BoardDoctorCheck } from './setup-doctor.ts'
-import { parseSkillsAction, parseSkillsList, runnerSkills, skillsActionArgv, type SkillsCheck } from './setup-skills.ts'
+import { parseSkillsAction, parseSkillsList, runnerSkills, runnerSkillsCheck, skillsActionArgv, type SkillsCheck } from './setup-skills.ts'
 
 const skills = (r: SetupReport) => r.checks.find((c) => c.id === 'skills') as SetupCheckView
 const fixes = (c: SetupCheckView) => c.problems.flatMap((p) => p.fixes)
@@ -228,4 +228,114 @@ test('a bound directory with no dispatch.json yet: only global copies were liste
   const s = skills(recordedReport({ skills: recordedSkills('list_no_board') }))
   assert.equal(s.status, 'ok')
   assert.ok(s.details.includes('The board has no dispatch.json yet: only global skills were checked.'))
+})
+
+// ------------------------------------------------------------------------------- AG-07 pre-run
+
+test('runnerSkillsCheck: present, missing, board-only, outdated, edited, partial, unsupported and error', () => {
+  assert.deepEqual(runnerSkillsCheck(recordedSkills('list_global'), 'claude'), {
+    status: 'present',
+    runner: 'claude',
+    dispatchVersion: '0.1.0'
+  })
+  assert.deepEqual(runnerSkillsCheck(recordedSkills('list_no_board'), 'codex'), {
+    status: 'present',
+    runner: 'codex',
+    dispatchVersion: '0.1.0'
+  })
+  assert.deepEqual(runnerSkillsCheck(recordedSkills('list_none'), 'claude'), {
+    status: 'missing',
+    runner: 'claude',
+    missing: ['dispatch-board', 'dispatch-plan', 'dispatch-work'],
+    projectOnly: [],
+    allSkills: ['dispatch-board', 'dispatch-plan', 'dispatch-work'],
+    dispatchVersion: '0.1.0'
+  })
+  assert.deepEqual(runnerSkillsCheck(recordedSkills('list_current'), 'claude'), {
+    status: 'missing',
+    runner: 'claude',
+    missing: ['dispatch-board', 'dispatch-plan', 'dispatch-work'],
+    projectOnly: ['dispatch-board', 'dispatch-plan', 'dispatch-work'],
+    allSkills: ['dispatch-board', 'dispatch-plan', 'dispatch-work'],
+    dispatchVersion: '0.1.0'
+  })
+  assert.equal(runnerSkillsCheck(recordedSkills('list_claude_global'), 'claude').status, 'present')
+  const codexBoardOnly = runnerSkillsCheck(recordedSkills('list_claude_global'), 'codex')
+  assert.equal(codexBoardOnly.status, 'missing')
+  if (codexBoardOnly.status === 'missing') assert.deepEqual(codexBoardOnly.projectOnly, ['dispatch-board', 'dispatch-plan', 'dispatch-work'])
+
+  assert.deepEqual(runnerSkillsCheck(recordedSkills('list_outdated_global'), 'codex'), {
+    status: 'outdated',
+    runner: 'codex',
+    outdated: [
+      { skill: 'dispatch-board', installedVersion: '0.0.9' },
+      { skill: 'dispatch-plan', installedVersion: '0.0.9' },
+      { skill: 'dispatch-work', installedVersion: '0.0.9' }
+    ],
+    dispatchVersion: '0.1.0'
+  })
+  // Board-only outdated copies do not reach worktrees: reported as missing (board-only), not outdated.
+  assert.equal(runnerSkillsCheck(recordedSkills('list_outdated'), 'claude').status, 'missing')
+
+  // Edited, unmanaged and newer global copies still load and are not outdated: present.
+  const bare = checked(recordedSkills('list_global'))
+  const edited: SkillsCheck = {
+    ...bare,
+    locations: bare.locations.map((l) =>
+      l.runner === 'claude' && l.scope === 'global'
+        ? {
+            ...l,
+            status:
+              l.skill === 'dispatch-work'
+                ? ('modified' as const)
+                : l.skill === 'dispatch-plan'
+                  ? ('unmanaged' as const)
+                  : ('newer' as const)
+          }
+        : l
+    )
+  }
+  assert.equal(runnerSkillsCheck(edited, 'claude').status, 'present')
+
+  // Missing takes precedence over outdated: a missing skill won't load at all.
+  const mixed: SkillsCheck = {
+    ...bare,
+    locations: bare.locations.map((l) => {
+      if (l.runner !== 'claude' || l.scope !== 'global') return l
+      if (l.skill === 'dispatch-plan') return { ...l, status: 'missing' as const, installedVersion: null }
+      return { ...l, status: 'outdated' as const, installedVersion: '0.0.9' }
+    })
+  }
+  const mixedRes = runnerSkillsCheck(mixed, 'claude')
+  assert.equal(mixedRes.status, 'missing')
+  if (mixedRes.status === 'missing') assert.deepEqual(mixedRes.missing, ['dispatch-plan'])
+
+  assert.equal(runnerSkillsCheck(recordedSkills('old'), 'claude').status, 'unsupported')
+  const unknownRunner = runnerSkillsCheck(recordedSkills('list_global'), 'antigravity')
+  assert.equal(unknownRunner.status, 'unsupported')
+  if (unknownRunner.status === 'unsupported') assert.match(unknownRunner.detail, /does not manage skills for antigravity/)
+  assert.deepEqual(runnerSkillsCheck(recordedSkills('list_global'), 'opencode'), {
+    status: 'present',
+    runner: 'opencode',
+    dispatchVersion: '0.1.0'
+  })
+  const opencodeMissing = runnerSkillsCheck(recordedSkills('list_none'), 'opencode')
+  assert.equal(opencodeMissing.status, 'missing')
+  if (opencodeMissing.status === 'missing') assert.equal(opencodeMissing.canInstall, false)
+
+  const emptySkills = runnerSkillsCheck({ status: 'checked', dispatchVersion: '0.1.0', project: false, skills: [], locations: [] }, 'claude')
+  assert.equal(emptySkills.status, 'error')
+  const errCheck = runnerSkillsCheck({ status: 'error', error: { code: 'failed', command: 'dispatch skills list --json', message: 'boom' } }, 'claude')
+  assert.deepEqual(errCheck, { status: 'error', runner: 'claude', message: 'boom' })
+})
+
+test('SetupReport carries per-runner skills status when dispatch is found, and omits it when missing', () => {
+  const mixed = recordedReport({ skills: recordedSkills('list_claude_global') })
+  assert.equal(mixed.runnerSkills?.claude.status, 'present')
+  assert.equal(mixed.runnerSkills?.codex.status, 'missing')
+  assert.equal(mixed.runnerSkills?.opencode.status, 'missing')
+  const old = recordedReport({ skills: recordedSkills('list_outdated_global') })
+  assert.equal(old.runnerSkills?.claude.status, 'outdated')
+  const noDispatch = recordedReport({ dispatch: DISPATCH_MISSING, skills: null })
+  assert.equal(noDispatch.runnerSkills, undefined)
 })

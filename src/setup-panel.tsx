@@ -5,7 +5,7 @@
 // (ST-05) ask the worker to run `dispatch skills install|update`, then check again.
 import { atom, Badge, Box, Button, Code, Collapsible, plugin, read, RelativeTime, Row, set, settings, shell, Stack, Text } from 'orca'
 import { requestError } from './actions.ts'
-import type { SetupCheckView, SetupFix, SetupGate, SetupProblem, SetupReport, SetupStatus } from './protocol.ts'
+import type { RunnerSkillsCheck, SetupCheckView, SetupFix, SetupGate, SetupProblem, SetupReport, SetupStatus } from './protocol.ts'
 
 type SetupState =
   | { status: 'idle' }
@@ -64,6 +64,17 @@ function currentReport(): SetupReport | null {
 /** Why `gate` is off, or null when it is not (or Setup has not answered yet). */
 export function blockedReason(gate: SetupGate): string | null {
   return currentReport()?.blocked[gate] ?? null
+}
+
+/** The last Setup report's skills status for `runner` on `dir`, or null when not yet checked for this board. */
+export function runnerSkillsStatus(dir: string, runner: string): RunnerSkillsCheck | null {
+  const report = currentReport()
+  if (!report || report.dir !== dir || !report.runnerSkills) return null
+  if (runner in report.runnerSkills) return report.runnerSkills[runner]
+  const sample = Object.values(report.runnerSkills)[0]
+  if (!sample || sample.status === 'error') return null
+  if (sample.status === 'unsupported') return { status: 'unsupported', runner, detail: sample.detail }
+  return { status: 'unsupported', runner, detail: `This dispatch build does not manage skills for ${runner}.` }
 }
 
 /** A one-line note of why something is off, for next to the controls it turns off. */
