@@ -50,14 +50,17 @@ With that access, the plugin only:
   `skills update` (one `--runner` each, never `--force`) when you press Install skills or Update skills; and
   the mutations of the action you press, as actor `user` ([ADR 0008](docs/adr/0008-panel-actions.md)).
   Run with agent adds `workspace adopt` and `start` as the agent, and to undo a run that failed
-  part-way, `unassign` and `workspace remove` ([ADR 0010](docs/adr/0010-run-with-agent.md)). It never
-  writes `dispatch.json` itself;
+  part-way, `unassign` and `workspace remove` ([ADR 0010](docs/adr/0010-run-with-agent.md)).
+  Confirming **Prune done** in the Workspaces tab runs `workspace remove` (never `--force`) on
+  confirmed clean done workspaces. It never writes `dispatch.json` itself;
 - runs `orca repo list`, `orca worktree list`, `orca terminal list` and `orca agent installed
   --worktree <the repo's checkout>` (read-only, `--json`; the last lists the harnesses Run with
   agent can launch, kept until a setting changes or Refresh, with claude and codex when the command
   is missing before Orca 1.4.263 or fails),
   `git status --porcelain` in local worktrees shown on the Workspaces tab,
-  `workspace.open` when you press Open on a worktree in the Workspaces tab, and
+  `workspace.open` when you press Open on a worktree in the Workspaces tab,
+  `orca worktree rm` (never `--force` or `--delete-branch`) when you confirm **Prune done** on
+  verified-clean local worktrees whose tasks are done, and
   `orca plugin list` and `orca plugin open` when you click the status bar item (or run "Open
   Dispatch panel") to show the panel;
 - when you press Run with agent: `orca worktree create --agent`, which starts the agent you chose
@@ -102,8 +105,10 @@ repo's name:
 - **Workspaces tab:** lists the board's Dispatch workspaces next to their matching Orca worktrees
   (plus any other non-main Orca worktrees of the repo), showing branch, task state, whether the
   worktree is dirty (`git status --porcelain`), whether it still exists, an **Open** button
-  (`workspace.open`) to focus any worktree in Orca, and orphan flags (Dispatch records with no
-  matching worktree, and worktrees whose task is no longer on the board).
+  (`workspace.open`) to focus any worktree in Orca, orphan flags (Dispatch records with no
+  matching worktree, and worktrees whose task is no longer on the board), and safe **Prune done**
+  (asks for confirmation, only touches verified-clean local worktrees whose tasks—including all
+  tasks in a sequence—are `done`, re-checks cleanliness before removal, and keeps local git branches).
 - **Actions**, each one `dispatch … --json` as actor `user` ([ADR 0008](docs/adr/0008-panel-actions.md)):
   - lifecycle in the inspector: Ready (or Ready without review), Start, Finish, Accept review,
     Unassign, offered by state;
@@ -217,8 +222,8 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/panel.tsx` | The components panel: follows the focused workspace; the no-repo and Create board states. |
 | `src/board-view.tsx` | A bound board as every surface draws it: counts, filters, groups, task rows, the inspector in place, the Workspaces tab, and the error view. |
 | `src/board-session.tsx` | The board a surface shows and how it stays current: re-reads on `board.changed`, the watch re-arm, action answers. Each surface sets how it asks for its board. |
-| `src/workspaces-panel.tsx` | The Workspaces tab: lists Dispatch workspaces next to their Orca worktrees, opens them in Orca and flags orphans. |
-| `src/workspaces.ts` | Parses Dispatch workspaces and Orca worktrees, pairs them, classifies orphans, sorts them, computes summaries and formats `workspace.open` errors (pure). |
+| `src/workspaces-panel.tsx` | The Workspaces tab: lists Dispatch workspaces next to their Orca worktrees, opens them in Orca, flags orphans and runs safe "Prune done" with confirmation. |
+| `src/workspaces.ts` | Parses Dispatch workspaces and Orca worktrees, pairs them, classifies orphans, plans safe "Prune done", sorts them, computes summaries and formats `workspace.open` / prune errors and outcomes (pure). |
 | `src/inspector.tsx` | The task inspector, the task and group forms, and running actions. |
 | `src/actions.ts` | Actions → dispatch argv, Dispatch's results, which actions a task offers (pure). |
 | `src/worktree.ts` | The `orca worktree create` argv that links a task's issue (pure). |
@@ -229,7 +234,7 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/filters.ts` | The board's filters, search and grouping (pure; the panel uses them). |
 | `src/tiers.ts` | Task tiers from dependencies for the graph view, with cycles and unknown ids reported (pure). |
 | `src/status-bar.ts` | Status bar counts formatting, tones, tooltips and plugin key selection (pure). |
-| `src/worker.ts` | `board.current`, `board.create`, `board.watch`, `board.act`, `task.show`, `task.run`, `terminal.switch`, `agent.progress`, `setup.check`, `setup.skills`, `workspaces.list` and `workspaces.open` handlers, `agent.status.changed`, `workspace.removed` and `workspace.changed` listeners, status bar updates and `open-panel` command. |
+| `src/worker.ts` | `board.current`, `board.create`, `board.watch`, `board.act`, `task.show`, `task.run`, `terminal.switch`, `agent.progress`, `setup.check`, `setup.skills`, `workspaces.list`, `workspaces.open` and `workspaces.prune` handlers, `agent.status.changed`, `workspace.removed` and `workspace.changed` listeners, status bar updates and `open-panel` command. |
 | `src/agent-events.ts` | Matches `agent.status.changed` and `workspace.removed` to launched runs by worktree path, drops repeats and classifies progress hints (pure). |
 | `src/agent-progress.ts` | Formats agent progress hints, matches them to `doing` tasks and sequences, and derives Attention filter ids (pure). |
 | `src/agent-progress-panel.tsx` | Board-row hint badge, inspector progress section and terminal switcher (`orca terminal switch`), reading plugin storage and live `agent.progress` posts. |

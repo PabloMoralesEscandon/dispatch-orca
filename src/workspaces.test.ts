@@ -4,9 +4,10 @@
 import { assert, test } from 'orca/testing'
 import type { TrackedRun } from './agent-events.ts'
 import { ORCA_WORKTREES_MIXED, WORKSPACE_LIST_MIXED, WS_REPO_ID } from './fixtures-workspaces.ts'
-import type { DispatchWorkspace, OrcaWorktree, UnmatchedWorktree, WorkspaceEntry } from './protocol.ts'
+import type { DispatchWorkspace, OrcaWorktree, PruneItemOutcome, TaskView, UnmatchedWorktree, WorkspaceEntry } from './protocol.ts'
 import {
   boardTaskIndex,
+  classifyPruneEntry,
   externalWorktreeSelector,
   inferWorktreeTaskIds,
   matchTrackedRunForWorktree,
@@ -16,11 +17,17 @@ import {
   parseDispatchWorkspace,
   parseOrcaWorktree,
   parsePorcelainStatus,
+  planPruneDone,
+  pruneButtonTooltip,
+  pruneErrorTitle,
+  pruneOutcomeSummary,
+  skippedDoneSummary,
   sortWorkspaceEntries,
   unmatchedWorktreeOrphan,
   workspaceOpenError,
   workspaceOrphan,
-  workspaceSummary
+  workspaceSummary,
+  workspaceTaskIds
 } from './workspaces.ts'
 
 test('parseDispatchWorkspace reads recorded Dispatch workspace list records and resolves relative paths', () => {
@@ -525,4 +532,263 @@ test('orphanSummarySentence summarizes every breakdown accurately without double
     orphanSummarySentence({ orphans: 3, noWorktree: 2, taskGone: 2 }),
     '2 Dispatch records have no matching worktree and 2 items have tasks no longer on the board (1 has both).'
   )
+})
+
+test('workspaceTaskIds deduplicates primary and sequence task ids', () => {
+  assert.deepEqual(workspaceTaskIds({ taskId: 'DE-01', sequenceTasks: [] }), ['DE-01'])
+  assert.deepEqual(workspaceTaskIds({ taskId: 'DE-01', sequenceTasks: ['DE-01', 'DE-02', 'DE-01'] }), ['DE-01', 'DE-02'])
+  assert.deepEqual(workspaceTaskIds({ taskId: 'DE-01', sequenceTasks: ['DE-02'] }), ['DE-01', 'DE-02'])
+})
+
+test('planPruneDone selects only clean, local, non-main, unshared worktrees whose tasks are all done (WS-04)', () => {
+  const mkTask = (id: string, state: string): TaskView => ({
+    id,
+    title: id,
+    description: '',
+    group: 'DE',
+    state,
+    requiresReview: false,
+    commits: 1,
+    assignedTo: null,
+    startedBy: 'claude',
+    completedBy: state === 'done' ? 'claude' : null,
+    blockedBy: [],
+    issue: null,
+    workspace: null,
+    dependsOn: [],
+    dependents: []
+  })
+  const board = boardTaskIndex({
+    groups: [{ id: 'DE', name: 'Dev', prefix: 'DE', description: '' }],
+    tasks: [
+      mkTask('DE-01', 'done'),
+      mkTask('DE-02', 'done'),
+      mkTask('DE-03', 'doing'),
+      mkTask('DE-04', 'done'),
+      mkTask('DE-05', 'ready'),
+      mkTask('DE-06', 'done'),
+      mkTask('DE-07', 'done'),
+      mkTask('DE-08', 'done'),
+      mkTask('DE-09', 'done'),
+      mkTask('DE-10', 'done'),
+      mkTask('DE-11', 'done'),
+      mkTask('DE-12', 'done'),
+      mkTask('DE-13', 'done'),
+      mkTask('DE-14', 'done'),
+      mkTask('DE-15', 'doing'),
+      mkTask('DE-16', 'done')
+    ]
+  })
+  const mkEntry = (over: {
+    id: string
+    taskState?: string | null
+    state?: string
+    adopted?: boolean
+    sequenceTasks?: string[]
+    hasWt?: boolean
+    isMain?: boolean
+    hostId?: string
+    path?: string
+    status?: WorkspaceEntry['status']
+  }): WorkspaceEntry => {
+    const p = over.path ?? `/work/wt/${over.id}`
+    const wt =
+      over.hasWt === false
+        ? null
+        : parseOrcaWorktree({
+            id: `r::${p}`,
+            repoId: 'r',
+            hostId: over.hostId ?? 'local',
+            path: p,
+            branch: `refs/heads/${over.id}`,
+            displayName: over.id,
+            isMainWorktree: over.isMain === true
+          })
+    return {
+      workspace: parseDispatchWorkspace({
+        id: over.id,
+        task_id: over.id,
+        task_state: over.taskState === undefined ? 'done' : over.taskState,
+        state: over.state ?? 'active',
+        adopted: over.adopted ?? true,
+        sequence_tasks: over.sequenceTasks ?? [],
+        path: p,
+        branch: over.id
+      })!,
+      worktree: wt,
+      matchedBy: wt ? 'external-id' : null,
+      branch: over.id,
+      path: p,
+      status: over.status ?? { exists: true, dirty: false, dirtyFiles: 0 }
+    }
+  }
+
+  const entries: WorkspaceEntry[] = [
+    // Eligible: done, clean, local Orca worktree
+    mkEntry({ id: 'DE-01' }),
+    // Skipped done: dirty worktree
+    mkEntry({ id: 'DE-02', status: { exists: true, dirty: true, dirtyFiles: 2 } }),
+    // Active doing: not eligible and not in skippedDone
+    mkEntry({ id: 'DE-03', taskState: 'doing' }),
+    // Skipped done: sequence workspace with unfinished later task DE-05
+    mkEntry({ id: 'DE-04', sequenceTasks: ['DE-04', 'DE-05'] }),
+    // Eligible: sequence workspace where ALL tasks (DE-06, DE-07) are done
+    mkEntry({ id: 'DE-06', sequenceTasks: ['DE-06', 'DE-07'] }),
+    // Skipped done: missing on disk
+    mkEntry({ id: 'DE-08', hasWt: false, status: { exists: false, dirty: null, dirtyFiles: null } }),
+    // Skipped done: git status unknown
+    mkEntry({ id: 'DE-09', status: { exists: true, dirty: null, dirtyFiles: null } }),
+    // Skipped done: remote host
+    mkEntry({ id: 'DE-10', hostId: 'ssh:devbox', status: { exists: null, dirty: null, dirtyFiles: null } }),
+    // Skipped done: main worktree
+    mkEntry({ id: 'DE-11', isMain: true }),
+    // Skipped done: adopted workspace not in Orca
+    mkEntry({ id: 'DE-12', adopted: true, hasWt: false }),
+    // Eligible: Dispatch-created (adopted: false) clean local worktree not in Orca
+    mkEntry({ id: 'DE-13', adopted: false, hasWt: false }),
+    // Skipped done: shares worktree path (via symlink) with active doing task DE-15
+    mkEntry({ id: 'DE-14', path: '/var/shared/wt' }),
+    mkEntry({ id: 'DE-15', taskState: 'doing', path: '/private/var/shared/wt' }),
+    // Already removed record: ignored
+    mkEntry({ id: 'DE-16', state: 'removed' }),
+    // Orphan deleted task: never eligible and not in skippedDone
+    mkEntry({ id: 'ZZ-99', taskState: null })
+  ]
+
+  const norm = (p: string) => p.replace(/^\/var\//, '/private/var/')
+  const plan = planPruneDone({ entries, orcaTruncated: false }, board, { normalize: norm })
+
+  assert.deepEqual(
+    plan.candidates.map((c) => ({ id: c.entry.workspace.id, mode: c.mode })),
+    [
+      { id: 'DE-01', mode: 'orca' },
+      { id: 'DE-06', mode: 'orca' },
+      { id: 'DE-13', mode: 'dispatch' }
+    ]
+  )
+  assert.deepEqual(
+    plan.skippedDone.map((s) => ({ id: s.entry.workspace.id, reason: s.reason })),
+    [
+      { id: 'DE-02', reason: 'dirty-worktree' },
+      { id: 'DE-04', reason: 'task-not-done' },
+      { id: 'DE-08', reason: 'missing-worktree' },
+      { id: 'DE-09', reason: 'status-unknown' },
+      { id: 'DE-10', reason: 'remote-worktree' },
+      { id: 'DE-11', reason: 'main-worktree' },
+      { id: 'DE-12', reason: 'not-in-orca' },
+      { id: 'DE-14', reason: 'shared-worktree' }
+    ]
+  )
+
+  // Under orcaTruncated, even non-adopted unmatched worktree DE-13 is kept safe.
+  const truncatedPlan = planPruneDone({ entries: [mkEntry({ id: 'DE-13', adopted: false, hasWt: false })], orcaTruncated: true }, board)
+  assert.equal(truncatedPlan.candidates.length, 0)
+  assert.equal(truncatedPlan.skippedDone[0]?.reason, 'not-in-orca')
+
+  // Contradiction between ws.taskState ('done') and board state ('doing') blocks pruning.
+  const staleWs = mkEntry({ id: 'DE-03', taskState: 'done' })
+  const staleDecision = classifyPruneEntry(staleWs, board)
+  assert.equal(staleDecision.eligible, false)
+  if (!staleDecision.eligible) {
+    assert.equal(staleDecision.reason, 'task-not-done')
+    assert.equal(staleDecision.primaryDone, false)
+  }
+
+  // Strict worker mode (requireAllTasksOnBoard) rejects a done task absent from the fresh board.
+  const unlisted = mkEntry({ id: 'DE-77', taskState: 'done' })
+  assert.equal(classifyPruneEntry(unlisted, board, { requireAllTasksOnBoard: false }).eligible, true)
+  assert.equal(classifyPruneEntry(unlisted, board, { requireAllTasksOnBoard: true }).eligible, false)
+})
+
+test('prune tooltip, skipped summary, outcome summary and error titles cover every state (WS-04)', () => {
+  const emptyPlan = { candidates: [], skippedDone: [] }
+  assert.equal(pruneButtonTooltip(emptyPlan), 'No clean worktrees whose tasks are done')
+  assert.equal(pruneButtonTooltip(emptyPlan, 'Actions blocked'), 'Actions blocked')
+
+  const dummyEntry: WorkspaceEntry = {
+    workspace: parseDispatchWorkspace({ id: 'DE-01', task_id: 'DE-01', task_state: 'done', path: '/w/1', branch: 'b' })!,
+    worktree: null,
+    matchedBy: null,
+    branch: 'b',
+    path: '/w/1',
+    status: { exists: true, dirty: true, dirtyFiles: 1 }
+  }
+  assert.equal(
+    pruneButtonTooltip({ candidates: [{ entry: dummyEntry, mode: 'orca', label: 'b' }], skippedDone: [] }),
+    'Remove 1 clean worktree whose task is done (asks for confirmation)'
+  )
+  assert.equal(
+    pruneButtonTooltip({
+      candidates: [],
+      skippedDone: [
+        { entry: dummyEntry, reason: 'dirty-worktree', message: 'dirty' },
+        { entry: dummyEntry, reason: 'missing-worktree', message: 'missing' }
+      ]
+    }),
+    'No clean done worktrees to prune (1 dirty, 1 missing on disk)'
+  )
+
+  assert.equal(skippedDoneSummary([]), '')
+  assert.equal(
+    skippedDoneSummary([
+      { taskId: 'DE-02', reason: 'dirty-worktree' },
+      { taskId: 'DE-05', reason: 'missing-worktree' }
+    ]),
+    'Leaving 2 done workspaces untouched: DE-02 (dirty), DE-05 (missing on disk).'
+  )
+  assert.equal(
+    skippedDoneSummary(
+      [
+        { taskId: 'DE-01', reason: 'dirty-worktree' },
+        { taskId: 'DE-02', reason: 'dirty-worktree' },
+        { taskId: 'DE-03', reason: 'dirty-worktree' }
+      ],
+      2
+    ),
+    'Leaving 3 done workspaces untouched: DE-01 (dirty), DE-02 (dirty), +1 more.'
+  )
+
+  const item = (over: Partial<PruneItemOutcome>): PruneItemOutcome => ({
+    workspaceId: 'DE-01',
+    taskId: 'DE-01',
+    label: 'claude-DE-01',
+    path: '/w/1',
+    branch: 'claude-DE-01',
+    status: 'pruned',
+    reason: null,
+    code: null,
+    ...over
+  })
+
+  const ok = pruneOutcomeSummary([item({ taskId: 'DE-01' }), item({ workspaceId: 'DE-02', taskId: 'DE-02' })])
+  assert.equal(ok.tone, 'success')
+  assert.equal(ok.title, 'Pruned 2 done workspaces')
+  assert.ok(ok.message.includes('DE-01, DE-02'))
+
+  const allSkipped = pruneOutcomeSummary([item({ status: 'skipped', code: 'dirty-worktree', reason: 'dirty' })])
+  assert.equal(allSkipped.tone, 'warning')
+  assert.equal(allSkipped.title, 'Skipped 1 workspace')
+
+  const partial = pruneOutcomeSummary([
+    item({ taskId: 'DE-01', status: 'pruned' }),
+    item({ workspaceId: 'DE-02', taskId: 'DE-02', status: 'skipped', code: 'dirty-worktree', reason: 'dirty' })
+  ])
+  assert.equal(partial.tone, 'warning')
+  assert.equal(partial.title, 'Pruned 1 workspace, skipped 1')
+
+  const warned = pruneOutcomeSummary([item({ taskId: 'DE-01', status: 'pruned', warning: 'Orca warning' })])
+  assert.equal(warned.tone, 'warning')
+  assert.equal(warned.title, 'Pruned 1 workspace with 1 warning')
+
+  const failed = pruneOutcomeSummary([
+    item({ taskId: 'DE-01', status: 'pruned' }),
+    item({ workspaceId: 'DE-02', taskId: 'DE-02', status: 'failed', code: 'orca_failed', reason: 'boom' })
+  ])
+  assert.equal(failed.tone, 'danger')
+  assert.equal(failed.title, 'Pruned 1 workspace, 1 failure')
+
+  assert.equal(pruneErrorTitle('json_unsupported'), 'This dispatch cannot prune workspaces from the panel')
+  assert.equal(pruneErrorTitle('busy'), 'Board is busy')
+  assert.equal(pruneErrorTitle('board_mismatch'), 'Board is for another repo')
+  assert.equal(pruneErrorTitle('other'), 'Could not prune workspaces')
 })

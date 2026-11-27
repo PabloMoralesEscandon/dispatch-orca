@@ -418,7 +418,7 @@ export default defineCheck(withSetup({
       'task.show': () => ({ ok: true, task: RUN_CHAIN, stamp: 'stamp-1' })
     }
   },
-  /** Workspaces tab (WS-01, WS-02): Dispatch workspaces paired with Orca worktrees, dirty/clean/missing states, Open buttons and other worktrees. */
+  /** Workspaces tab (WS-01, WS-02, WS-04): Dispatch workspaces paired with Orca worktrees, dirty/clean/missing states, Open buttons, Prune done and other worktrees. */
   workspaces: {
     events: focused,
     persisted: { plugin: { boardTab: 'workspaces' } },

@@ -1,14 +1,29 @@
-// Panel tests for the Workspaces tab (WS-01, WS-02, DO-09): tab switching, lazy loading, rendering
-// branch, task state, dirty and exists indicators, other Orca worktrees, opening workspaces via
-// `workspaces.open`, opening a task inspector, empty/error/truncated states, and refreshing on
-// board or Orca workspace events.
+// Panel tests for the Workspaces tab (WS-01, WS-02, WS-03, WS-04, DO-09): tab switching, lazy
+// loading, rendering branch, task state, dirty and exists indicators, other Orca worktrees,
+// opening workspaces via `workspaces.open`, orphan flags, safe "Prune done" confirmation and
+// outcomes, opening a task inspector, empty/error/truncated states, and refreshing on board or
+// Orca workspace events.
 import { afterEach, assert, hostError, mockHost, mount, test, type TestPanel } from 'orca/testing'
 import * as panel from './panel'
 import { parseTaskDetail } from './board.ts'
 import { LIST_RICH, SHOW_RICH, STATUS_RICH } from './fixtures-actions.ts'
 import { recordedBoard } from './fixtures.ts'
+import { recordedDispatch, recordedReport } from './fixtures-setup-report.ts'
 import { ORCA_WORKTREES_MIXED, WORKSPACE_LIST_MIXED, WS_REPO_ID } from './fixtures-workspaces.ts'
-import type { BoardData, BoardView, DispatchWorkspace, OrcaWorktree, TaskDetail, WorkspaceEntry, WorkspaceOpenAnswer, WorkspacesAnswer, WorkspacesData } from './protocol.ts'
+import type {
+  BoardData,
+  BoardView,
+  DispatchWorkspace,
+  OrcaWorktree,
+  SetupReport,
+  TaskDetail,
+  WorkspaceEntry,
+  WorkspaceOpenAnswer,
+  WorkspacesAnswer,
+  WorkspacesData,
+  WorkspacesPruneAnswer,
+  WorkspacesPruneRequest
+} from './protocol.ts'
 import { pairWorkspaces, parseDispatchWorkspace, parseOrcaWorktree, sortWorkspaceEntries } from './workspaces.ts'
 
 let view: TestPanel | undefined
@@ -63,23 +78,29 @@ async function mountBoard(
   {
     persisted,
     board = BOARD,
-    openAnswer
+    openAnswer,
+    pruneAnswer,
+    setupReport
   }: {
     persisted?: Record<string, unknown>
     board?: BoardData
     openAnswer?: (input: { workspaceId: string }) => WorkspaceOpenAnswer | Promise<WorkspaceOpenAnswer>
+    pruneAnswer?: (input: WorkspacesPruneRequest) => WorkspacesPruneAnswer | Promise<WorkspacesPruneAnswer>
+    setupReport?: SetupReport
   } = {}
 ) {
   let wsCalls = 0
   let boardCalls = 0
   let showCalls = 0
   const openedIds: string[] = []
+  const pruneCalls: WorkspacesPruneRequest[] = []
   const host = mockHost({
     requests: {
       'board.current': () => {
         boardCalls++
         return bound(board)
       },
+      'setup.check': () => setupReport ?? recordedReport(),
       'workspaces.list': () => {
         wsCalls++
         return wsAnswer()
@@ -87,6 +108,12 @@ async function mountBoard(
       'workspaces.open': (input) => {
         openedIds.push(input.workspaceId)
         return openAnswer ? openAnswer(input) : { ok: true }
+      },
+      'workspaces.prune': (input) => {
+        pruneCalls.push(input)
+        return pruneAnswer
+          ? pruneAnswer(input)
+          : { ok: true, result: { dir: input.dir, repoId: input.repoId, items: [], workspaces: null, board: null } }
       },
       'task.show': () => {
         showCalls++
@@ -100,7 +127,8 @@ async function mountBoard(
     wsCalls: () => wsCalls,
     boardCalls: () => boardCalls,
     showCalls: () => showCalls,
-    openedIds: () => [...openedIds]
+    openedIds: () => [...openedIds],
+    pruneCalls: () => [...pruneCalls]
   }
 }
 
@@ -583,6 +611,339 @@ test('Workspaces suppresses no-orca-worktree orphans when Orca truncates its wor
   assert.ok(shows('1 orphan found'))
   assert.ok(rowText('DE-05').includes('orphan · no worktree'))
   assert.equal(rowText('DO-01').includes('orphan'), false)
+  assert.deepEqual(view?.errors, [])
+  assert.deepEqual(view?.warnings, [])
+  assert.deepEqual(view?.refusals, [])
+})
+
+test('Prune done asks for confirmation, pins clean done workspaces, disables Open while pruning, and updates on success (WS-04)', async () => {
+  // Board with clean done DE-01, clean done sequence DE-04 -> DE-06, dirty done DE-07,
+  // incomplete sequence DE-08 -> DE-09 (DE-09 doing), and active DE-02.
+  const pruneBoard: BoardData = {
+    ...BOARD,
+    tasks: [
+      { ...BOARD.tasks[0], id: 'DE-01', title: 'Done one', state: 'done' },
+      { ...BOARD.tasks[1], id: 'DE-02', title: 'Active task', state: 'doing' },
+      { ...BOARD.tasks[0], id: 'DE-04', title: 'Seq done A', state: 'done' },
+      { ...BOARD.tasks[0], id: 'DE-06', title: 'Seq done B', state: 'done' },
+      { ...BOARD.tasks[0], id: 'DE-07', title: 'Dirty done', state: 'done' },
+      { ...BOARD.tasks[0], id: 'DE-08', title: 'Seq partial A', state: 'done' },
+      { ...BOARD.tasks[1], id: 'DE-09', title: 'Seq partial B', state: 'doing' }
+    ]
+  }
+  const mkEntry = (id: string, taskState: string, status: WorkspaceEntry['status'], sequenceTasks: string[] = []): WorkspaceEntry => {
+    const p = `/work/wt/claude-${id}`
+    return {
+      workspace: parseDispatchWorkspace({
+        id,
+        task_id: id,
+        task_state: taskState,
+        actor: 'claude',
+        path: p,
+        branch: `claude-${id}`,
+        sequence_tasks: sequenceTasks,
+        adopted: true,
+        external_id: `orca:${WS_REPO_ID}::${p}`
+      })!,
+      worktree: parseOrcaWorktree({
+        id: `${WS_REPO_ID}::${p}`,
+        repoId: WS_REPO_ID,
+        hostId: 'local',
+        path: p,
+        branch: `refs/heads/claude-${id}`,
+        displayName: `claude-${id}`
+      })!,
+      matchedBy: 'external-id',
+      branch: `claude-${id}`,
+      path: p,
+      status
+    }
+  }
+  const initialData: WorkspacesData = {
+    dir: DIR,
+    repoId: WS_REPO_ID,
+    entries: [
+      mkEntry('DE-02', 'doing', { exists: true, dirty: false, dirtyFiles: 0 }),
+      mkEntry('DE-01', 'done', { exists: true, dirty: false, dirtyFiles: 0 }),
+      mkEntry('DE-04', 'done', { exists: true, dirty: false, dirtyFiles: 0 }, ['DE-04', 'DE-06']),
+      mkEntry('DE-07', 'done', { exists: true, dirty: true, dirtyFiles: 3 }),
+      mkEntry('DE-08', 'done', { exists: true, dirty: false, dirtyFiles: 0 }, ['DE-08', 'DE-09'])
+    ],
+    otherWorktrees: [
+      {
+        worktree: parseOrcaWorktree({
+          id: `${WS_REPO_ID}::/work/wt/manual-spike`,
+          repoId: WS_REPO_ID,
+          hostId: 'local',
+          path: '/work/wt/manual-spike',
+          branch: 'refs/heads/manual-spike',
+          displayName: 'manual-spike'
+        })!,
+        status: { exists: true, dirty: false, dirtyFiles: 0 }
+      }
+    ],
+    orcaTruncated: false,
+    stamp: 'stamp-1'
+  }
+  const afterData: WorkspacesData = {
+    ...initialData,
+    entries: initialData.entries.filter((e) => e.workspace.id !== 'DE-01' && e.workspace.id !== 'DE-04'),
+    stamp: 'stamp-2'
+  }
+  const pending: { resolve: ((a: WorkspacesPruneAnswer) => void) | null } = { resolve: null }
+
+  const counts = await mountBoard(() => ({ ok: true, data: initialData }), {
+    persisted: { boardTab: 'workspaces' },
+    board: pruneBoard,
+    pruneAnswer: () =>
+      new Promise<WorkspacesPruneAnswer>((resolve) => {
+        pending.resolve = resolve
+      })
+  })
+
+  // Only DE-01 and DE-04 (completed sequence) are prunable.
+  const pruneBtn = view?.find({ type: 'Button', text: 'Prune done (2)' })
+  assert.ok(pruneBtn)
+  assert.equal(pruneBtn?.disabled, false)
+  assert.equal(counts.pruneCalls().length, 0)
+
+  // Clicking Prune done opens confirmation without calling the worker yet.
+  await view?.press(pruneBtn!)
+  assert.equal(counts.pruneCalls().length, 0, 'never prunes without confirmation')
+  assert.ok(shows('Prune 2 done workspaces?'))
+  assert.ok(shows('DE-04 → DE-06'))
+  assert.ok(shows('Leaving 2 done workspaces untouched: DE-07 (dirty), DE-08 (sequence not done).'))
+  assert.ok(showsPart('Local git branches are kept'))
+
+  // Cancel closes confirmation without calling workspaces.prune.
+  await view?.press({ type: 'Button', text: 'Cancel' })
+  assert.equal(shows('Prune 2 done workspaces?'), false)
+  assert.equal(counts.pruneCalls().length, 0)
+
+  // Re-open confirmation and press Confirm.
+  await view?.press({ type: 'Button', text: 'Prune done (2)' })
+  const confirmPress = view!.press({ type: 'Button', text: 'Prune 2 workspaces' })
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal(counts.pruneCalls().length, 1)
+  assert.deepEqual(counts.pruneCalls()[0], { dir: DIR, repoId: WS_REPO_ID, workspaceIds: ['DE-01', 'DE-04'] })
+  assert.ok(view?.find({ type: 'Button', text: 'Pruning…' })?.disabled, 'confirm button shows Pruning… while in flight')
+  assert.equal(
+    view?.findAll({ type: 'Button', text: 'Open' }).every((b) => b.disabled),
+    true,
+    'Open buttons are disabled while pruning'
+  )
+
+  pending.resolve?.({
+    ok: true,
+    result: {
+      dir: DIR,
+      repoId: WS_REPO_ID,
+      items: [
+        { workspaceId: 'DE-01', taskId: 'DE-01', label: 'claude-DE-01', path: '/work/wt/claude-DE-01', branch: 'claude-DE-01', status: 'pruned', reason: null, code: null },
+        { workspaceId: 'DE-04', taskId: 'DE-04', label: 'claude-DE-04', path: '/work/wt/claude-DE-04', branch: 'claude-DE-04', status: 'pruned', reason: null, code: null }
+      ],
+      workspaces: afterData,
+      board: { ...pruneBoard, stamp: 'stamp-2' }
+    }
+  })
+  await confirmPress
+
+  // Confirmation closes, fresh list replaces rows immediately without extra workspaces.list, success callout shows.
+  assert.equal(shows('Prune 2 done workspaces?'), false)
+  assert.equal(counts.wsCalls(), 1, 'uses workspaces returned by prune without an extra workspaces.list')
+  assert.ok(shows('Pruned 2 done workspaces'))
+  assert.ok(shows('Removed DE-01, DE-04. Local git branches were kept.'))
+  assert.ok(shows('3 workspaces'))
+  assert.equal(view?.find({ type: 'Button', text: 'Prune done' })?.disabled, true, 'Prune done disabled once none remain clean')
+
+  // Background workspace.removed event from Orca preserves the unread prune outcome; Dismiss clears it.
+  await view?.emit('workspace.removed', { workspaceId: `${WS_REPO_ID}::/work/wt/claude-DE-01`, kind: 'worktree', path: '/work/wt/claude-DE-01' })
+  assert.ok(shows('Pruned 2 done workspaces'), 'background refresh preserves prune result callout')
+  await view?.press({ type: 'Button', text: 'Dismiss' })
+  assert.equal(shows('Pruned 2 done workspaces'), false)
+
+  assert.deepEqual(view?.errors, [])
+  assert.deepEqual(view?.warnings, [])
+  assert.deepEqual(view?.refusals, [])
+})
+
+test('Prune done disables cleanly when none are prunable or actions are blocked, and renders empty-state, skipped and failed outcomes (WS-04)', async () => {
+  // Default sampleData has DE-04 (git status unknown) and DE-05 (missing): Prune done is disabled with explanation.
+  await mountBoard(() => ({ ok: true, data: sampleData() }), { persisted: { boardTab: 'workspaces' } })
+  const disabledBtn = view?.find({ type: 'Button', text: 'Prune done' })
+  assert.ok(disabledBtn)
+  assert.equal(disabledBtn?.disabled, true)
+  assert.equal(disabledBtn?.props.tooltip, 'No clean done worktrees to prune (1 missing on disk, 1 git status unknown)')
+  await view?.unmount()
+
+  // Single clean done workspace: pruning it empties the list yet still displays the Pruned outcome above EmptyState.
+  const singleEntry: WorkspaceEntry = {
+    workspace: parseDispatchWorkspace({
+      id: 'DE-01',
+      task_id: 'DE-01',
+      task_state: 'done',
+      actor: 'claude',
+      path: '/work/wt/claude-DE-01',
+      branch: 'claude-DE-01',
+      adopted: true,
+      external_id: `orca:${WS_REPO_ID}::/work/wt/claude-DE-01`
+    })!,
+    worktree: parseOrcaWorktree({
+      id: `${WS_REPO_ID}::/work/wt/claude-DE-01`,
+      repoId: WS_REPO_ID,
+      hostId: 'local',
+      path: '/work/wt/claude-DE-01',
+      branch: 'refs/heads/claude-DE-01',
+      displayName: 'claude-DE-01'
+    })!,
+    matchedBy: 'external-id',
+    branch: 'claude-DE-01',
+    path: '/work/wt/claude-DE-01',
+    status: { exists: true, dirty: false, dirtyFiles: 0 }
+  }
+  const singleData: WorkspacesData = {
+    dir: DIR,
+    repoId: WS_REPO_ID,
+    entries: [singleEntry],
+    otherWorktrees: [],
+    orcaTruncated: false,
+    stamp: 'stamp-1'
+  }
+  const emptyAfter: WorkspacesData = { ...singleData, entries: [], stamp: 'stamp-2' }
+
+  let mode: 'skip' | 'mixed-fail' | 'error' | 'empty' = 'skip'
+  const counts = await mountBoard(() => ({ ok: true, data: singleData }), {
+    persisted: { boardTab: 'workspaces' },
+    pruneAnswer: () => {
+      if (mode === 'skip') {
+        return {
+          ok: true,
+          result: {
+            dir: DIR,
+            repoId: WS_REPO_ID,
+            items: [
+              {
+                workspaceId: 'DE-01',
+                taskId: 'DE-01',
+                label: 'claude-DE-01',
+                path: '/work/wt/claude-DE-01',
+                branch: 'claude-DE-01',
+                status: 'skipped',
+                code: 'dirty-worktree',
+                reason: 'Worktree has uncommitted changes (1 change).'
+              }
+            ],
+            workspaces: singleData,
+            board: null
+          }
+        }
+      }
+      if (mode === 'mixed-fail') {
+        return {
+          ok: true,
+          result: {
+            dir: DIR,
+            repoId: WS_REPO_ID,
+            items: [
+              {
+                workspaceId: 'DE-01',
+                taskId: 'DE-01',
+                label: 'claude-DE-01',
+                path: '/work/wt/claude-DE-01',
+                branch: 'claude-DE-01',
+                status: 'pruned',
+                reason: null,
+                code: null,
+                warning: 'Orca session cleanup reported a warning.'
+              },
+              {
+                workspaceId: 'DE-02',
+                taskId: 'DE-02',
+                label: 'claude-DE-02',
+                path: '/work/wt/claude-DE-02',
+                branch: 'claude-DE-02',
+                status: 'failed',
+                code: 'runtime_error',
+                reason: 'Failed to delete worktree',
+                command: 'orca worktree rm --worktree id:r::/w --json'
+              }
+            ],
+            workspaces: singleData,
+            board: null
+          }
+        }
+      }
+      if (mode === 'error') {
+        throw hostError('timeout', 'Worker timed out while pruning')
+      }
+      return {
+        ok: true,
+        result: {
+          dir: DIR,
+          repoId: WS_REPO_ID,
+          items: [
+            {
+              workspaceId: 'DE-01',
+              taskId: 'DE-01',
+              label: 'claude-DE-01',
+              path: '/work/wt/claude-DE-01',
+              branch: 'claude-DE-01',
+              status: 'pruned',
+              reason: null,
+              code: null
+            }
+          ],
+          workspaces: emptyAfter,
+          board: null
+        }
+      }
+    }
+  })
+
+  // Skipped outcome (became dirty before removal).
+  await view?.press({ type: 'Button', text: 'Prune done (1)' })
+  await view?.press({ type: 'Button', text: 'Prune 1 workspace' })
+  assert.ok(shows('Skipped 1 workspace'))
+  assert.ok(shows('Worktree has uncommitted changes (1 change).'))
+
+  // Mixed warning + per-item failure shows both noteworthy rows and the failing command/code.
+  mode = 'mixed-fail'
+  await view?.press({ type: 'Button', text: 'Prune done (1)' })
+  await view?.press({ type: 'Button', text: 'Prune 1 workspace' })
+  assert.ok(shows('Pruned 1 workspace, 1 failure'))
+  assert.ok(shows('Orca session cleanup reported a warning.'))
+  assert.ok(shows('Failed to delete worktree'))
+  assert.ok(shows('orca worktree rm --worktree id:r::/w --json · runtime_error'))
+
+  // Rejected timeout request explains background work and offers Refresh workspaces.
+  mode = 'error'
+  await view?.press({ type: 'Button', text: 'Prune done (1)' })
+  await view?.press({ type: 'Button', text: 'Prune 1 workspace' })
+  assert.ok(shows('Could not prune workspaces'))
+  assert.ok(showsPart('Worker timed out while pruning'))
+  assert.ok(showsPart('refresh Workspaces'))
+  const wsBefore = counts.wsCalls()
+  await view?.press({ type: 'Button', text: 'Refresh workspaces' })
+  assert.equal(counts.wsCalls(), wsBefore + 1, 'Refresh workspaces button in prune error callout reloads workspaces')
+  assert.equal(shows('Could not prune workspaces'), false)
+
+  // Pruning the last workspace still renders Pruned callout alongside EmptyState.
+  mode = 'empty'
+  await view?.press({ type: 'Button', text: 'Prune done (1)' })
+  await view?.press({ type: 'Button', text: 'Prune 1 workspace' })
+  assert.ok(shows('Pruned 1 done workspace'))
+  assert.ok(shows('No workspaces yet'))
+  await view?.unmount()
+
+  // Setup actions gate (old Dispatch without JSON mutations) disables Prune done and shows BlockedNote.
+  await mountBoard(() => ({ ok: true, data: singleData }), {
+    persisted: { boardTab: 'workspaces' },
+    setupReport: recordedReport({ dispatch: recordedDispatch('issue_links') })
+  })
+  const blockedBtn = view?.find({ type: 'Button', text: 'Prune done (1)' })
+  assert.ok(blockedBtn)
+  assert.equal(blockedBtn?.disabled, true)
+  assert.ok(showsPart('JSON mutation results'))
   assert.deepEqual(view?.errors, [])
   assert.deepEqual(view?.warnings, [])
   assert.deepEqual(view?.refusals, [])

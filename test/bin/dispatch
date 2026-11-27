@@ -29,6 +29,9 @@ case "$cmd" in
   doctor) key=doctor; [ "$json" = yes ] && key=doctor_--json ;;
   *) key="$1" ;;
 esac
+if [ "$key" = "workspace_remove" ] && [ -n "${3:-}" ] && [ -f "answer-${key}_$3.code" ]; then
+  key="${key}_$3"
+fi
 # The Setup probes run in a fresh temp directory: probeAnswers() writes theirs to <root>/probe-answers,
 # used in a directory with no board and no answer of its own.
 ans=.
