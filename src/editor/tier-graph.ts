@@ -202,6 +202,7 @@ function drawNode(
     selectedId?: string | null
     matchedIds?: ReadonlySet<string>
     controlledHover: boolean
+    pointerHover: string | null
     onSelectTask?: (id: string) => void
     onHoverTask?: (id: string | null) => void
   }
@@ -265,9 +266,13 @@ function drawNode(
         mouseleave: () => {
           if (!opts.controlledHover) {
             const cur = read(hoveredTask)
-            if (cur && cur.dir === dir && cur.id === node.id) set(hoveredTask, null)
+            if (cur && cur.dir === dir && cur.id === node.id) {
+              set(hoveredTask, null)
+              opts.onHoverTask?.(null)
+            }
+          } else if (opts.pointerHover === node.id) {
+            opts.onHoverTask?.(null)
           }
-          opts.onHoverTask?.(null)
         },
         focus: () => {
           set(focusedTask, { dir, id: node.id })
@@ -289,7 +294,7 @@ function summaryText(layout: GraphLayout, highlight: GraphHighlight | null, matc
     return `${highlight.activeId} · ${plural(highlight.dependencies.size, 'dependency', 'dependencies')} · ${plural(highlight.dependents.size, 'dependent')}`
   }
   const parts = [
-    plural(layout.tierCount, 'tier'),
+    ...(layout.tierCount > 0 ? [plural(layout.tierCount, 'tier')] : []),
     ...(layout.hasCycles ? ['cycle lane'] : []),
     plural(layout.nodes.length, 'task'),
     plural(layout.edges.length, 'dependency', 'dependencies')
@@ -383,7 +388,7 @@ export function TierGraph(props: TierGraphProps): OElement {
             'div',
             { class: 'tg-nodes' },
             layout.nodes.map((node) =>
-              drawNode(board.dir, node, highlight, { selectedId, matchedIds, controlledHover, onSelectTask, onHoverTask })
+              drawNode(board.dir, node, highlight, { selectedId, matchedIds, controlledHover, pointerHover, onSelectTask, onHoverTask })
             )
           )
         ],

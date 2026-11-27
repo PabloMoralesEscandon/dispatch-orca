@@ -232,19 +232,54 @@ test('hovering a task highlights its dependencies, dependents and edges, and mov
   const summary = findAll(tree, (n) => hasClass(n, 'tg-summary'))[0]
   assert.equal(textOf([summary]), 'DE-02 · 1 dependency · 1 dependent')
 
-  // Moving straight to DE-04 and then receiving DE-02's stale mouseleave keeps DE-04 hovered.
+  // Moving straight to DE-04 and then receiving DE-02's stale mouseleave keeps DE-04 hovered
+  // and does not emit a spurious onHoverTask(null).
   nodes.get('DE-04')!.on.mouseenter(fakeEvent())
   nodes.get('DE-02')!.on.mouseleave(fakeEvent())
+  assert.deepEqual(hoveredLog, ['DE-02', 'DE-04'])
   tree = drawGraph(props)
   const afterSwitch = new Map(findAll(tree, (n) => hasClass(n, 'tg-node')).map((n) => [n.attrs['data-task-id'], n]))
   assert.ok(hasClass(afterSwitch.get('DE-04')!, 'is-active'))
   assert.ok(hasClass(afterSwitch.get('DE-05')!, 'is-dependent'))
 
-  // Leaving DE-04 clears the highlight.
+  // Leaving DE-04 clears the highlight and reports null once.
   afterSwitch.get('DE-04')!.on.mouseleave(fakeEvent())
+  assert.deepEqual(hoveredLog, ['DE-02', 'DE-04', null])
   tree = drawGraph(props)
   assert.equal(findAll(tree, (n) => hasClass(n, 'is-active')).length, 0)
   assert.equal(findAll(tree, (n) => hasClass(n, 'is-muted')).length, 0)
+
+  // Leaving the canvas while a node is hovered also clears hover cleanly.
+  findAll(tree, (n) => n.attrs['data-task-id'] === 'DE-01')[0].on.mouseenter(fakeEvent())
+  tree = drawGraph(props)
+  const canvas = findAll(tree, (n) => hasClass(n, 'tg-canvas'))[0]
+  canvas.on.mouseleave(fakeEvent())
+  tree = drawGraph(props)
+  assert.equal(findAll(tree, (n) => hasClass(n, 'is-active')).length, 0)
+  assert.deepEqual(hoveredLog, ['DE-02', 'DE-04', null, 'DE-01', null])
+})
+
+test('controlled hoveredId, board switching and all-cycle summary behave cleanly', () => {
+  const b1 = board([task('DE-01'), task('DE-02', { dependsOn: ['DE-01'] })], undefined, '/boards/one')
+  const b2 = board([task('DE-01'), task('DE-02')], undefined, '/boards/two')
+
+  // Controlled hoveredId overrides selectedId; null falls back to selectedId.
+  let tree = drawGraph({ board: b1, hoveredId: 'DE-01', selectedId: 'DE-02' })
+  assert.ok(hasClass(findAll(tree, (n) => n.attrs['data-task-id'] === 'DE-01')[0], 'is-active'))
+  tree = drawGraph({ board: b1, hoveredId: null, selectedId: 'DE-02' })
+  assert.ok(hasClass(findAll(tree, (n) => n.attrs['data-task-id'] === 'DE-02')[0], 'is-active'))
+
+  // Hovering DE-01 on board one does not highlight DE-01 when another board directory is rendered.
+  tree = drawGraph({ board: b1 })
+  findAll(tree, (n) => n.attrs['data-task-id'] === 'DE-01')[0].on.mouseenter(fakeEvent())
+  const treeTwo = drawGraph({ board: b2 })
+  assert.equal(findAll(treeTwo, (n) => hasClass(n, 'is-active')).length, 0)
+
+  // A board where every task is on a cycle omits "0 tiers" from the summary.
+  const onlyCycle = board([task('DE-01', { dependsOn: ['DE-02'] }), task('DE-02', { dependsOn: ['DE-01'] })], undefined, '/boards/cycle')
+  const cycleTree = drawGraph({ board: onlyCycle })
+  const summary = textOf(findAll(cycleTree, (n) => hasClass(n, 'tg-summary')))
+  assert.equal(summary, 'cycle lane · 2 tasks · 2 dependencies')
 })
 
 test('keyboard focus, selectedId and click onSelectTask work cleanly', () => {

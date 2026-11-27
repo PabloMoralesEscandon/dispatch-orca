@@ -354,15 +354,20 @@ function buildEdgePath(
     }
   }
 
-  // Same-column edge (between two tasks in the Cycle lane).
+  // Same-column edge (between two tasks in the Cycle lane). Offset upward and downward edges
+  // differently so a 2-cycle (A <-> B) draws two distinct curves instead of overlapping.
   if (from.col === to.col) {
     const x = from.x + from.width
     const span = Math.abs(to.row - from.row)
-    const arc = Math.min(26 + span * 10, cycleArcPad - 8)
+    const downward = to.row > from.row
+    const baseArc = Math.min(24 + span * 10, cycleArcPad - 12)
+    const arc = downward ? baseArc : baseArc + 14
+    const y1 = from.cy + (downward ? 6 : -6)
+    const y2 = to.cy + (downward ? -6 : 6)
     return {
-      path: `M ${fmt(x)} ${fmt(from.cy)} C ${fmt(x + arc)} ${fmt(from.cy)}, ${fmt(x + arc)} ${fmt(to.cy)}, ${fmt(x + 1)} ${fmt(to.cy)}`,
+      path: `M ${fmt(x)} ${fmt(y1)} C ${fmt(x + arc)} ${fmt(y1)}, ${fmt(x + arc)} ${fmt(y2)}, ${fmt(x + 1)} ${fmt(y2)}`,
       maxX: x + arc + 8,
-      maxY: Math.max(from.cy, to.cy) + 8
+      maxY: Math.max(y1, y2) + 8
     }
   }
 

@@ -247,6 +247,10 @@ test('cycles go into a separate Cycle lane with warnings, and unknown dependenci
   for (const e of layout.edges) {
     assert.ok(e.path.startsWith('M '), `edge ${e.key} has an SVG path`)
   }
+  // Bidirectional cycle edges (T-02 -> T-03 and T-03 -> T-02) use distinct paths instead of overlapping.
+  const fwd = cycleEdges.find((e) => e.from === 'T-02' && e.to === 'T-03')!
+  const rev = cycleEdges.find((e) => e.from === 'T-03' && e.to === 'T-02')!
+  assert.notEqual(fwd.path, rev.path)
 })
 
 test('duplicate task ids keep the first entry, matching computeTiers', () => {
