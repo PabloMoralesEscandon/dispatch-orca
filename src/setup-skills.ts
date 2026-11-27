@@ -1,6 +1,7 @@
 // Setup check of the Dispatch skills (ST-05, issue #21): whether the agent skills Dispatch bundles
 // (Dispatch#21, `dispatch-plan`, `dispatch-work`, `dispatch-board`) reach the agents Run with agent
-// launches (RUN_AGENTS), and whether those copies are older than the binary. It reads
+// launches (SKILL_RUNNERS: the runners `dispatch skills` installs for that Run with agent
+// offered before AG-09), and whether those copies are older than the binary. It reads
 // `dispatch skills list --json` (Dispatch#22); a build from before that command calls it an unknown
 // command.
 //
@@ -21,9 +22,16 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { SUPPORTED_SCHEMA, type DispatchError } from './dispatch.ts'
-import { RUN_AGENTS, type RunAgent } from './run-plan.ts'
 import { expandHome, runProcess } from './run.ts'
 import { isObject, jsonDocument, notRun, type ProbeRun } from './setup-dispatch.ts'
+
+/** The runners whose Dispatch skills the Setup check reports, and Install and Update skills accept. */
+export const SKILL_RUNNERS = ['claude', 'codex'] as const
+export type SkillRunner = (typeof SKILL_RUNNERS)[number]
+
+export function isSkillRunner(v: unknown): v is SkillRunner {
+  return typeof v === 'string' && (SKILL_RUNNERS as readonly string[]).includes(v)
+}
 
 /** The Dispatch change that added `dispatch skills`, for the "update Dispatch" message. */
 export const SKILLS_DISPATCH_ISSUE = 'PabloMoralesEscandon/Dispatch#22'
@@ -135,7 +143,7 @@ function location(l: unknown, skill: string): SkillLocation | null {
 // ------------------------------------------------------------------------------------- per runner
 
 export type RunnerSkills = {
-  runner: RunAgent
+  runner: SkillRunner
   /** Bundled skills with no global copy for this runner: agents in worktrees do not get them. */
   missing: string[]
   /** The part of `missing` that has a copy in the board only. */
@@ -154,7 +162,7 @@ export type RunnerSkills = {
  * newer: any copy Dispatch found there loads.
  */
 export function runnerSkills(c: Extract<SkillsCheck, { status: 'checked' }>): RunnerSkills[] {
-  return RUN_AGENTS.map((runner) => {
+  return SKILL_RUNNERS.map((runner) => {
     const mine = c.locations.filter((l) => l.runner === runner && l.status !== 'missing')
     const global = mine.filter((l) => l.scope === 'global')
     const missing = c.skills.filter((s) => !global.some((l) => l.skill === s))
@@ -173,7 +181,7 @@ export function runnerSkills(c: Extract<SkillsCheck, { status: 'checked' }>): Ru
 
 export type SkillsAction = 'install' | 'update'
 
-export type SkillsActionOptions = SkillsOptions & { action: SkillsAction; runners: RunAgent[] }
+export type SkillsActionOptions = SkillsOptions & { action: SkillsAction; runners: SkillRunner[] }
 
 /** The outcome of Install skills or Update skills: what changed, and the copies Dispatch kept. */
 export type SkillsActionResult = { ok: boolean; message: string; warnings: string[] }
@@ -207,7 +215,7 @@ export async function runSkillsAction(options: SkillsActionOptions): Promise<Ski
 }
 
 /** Install always goes to the global skills folders, where agents in worktrees load them. */
-export function skillsActionArgv(action: SkillsAction, runner: RunAgent): string[] {
+export function skillsActionArgv(action: SkillsAction, runner: SkillRunner): string[] {
   return ['skills', action, '--json', '--runner', runner, ...(action === 'install' ? ['--global'] : [])]
 }
 

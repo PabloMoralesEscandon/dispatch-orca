@@ -1,22 +1,13 @@
-// The pure parts of "Run with agent" (DO-07, ADR 0010): which agents are offered, the worktree's
+// The pure parts of "Run with agent" (DO-07, ADR 0010): the worktree's
 // name, the `--external` id Dispatch stores, the brief the agent gets, and reading what the orca
 // CLI printed. No Node imports, so the panel and the tests use the same rules as the worker.
 import { issueRef } from './actions.ts'
 import type { IssueLink } from './protocol.ts'
 
 /**
- * The agents offered. Orca 1.4.256 has no command that lists the agent kinds it can launch
- * (`agents.list` is the running agents of the focused workspace; `account list` is accounts), so
- * the list is the two the ticket names. Orca refuses an unknown one with `invalid_argument`.
+ * `claude-DE-01`: the Orca worktree (and, by Orca's default, branch) name for a task's run. `agent`
+ * is the harness id (`orca agent installed`, src/harnesses.ts), which is also the task's actor.
  */
-export const RUN_AGENTS = ['claude', 'codex'] as const
-export type RunAgent = (typeof RUN_AGENTS)[number]
-
-export function isRunAgent(v: unknown): v is RunAgent {
-  return typeof v === 'string' && (RUN_AGENTS as readonly string[]).includes(v)
-}
-
-/** `claude-DE-01`: the Orca worktree (and, by Orca's default, branch) name for a task's run. */
 export function runWorktreeName(agent: string, taskId: string): string {
   return `${agent}-${taskId}`
 }

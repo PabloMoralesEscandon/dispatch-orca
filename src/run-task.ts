@@ -3,7 +3,9 @@
 // issue), so the agent is the worktree's first and only tab (AG-12); `orca reference add`;
 // `dispatch workspace adopt --external orca:<id>`; `dispatch start --actor <agent>`; and only then
 // `orca terminal send --enter --wait-submit` with the brief, so the agent acts on a started task
-// (ADR 0002: never the host's agent.launch, which drops the prompt). Once the brief is typed into a
+// (ADR 0002: never the host's agent.launch, which drops the prompt). The agent is any harness id in
+// the worker's current `orca agent installed` list (AG-09); anything else is refused before Orca or
+// Dispatch is changed. Once the brief is typed into a
 // live agent the run is kept, even when Orca does not confirm a turn started (AG-10). When a step
 // fails before that, or the agent's terminal is gone, what the run did is undone in reverse and the
 // answer says what was undone: the agent's terminal is closed, the task unassigned, the workspace
@@ -23,17 +25,16 @@ import {
   type DispatchOptions
 } from './dispatch.ts'
 import { runOrca, type OrcaError, type OrcaResult } from './orca-cli.ts'
-import type { AgentRun, RollbackStep, RunError, RunRequest, RunStep } from './protocol.ts'
+import { harnessRefusal, isHarnessId } from './harnesses.ts'
+import type { AgentRun, HarnessList, RollbackStep, RunError, RunRequest, RunStep } from './protocol.ts'
 import type { RepoRow } from './resolve.ts'
 import { expandHome, runProcess } from './run.ts'
 import {
   agentBrief,
   externalIdFor,
-  isRunAgent,
   parseBriefSend,
   parseCreatedAgent,
   parseCreatedWorktree,
-  RUN_AGENTS,
   runWorktreeName,
   shellQuote,
   type CreatedWorktree
@@ -47,6 +48,11 @@ export type RunDeps = {
   log: (message: string) => void
   /** Called as each step begins, for the panel's progress line. */
   progress: (step: RunStep) => void
+  /**
+   * The harnesses Orca can launch for `repo` (the worker's `agents.installed` list, cached as the
+   * panel saw it). `agent` must be one of them (AG-09).
+   */
+  harnesses: (repo: RepoRow) => Promise<HarnessList>
   now?: () => number
 }
 
@@ -78,7 +84,8 @@ export async function runTask(req: RunRequest, deps: RunDeps): Promise<RunOutcom
   // --- Check: nothing is created until the request, the task, Dispatch and the repo all hold. ---
   deps.progress('check')
   if (!ID.test(id)) return fail('check', { code: 'invalid_action', message: `Not a valid task id: ${id}` })
-  if (!isRunAgent(agent)) return fail('check', { code: 'invalid_action', message: `Pick one of ${RUN_AGENTS.join(', ')}; not ${agent}.` })
+  // The id is the worktree's name prefix and the task's actor: refuse one that could read as an option first.
+  if (!isHarnessId(agent)) return fail('check', { code: 'invalid_action', message: `Not a valid agent id: ${agent}` })
   const shown = await dispatchShow(id, opts)
   if (!shown.ok) return fail('check', fromDispatch(shown.error))
   const raw = shown.value.tasks[0]
@@ -106,6 +113,9 @@ export async function runTask(req: RunRequest, deps: RunDeps): Promise<RunOutcom
   const boardRepo = path.resolve(dir, shown.value.board.repo_path)
   if (!(await samePath(boardRepo, repo.path)))
     return fail('check', { code: 'board_mismatch', message: `The board records ${boardRepo}, not ${repo.path}: its worktrees could not be adopted.` })
+  const offered = await deps.harnesses(repo)
+  const refusal = harnessRefusal(offered, agent)
+  if (refusal) return fail('check', { code: 'unknown_agent', message: refusal, command: offered.command })
   const plan = worktreeCreateArgs({
     repoId,
     name: runWorktreeName(agent, id),

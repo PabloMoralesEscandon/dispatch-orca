@@ -236,6 +236,8 @@ export function actionErrorTitle(code: string): string {
       return 'The orca CLI was not found'
     case 'adopt_unsupported':
       return 'This dispatch cannot adopt worktrees'
+    case 'unknown_agent':
+      return 'Orca cannot launch that agent here'
     case 'not_a_worktree':
     case 'workspace_conflict':
     case 'workspace_exists':

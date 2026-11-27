@@ -7,9 +7,11 @@ import {
   FALLBACK_HARNESSES,
   HarnessCache,
   harnessListFrom,
+  harnessRefusal,
   isHarnessId,
   isMissingCommand,
   parseInstalledAgents,
+  pickHarness,
   repoWorktreeSelector
 } from './harnesses.ts'
 import { runOrca } from './orca-cli.ts'
@@ -139,4 +141,26 @@ test('the cache keeps one list per key, shares a run in flight, and forgets on f
   assert.equal(runs, 4, 'cleared')
   await assert.rejects(cache.get('boom', async () => Promise.reject(new Error('boom'))))
   assert.equal((await cache.get('boom', run)).listedAt, 5, 'a throw is not kept')
+})
+
+test('AG-09: the picker preselects the board\'s last choice while listed, else Orca\'s default, else the first', async () => {
+  const all = (await listFrom('installed')).harnesses
+  assert.equal(pickHarness(all, 'antigravity')?.id, 'antigravity')
+  assert.equal(pickHarness(all, null)?.id, 'claude')
+  const off = (await listFrom('installed_some_off')).harnesses
+  assert.equal(pickHarness(off, 'antigravity')?.id, 'claude', 'turned off since: back to the default')
+  const noDefault = all.map((h) => ({ ...h, default: false }))
+  assert.equal(pickHarness(noDefault, 'gone')?.id, 'claude', 'no default: the first')
+  assert.equal(pickHarness([], 'claude'), null)
+})
+
+test('AG-09: a run accepts only an id from the current list, and says what it could pick', async () => {
+  const all = await listFrom('installed')
+  assert.equal(harnessRefusal(all, 'cursor'), null)
+  assert.equal(harnessRefusal(all, 'gemini'), 'gemini is not an agent Orca can launch here. Pick one of claude, claude-agent-teams, codex, antigravity, cursor.')
+  assert.equal(harnessRefusal(all, 'Claude'), 'Claude is not an agent Orca can launch here. Pick one of claude, claude-agent-teams, codex, antigravity, cursor.', 'the id, not the display name')
+  const fallback = await listFrom('missing_command')
+  assert.equal(harnessRefusal(fallback, 'codex'), null)
+  assert.match(harnessRefusal(fallback, 'antigravity') ?? '', /Pick one of claude, codex\.$/)
+  assert.match(harnessRefusal({ ...all, harnesses: [] }, 'claude') ?? '', /^Orca reports no installed agents that can start, so claude cannot be run\./)
 })

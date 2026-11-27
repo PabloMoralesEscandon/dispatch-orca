@@ -126,7 +126,11 @@ repo's name:
   board row's `#12` badge has an **Open** button that opens the issue. "New task from issue" waits for
   [Dispatch#5](https://github.com/PabloMoralesEscandon/Dispatch/issues/5) and is not offered.
 - **Run with an agent** ([ADR 0010](docs/adr/0010-run-with-agent.md)): on a ready, unassigned task,
-  pick claude or codex and press Run. The worker then:
+  pick an agent and press Run. The picker offers, by display name, the harnesses
+  `orca agent installed` lists for the repo (claude and codex, with the reason, on an Orca older than
+  1.4.263 or when the listing fails), and preselects the one last used on this board while Orca still
+  lists it, else Orca's default. The worker refuses any agent that is not on its current list before
+  it creates anything. The harness id names the worktree and is the task's actor. The worker then:
   - creates an Orca worktree `<agent>-<task>` with the task's issue and the agent as its first and
     only tab (`orca worktree create --agent`), so the workspace opens on the agent, with no empty
     Terminal 1. The agent waits without a prompt;
@@ -178,7 +182,7 @@ the panel, open when a check fails and collapsed when all pass. It checks:
   warnings move to the next check);
 - **Dispatch skills** (Dispatch#21 and #22): from `dispatch skills list --json`, whether
   `dispatch-plan`, `dispatch-work` and `dispatch-board` are installed **globally** (`~/.claude/skills`,
-  `~/.agents/skills`) for the runners Run with agent launches (claude and codex), and whether those
+  `~/.agents/skills`) for claude and codex, and whether those
   copies are older than the binary. Only global copies count. Run with agent starts agents in Orca
   worktrees outside the workflow directory, where the board's own copies (which `dispatch init`
   installs) are not loaded (Dispatch#31). Skills found in the board only get a warning that
