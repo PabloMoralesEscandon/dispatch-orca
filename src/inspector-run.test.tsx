@@ -89,7 +89,16 @@ async function open(
       'board.current': () => bound(BOARD),
       'setup.check': (req: { dir: string | null; repoId?: string | null; force?: boolean }) => {
         setupChecks.push(req)
-        return o.setupReport ? o.setupReport() : recordedReport({ dir: DIR })
+        if (o.setupReport) return o.setupReport()
+        let harnesses: HarnessList | undefined
+        if (o.harnesses) {
+          try {
+            harnesses = o.harnesses({ repoId: req.repoId ?? REPO.id, force: req.force })
+          } catch {
+            harnesses = undefined
+          }
+        }
+        return recordedReport({ dir: DIR, ...(harnesses ? { harnesses } : {}) })
       },
       'task.show': () => ({ ok: true, task, stamp: 'stamp-1' }),
       'task.skills': async (req: { dir: string; agent: string }): Promise<RunnerSkillsCheck> => {
@@ -442,7 +451,7 @@ test('pre-run check: Cancel dismisses the prompt, and switching the picked agent
   // Claude is present: no inline hint in RunForm; switching to codex shows the board-only hint.
   assert.ok(!shows('in the board only; worktrees won’t see them'))
   await view?.select({ label: 'Agent' }, 'codex')
-  assert.ok(shows('Dispatch skills for codex are in the board only; worktrees won’t see them.'))
+  assert.ok(shows('The Dispatch skills for codex are in the board only; worktrees won’t see them.'))
 
   await view?.press({ text: 'Run with Codex' })
   assert.ok(shows('Dispatch skills for codex are in the board only'))
@@ -501,7 +510,7 @@ test('pre-run check: a harness Dispatch manages skills for outside setup.skills 
     ...recordedHarnessList('installed'),
     harnesses: [
       ...recordedHarnessList('installed').harnesses,
-      { id: 'opencode', name: 'OpenCode', isDefault: false, surfaces: ['terminal'] }
+      { id: 'opencode', name: 'OpenCode', default: false }
     ]
   }
   const { runs, skillsChecks, skillActions } = await open(READY, undefined, undefined, {
@@ -542,4 +551,28 @@ test('pre-run check: unsupported dispatch or check error launches with the rules
   assert.deepEqual(errored.runs, [{ dir: DIR, repoId: REPO.id, id: 'DE-01', agent: 'claude' }])
   assert.equal(view?.find({ type: 'Callout', label: 'claude is working on DE-01' })?.props.tone, 'warning')
   assert.ok(shows('Launched with the rules-only brief: could not check Dispatch skills (skills check timed out).'))
+})
+
+test('pre-run check: a thrown setup.skills error clears stale warnings, stays on the prompt and still allows Run anyway', async () => {
+  let attempt = 0
+  const { runs } = await open(READY, undefined, undefined, {
+    skills: ({ agent }) => OUTDATED_GLOBAL(agent),
+    setupSkills: () => {
+      attempt++
+      if (attempt === 1) return { ok: false, message: 'update refused', warnings: ['kept old edited copy'] }
+      throw new Error('worker gone')
+    }
+  })
+  await view?.press({ text: 'Run with Claude' })
+  await view?.press({ type: 'Button', text: 'Update skills and run' })
+  assert.ok(shows('update refused'))
+  assert.ok(shows('kept old edited copy'))
+
+  await view?.press({ type: 'Button', text: 'Update skills and run' })
+  assert.ok(shows('Could not update skills: worker gone'))
+  assert.ok(!shows('kept old edited copy'), 'stale warning from the earlier attempt is cleared')
+  assert.deepEqual(runs, [])
+
+  await view?.press({ type: 'Button', text: 'Run anyway' })
+  assert.deepEqual(runs, [{ dir: DIR, repoId: REPO.id, id: 'DE-01', agent: 'claude', skills: true }])
 })

@@ -210,7 +210,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   let statusSeq = 0
   let statusBusyTimer: ReturnType<typeof setTimeout> | null = null
   let suppressSettingsSync = false
-  let settingsGen = 0
+  let skillsGen = 0
   const harnesses = new HarnessCache()
   const setup = new SetupChecker(
     defaultRunners(setupTesting.ghBin, process.execPath, (orcaPath, repoId) =>
@@ -238,11 +238,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!dir) return { status: 'error', runner: agent, message: `Not a board directory: ${String(input?.dir)}` }
     await skillsQueue
     if (signal?.aborted) return { status: 'error', runner: agent, message: 'Cancelled.' }
-    const gen = settingsGen
+    const gen = skillsGen
     const cfg = await config()
     const checked = await checkSkills({ bin: cfg.dispatchPath, dir, signal })
-    if (gen === settingsGen && !(checked.status === 'error' && checked.error.code === 'cancelled'))
-      setup.cacheSkills(cfg.dispatchPath, dir, checked)
+    if (gen === skillsGen && checked.status !== 'error') setup.cacheSkills(cfg.dispatchPath, dir, checked)
     return runnerSkillsCheck(checked, agent)
   }
 
@@ -254,6 +253,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (runners.length === 0) return { ok: false, message: 'No runner to install skills for.', warnings: [] }
     const cfg = await config()
     const dir = boardDir(input?.dir)
+    skillsGen++
     const run = skillsQueue.then(() => runSkillsAction({ bin: cfg.dispatchPath, dir, action, runners }))
     skillsQueue = run.catch(() => {})
     try {
@@ -261,6 +261,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       orca.log(`skills ${action} (${runners.join(', ')}) in ${dir ?? 'global'}: ${answer.message}`)
       return answer
     } finally {
+      skillsGen++
       setup.clearSkills()
     }
   }
@@ -1867,7 +1868,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       await syncStatusForContext(next)
     }),
     orca.settings.onDidChange(() => {
-      settingsGen++
+      skillsGen++
       repoCache = null
       pluginKeyCache = null
       resolved.clear()

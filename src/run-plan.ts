@@ -237,17 +237,13 @@ export function preRunSkillsDecision(check: RunnerSkillsCheck, taskId: string): 
       warning: `Launched with the rules-only brief: could not check Dispatch skills (${check.message}).`
     }
   if (check.status === 'missing') {
-    const allMissing = check.allSkills.length > 0 && check.missing.length === check.allSkills.length
-    const names = allMissing ? 'the Dispatch skills' : formatList(check.missing)
-    const plural = allMissing || check.missing.length > 1
-    const boardOnly = check.projectOnly.length === check.missing.length
-    const someBoardOnly = check.projectOnly.length > 0 && !boardOnly
+    const { phrase, plural, boardOnly, someBoardOnly } = missingPhrase(check)
     const command = `dispatch skills install --global --runner ${check.runner}`
     const message = boardOnly
-      ? `${upperFirst(names)} for ${check.runner} ${plural ? 'are' : 'is'} installed in the board only; agents started in Orca worktrees outside it won’t see ${plural ? 'them' : 'it'}.`
+      ? `${upperFirst(phrase)} for ${check.runner} ${plural ? 'are' : 'is'} installed in the board only; agents started in Orca worktrees outside it won’t see ${plural ? 'them' : 'it'}.`
       : someBoardOnly
-        ? `${upperFirst(names)} ${plural ? 'are' : 'is'} not installed globally for ${check.runner} (${formatList(check.projectOnly)} ${check.projectOnly.length > 1 ? 'are' : 'is'} in the board only, which worktrees won’t see).`
-        : `${upperFirst(names)} ${plural ? 'are' : 'is'} not installed globally for ${check.runner}.`
+        ? `${upperFirst(phrase)} ${plural ? 'are' : 'is'} not installed globally for ${check.runner} (${formatList(check.projectOnly)} ${check.projectOnly.length > 1 ? 'are' : 'is'} in the board only, which worktrees won’t see).`
+        : `${upperFirst(phrase)} ${plural ? 'are' : 'is'} not installed globally for ${check.runner}.`
     return {
       kind: 'prompt',
       action: 'install',
@@ -264,8 +260,8 @@ export function preRunSkillsDecision(check: RunnerSkillsCheck, taskId: string): 
       anywayLabel: 'Run without skills',
       anywaySkills: false,
       anywayWarning: boardOnly
-        ? `Launched with the rules-only brief: ${names} for ${check.runner} ${plural ? 'were' : 'was'} in the board only, not installed globally.`
-        : `Launched with the rules-only brief: ${names} ${plural ? 'were' : 'was'} not installed globally for ${check.runner}.`
+        ? `Launched with the rules-only brief: ${phrase} for ${check.runner} ${plural ? 'were' : 'was'} in the board only, not installed globally.`
+        : `Launched with the rules-only brief: ${phrase} ${plural ? 'were' : 'was'} not installed globally for ${check.runner}.`
     }
   }
   const skillNames = formatList(check.outdated.map((o) => o.skill))
@@ -294,16 +290,16 @@ export function runSkillsHint(check: RunnerSkillsCheck | null): string | null {
   if (!check || check.status === 'present' || check.status === 'error') return null
   if (check.status === 'unsupported') return `${check.detail} ${check.runner} will launch with the rules-only brief.`
   if (check.status === 'missing') {
-    const boardOnly = check.projectOnly.length === check.missing.length
+    const { phrase, plural, boardOnly } = missingPhrase(check)
     const next =
       check.canInstall === false
         ? 'Run will show the install command or let you launch with the rules-only brief.'
         : boardOnly
-          ? 'Run will offer to install them globally or launch with the rules-only brief.'
-          : 'Run will offer to install them or launch with the rules-only brief.'
+          ? `Run will offer to install ${plural ? 'them' : 'it'} globally or launch with the rules-only brief.`
+          : `Run will offer to install ${plural ? 'them' : 'it'} or launch with the rules-only brief.`
     return boardOnly
-      ? `Dispatch skills for ${check.runner} are in the board only; worktrees won’t see them. ${next}`
-      : `Dispatch skills are not installed globally for ${check.runner}. ${next}`
+      ? `${upperFirst(phrase)} for ${check.runner} ${plural ? 'are' : 'is'} in the board only; worktrees won’t see ${plural ? 'them' : 'it'}. ${next}`
+      : `${upperFirst(phrase)} ${plural ? 'are' : 'is'} not installed globally for ${check.runner}. ${next}`
   }
   const versions = [...new Set(check.outdated.map((o) => o.installedVersion ?? 'an unknown build'))]
   const currentVer = check.dispatchVersion ? ` ${check.dispatchVersion}` : ''
@@ -312,6 +308,19 @@ export function runSkillsHint(check: RunnerSkillsCheck | null): string | null {
       ? 'Run will show the update command or let you launch anyway.'
       : 'Run will offer to update them or launch anyway.'
   return `Global Dispatch skills for ${check.runner} are older than dispatch${currentVer} (installed by ${formatList(versions)}). ${next}`
+}
+
+function missingPhrase(check: Extract<RunnerSkillsCheck, { status: 'missing' }>): {
+  phrase: string
+  plural: boolean
+  boardOnly: boolean
+  someBoardOnly: boolean
+} {
+  const allMissing = check.allSkills.length > 0 && check.missing.length === check.allSkills.length
+  const plural = allMissing || check.missing.length > 1
+  const phrase = allMissing ? 'the Dispatch skills' : `the ${formatList(check.missing)} ${plural ? 'skills' : 'skill'}`
+  const boardOnly = check.missing.length > 0 && check.projectOnly.length === check.missing.length
+  return { phrase, plural, boardOnly, someBoardOnly: check.projectOnly.length > 0 && !boardOnly }
 }
 
 function formatList(items: readonly string[]): string {

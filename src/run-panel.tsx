@@ -218,13 +218,13 @@ async function fixSkillsAndRun(prompt: PreRunPrompt, sequence: boolean): Promise
   const { dir, repoId, id, agent } = prompt
   const action = decision.action
   set(acting, scopeKey(dir, `run:${id}`))
-  set(preRunPrompt, { ...prompt, busy: action, error: null })
+  set(preRunPrompt, { ...prompt, busy: action, error: null, warnings: [] })
   let answer: SkillsAnswer
   try {
     answer = await plugin.request('setup.skills', { dir, action, runners: [agent] }, { timeoutMs: 120_000 })
   } catch (e) {
     set(acting, null)
-    set(preRunPrompt, { ...prompt, busy: null, error: `Could not ${action} skills: ${requestError(e).message}` })
+    set(preRunPrompt, { ...prompt, busy: null, error: `Could not ${action} skills: ${requestError(e).message}`, warnings: [] })
     return
   }
   if (!answer.ok) {
@@ -435,6 +435,7 @@ function RunForm({
           label="Whole sequence"
           description="One worktree for this task and the no-review tasks after it, up to the first that needs review (--sequence)."
           checked={sequence}
+          disabled={isActing()}
           onChange={(checked) => set(runSequence, { ...read(runSequence), [k]: checked })}
         />
       ) : null}

@@ -587,3 +587,12 @@ test('task.skills: refuses an invalid agent id or relative board directory witho
   assert.deepEqual(await t.box.dispatchCalls(), [])
   await t.worker.deactivate()
 })
+
+test('task.skills: reports an error when dispatch skills list fails', async () => {
+  const t = await setup()
+  await answerWith(t.dir, 'skills_list', SKILLS.install_no_board)
+  const failedCheck = (await t.worker.request('task.skills', { dir: t.dir, agent: 'claude' })) as RunnerSkillsCheck
+  assert.equal(failedCheck.status, 'error')
+  if (failedCheck.status === 'error') assert.match(failedCheck.message, /^No dispatch board in this directory/)
+  await t.worker.deactivate()
+})

@@ -46,8 +46,9 @@ With that access, the plugin only:
 - runs `dispatch` in a bound board's directory: `list all`, `status`, `show` and `workspace list` to
   read (when the panel opens, on Refresh, when switching to the Workspaces tab, and when
   `dispatch.json` changes; `status` alone for the status bar item while the panel is closed);
-  `init` from Create board; `skills list` for the Setup check, and `skills install --global` or
-  `skills update` (one `--runner` each, never `--force`) when you press Install skills or Update skills; and
+  `init` from Create board; `skills list` for the Setup check and before Run with agent, and
+  `skills install --global` or `skills update` (one `--runner` each, never `--force`) when you
+  press Install skills or Update skills; and
   the mutations of the action you press, as actor `user` ([ADR 0008](docs/adr/0008-panel-actions.md)).
   Run with agent adds `workspace adopt` and `start` as the agent, and to undo a run that failed
   part-way, `unassign` and `workspace remove` ([ADR 0010](docs/adr/0010-run-with-agent.md)).
@@ -267,7 +268,7 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/actions.ts` | Actions → dispatch argv, Dispatch's results, which actions a task offers (pure). |
 | `src/worktree.ts` | The `orca worktree create` argv that links a task's issue (pure). |
 | `src/run-task.ts` | "Run with agent": worktree, adopt, start, launch, and the rollback. |
-| `src/run-plan.ts` | The agents, the worktree name, the `--external` id, the brief, orca output parsing (pure). |
+| `src/run-plan.ts` | The agents, the worktree name, the `--external` id, the brief, pre-run skills decisions, orca output parsing (pure). |
 | `src/run-panel.tsx` | The inspector's "Run with an agent" block: picker, pre-run skills check, progress, outcome. |
 | `src/acting.ts` | The one panel action running now, shared by the inspector and the run block. |
 | `src/filters.ts` | The board's filters, search and grouping (pure; the panel uses them). |

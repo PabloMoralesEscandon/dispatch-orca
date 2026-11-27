@@ -285,7 +285,7 @@ test('preRunSkillsDecision: present launches with skills; missing and outdated p
   )
   assert.equal(partial.kind, 'prompt')
   if (partial.kind === 'prompt') {
-    assert.match(partial.message, /^Dispatch-plan and dispatch-work are not installed globally for claude \(dispatch-plan is in the board only/)
+    assert.match(partial.message, /^The dispatch-plan and dispatch-work skills are not installed globally for claude \(dispatch-plan is in the board only/)
   }
 
   const outdated = preRunSkillsDecision(
@@ -357,7 +357,7 @@ test('runSkillsHint: silent when present, null or error; warns when missing, out
       allSkills: ['dispatch-board', 'dispatch-plan', 'dispatch-work'],
       dispatchVersion: '0.1.0'
     }) ?? '',
-    /in the board only; worktrees won’t see them/
+    /^The dispatch-work skill for codex is in the board only; worktrees won’t see it\./
   )
   assert.match(
     runSkillsHint({
@@ -368,7 +368,7 @@ test('runSkillsHint: silent when present, null or error; warns when missing, out
       allSkills: ['dispatch-board', 'dispatch-plan', 'dispatch-work'],
       dispatchVersion: '0.1.0'
     }) ?? '',
-    /not installed globally for codex/
+    /^The dispatch-work skill is not installed globally for codex\./
   )
   assert.match(
     runSkillsHint({
