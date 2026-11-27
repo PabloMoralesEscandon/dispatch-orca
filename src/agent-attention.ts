@@ -58,14 +58,16 @@ export function sendBackText({ id, agent, dir }: { id: string; agent: string; di
 
 /**
  * The stored run a send-back for task `id` on board `dir` types into: the newest run that covers
- * the task (its own, or a `--sequence` it is part of), as the board's hints pick it.
+ * the task (its own, or a `--sequence` it is part of). With `assignedTo` (the task's assignee from
+ * `dispatch show`), runs by another agent are skipped, as the board's hints skip them.
  */
-export function sendBackRun(dir: string, id: string, runs: readonly TrackedRun[]): TrackedRun | null {
+export function sendBackRun(dir: string, id: string, runs: readonly TrackedRun[], assignedTo?: string | null): TrackedRun | null {
   const want = normalizeWorktreePath(dir)
   let best: TrackedRun | null = null
   for (const run of runs) {
     if (normalizeWorktreePath(run.dir) !== want) continue
     if (run.taskId !== id && !run.tasks.includes(id)) continue
+    if (assignedTo && run.agent && run.agent !== assignedTo) continue
     if (!best || run.startedAt > best.startedAt || (run.startedAt === best.startedAt && run.taskId === id)) best = run
   }
   return best

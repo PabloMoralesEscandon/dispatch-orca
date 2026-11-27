@@ -106,6 +106,10 @@ test('sendBackText, sendBackRun and sendBackError', () => {
   assert.equal(sendBackRun('/b', 'DE-01', [old, seq, other])?.terminal, 'term_seq', 'the newest run that covers the task')
   assert.equal(sendBackRun('/b/', 'DE-02', [old, seq, other])?.terminal, 'term_seq', 'a --sequence run covers its later tasks')
   assert.equal(sendBackRun('/b', 'DE-09', [old, seq, other]), null)
+  const codex = run({ agent: 'codex', terminal: 'term_codex', startedAt: 7 })
+  assert.equal(sendBackRun('/b', 'DE-01', [old, seq, codex])?.terminal, 'term_codex', 'newest of any agent without an assignee')
+  assert.equal(sendBackRun('/b', 'DE-01', [old, seq, codex], 'claude')?.terminal, 'term_seq', "skips another agent's run, as the hints do")
+  assert.equal(sendBackRun('/b', 'DE-01', [codex], 'claude'), null)
 
   assert.ok(sendBackError({ code: 'orca_failed', orcaCode: 'terminal_not_writable', message: 'x' }, 'codex').message.startsWith("codex's terminal is closed"))
   assert.ok(sendBackError({ code: 'orca_failed', orcaCode: 'agent_prompt_blocked', message: 'x' }, 'codex').message.includes('permission or trust prompt'))
@@ -310,6 +314,18 @@ test('agent.sendBack types a one-line nudge into the run terminal while the task
   assert.equal(late.ok, false)
   if (!late.ok) assert.equal(late.error.code, 'invalid_state')
   assert.equal((await box.orcaCalls()).length, before, 'no orca call for a task that is no longer doing')
+
+  // A newer run by another agent (say codex was tried, then the task was given back to claude):
+  // the send goes to claude's run, the one the board's hint shows.
+  await answerWith(dir, 'show', { code: 0, stdout: JSON.stringify(SHOW_RICH), stderr: '' })
+  await orcaAnswerWith(box, 'terminal_send', RUN_ORCA.terminal_send_brief)
+  const codexRun = makeRun(dir, 'DE-02', wt, { agent: 'codex', terminal: 'term_codex-2', startedAt: BASE_TIME })
+  const twoRuns = { [runStorageKey(dir, 'DE-02')]: run, [`${runStorageKey(dir, 'DE-02')}\ncodex`]: codexRun }
+  const host2 = mockHost({ settings: { boards: '', dispatchPath: box.dispatch, orcaPath: box.orca }, storage: { [RUNS_KEY]: twoRuns as never } })
+  const worker2 = await mountWorker(main, { host: host2 })
+  const mixed = (await worker2.request('agent.sendBack', { dir, id: 'DE-02' })) as SendBackAnswer
+  assert.equal(mixed.ok ? mixed.terminal : mixed.error.code, 'term_2f56262d-b95b-4973-b10e-299e564090d8')
+  await worker2.deactivate()
 
   // A task the plugin never ran, or a bad id: refused before running anything.
   const none = (await worker.request('agent.sendBack', { dir, id: 'DE-09' })) as SendBackAnswer

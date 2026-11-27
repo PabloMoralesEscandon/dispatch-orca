@@ -1018,17 +1018,20 @@ export default function activate(orca: OrcaWorkerApi): void {
     const id = typeof raw.id === 'string' ? raw.id.trim() : ''
     if (!dir) return { ok: false, error: { code: 'invalid_action', message: `Not a board directory: ${String(raw.dir)}` } }
     if (!id || id.startsWith('-')) return { ok: false, error: { code: 'invalid_action', message: `Not a task id: ${String(raw.id)}` } }
-    const run = sendBackRun(dir, id, parseStoredRuns(await orca.storage.get(RUNS_KEY)))
-    if (!run) return { ok: false, error: { code: 'no_run', message: `No agent was started on ${id} from this panel, so there is no terminal to send it back to.` } }
-    if (!TERMINAL_HANDLE.test(run.terminal))
-      return { ok: false, error: { code: 'invalid_action', message: `Not a terminal handle: ${run.terminal}` } }
+    const runs = parseStoredRuns(await orca.storage.get(RUNS_KEY))
+    const newest = sendBackRun(dir, id, runs)
+    if (!newest) return { ok: false, error: { code: 'no_run', message: `No agent was started on ${id} from this panel, so there is no terminal to send it back to.` } }
     const shown = await show(dir, id, signal)
     if (!shown.ok) return { ok: false, error: shown.error }
     const task = shown.task
     if (task.state !== 'doing')
-      return { ok: false, error: { code: 'invalid_state', message: `${id} is ${task.state} now, not doing: there is nothing to send ${run.agent || 'the agent'} back to.` } }
-    if (run.agent && task.assignedTo && task.assignedTo !== run.agent)
-      return { ok: false, error: { code: 'invalid_state', message: `${id} is assigned to ${task.assignedTo} now, not ${run.agent}.` } }
+      return { ok: false, error: { code: 'invalid_state', message: `${id} is ${task.state} now, not doing: there is nothing to send ${newest.agent || 'the agent'} back to.` } }
+    // The run the board's hint shows: the newest one by the task's assignee.
+    const run = sendBackRun(dir, id, runs, task.assignedTo)
+    if (!run)
+      return { ok: false, error: { code: 'invalid_state', message: `${id} is assigned to ${task.assignedTo} now, and no agent of that name was started on it from this panel.` } }
+    if (!TERMINAL_HANDLE.test(run.terminal))
+      return { ok: false, error: { code: 'invalid_action', message: `Not a terminal handle: ${run.terminal}` } }
     const cfg = await config()
     const text = sendBackText({ id, agent: run.agent, dir })
     const out = await runOrca<unknown>(['terminal', 'send', '--terminal', run.terminal, '--text', text, '--enter', '--wait-submit', String(SEND_BACK_WAIT_S)], {
