@@ -176,6 +176,26 @@ export type ActionAnswer =
 
 export type TaskDetailAnswer = { ok: true; task: TaskDetail; stamp: string | null } | { ok: false; error: ViewError }
 
+/** An agent harness Orca can launch (`orca agent installed`, AG-08): its `--agent` id, display name and whether it is Orca's default. */
+export type Harness = { id: string; name: string; default: boolean }
+
+/**
+ * The harnesses "Run with agent" offers (src/harnesses.ts). `source: 'orca'` is what
+ * `orca agent installed` listed (possibly none, with `message` saying so). `source: 'fallback'` is
+ * claude and codex, because the command is missing (`reason: 'unsupported'`, Orca older than
+ * 1.4.263) or failed (`'failed'`); `message` says why, `command` and `code` are what ran and how
+ * it failed. `listedAt` is when it ran: the worker keeps the list until a setting changes or Refresh.
+ */
+export type HarnessList = {
+  source: 'orca' | 'fallback'
+  harnesses: Harness[]
+  reason: 'unsupported' | 'failed' | null
+  message: string | null
+  command: string
+  code: string | null
+  listedAt: number
+}
+
 /** "Run with agent" on a ready task (DO-07, ADR 0010): `repoId` is the Orca repo the board is bound to. `agent` is one of `RUN_AGENTS` (src/brief.ts). */
 export type RunRequest = { dir: string; repoId: string; id: string; agent: string; sequence?: boolean }
 
@@ -470,6 +490,13 @@ declare module 'orca' {
      * undoes what was done and says what it undid.
      */
     'task.run': { input: RunRequest; output: RunAnswer }
+    /**
+     * The harnesses "Run with agent" can launch for the Orca repo `repoId`:
+     * `orca agent installed --worktree <the repo's worktree> --json`, or claude and codex with the
+     * reason when that is missing or fails. Cached until a setting changes; `force` (Refresh) lists
+     * them again.
+     */
+    'agents.installed': { input: { repoId: string; force?: boolean }; output: HarnessList }
     /** Brings a launched agent's terminal to the front (`orca terminal switch --terminal <handle>`). */
     'terminal.switch': { input: { handle: string }; output: TerminalSwitchAnswer }
     /**

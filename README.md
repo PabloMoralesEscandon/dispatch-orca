@@ -49,7 +49,10 @@ With that access, the plugin only:
   Run with agent adds `workspace adopt` and `start` as the agent, and to undo a run that failed
   part-way, `unassign` and `workspace remove` ([ADR 0010](docs/adr/0010-run-with-agent.md)). It never
   writes `dispatch.json` itself;
-- runs `orca repo list`, `orca worktree list` and `orca terminal list` (read-only, `--json`),
+- runs `orca repo list`, `orca worktree list`, `orca terminal list` and `orca agent installed
+  --worktree <the repo's checkout>` (read-only, `--json`; the last lists the harnesses Run with
+  agent can launch, kept until a setting changes or Refresh, with claude and codex when the command
+  is missing before Orca 1.4.263 or fails),
   `git status --porcelain` in local worktrees shown on the Workspaces tab, and
   `orca plugin list` and `orca plugin open` when you click the status bar item (or run "Open
   Dispatch panel") to show the panel;

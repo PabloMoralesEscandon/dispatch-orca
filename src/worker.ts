@@ -8,8 +8,9 @@
 // task an Orca worktree and a launched agent (src/run-task.ts, ADR 0010). `agent.status.changed` and
 // `workspace.removed` are matched to launched runs by worktree path with repeats dropped, as
 // plugin-side progress hints that never write dispatch.json (src/agent-events.ts, ADR 0003).
-// `setup.check` runs the Setup checks and caches them until a setting changes (src/setup.ts). Orca
-// transpiles this file on load.
+// `setup.check` runs the Setup checks and caches them until a setting changes (src/setup.ts).
+// `agents.installed` lists the harnesses Orca can launch for a repo, falling back to claude and
+// codex, and caches them the same way (src/harnesses.ts). Orca transpiles this file on load.
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
 import { mkdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
@@ -37,6 +38,7 @@ import {
   type DispatchError,
   type DispatchResult
 } from './dispatch.ts'
+import { HarnessCache, harnessListFrom, repoWorktreeSelector } from './harnesses.ts'
 import { resolveOrcaBin, runOrca, type OrcaError } from './orca-cli.ts'
 import type {
   ActionAnswer,
@@ -46,6 +48,7 @@ import type {
   BoardData,
   BoardView,
   DispatchWorkspace,
+  HarnessList,
   OrcaWorktree,
   RepoSummary,
   RunAnswer,
@@ -155,6 +158,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   let statusBusyTimer: ReturnType<typeof setTimeout> | null = null
   let suppressSettingsSync = false
   const setup = new SetupChecker(defaultRunners(setupTesting.ghBin))
+  const harnesses = new HarnessCache()
 
   function clearBusyTimer(): void {
     if (statusBusyTimer !== null) {
@@ -916,6 +920,35 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     return { progress: filtered }
   }
+  /**
+   * `orca agent installed --worktree <the repo's checkout> --json` (AG-08), so Orca checks where
+   * that repo runs agents (an SSH host, a WSL distro). A repo Orca does not list is asked about
+   * without `--worktree`: this host's agents.
+   */
+  async function installedHarnesses(input: unknown): Promise<HarnessList> {
+    const raw = typeof input === 'object' && input !== null ? (input as { repoId?: unknown; force?: unknown }) : {}
+    const repoId = typeof raw.repoId === 'string' && REPO_ID.test(raw.repoId) ? raw.repoId : null
+    const cfg = await config()
+    const bin = resolveOrcaBin(cfg.orcaPath)
+    return harnesses.get(
+      `${bin}\n${repoId ?? ''}`,
+      async () => {
+        const known = repoId ? await repos(bin) : null
+        const repo = known?.ok ? known.repos.find((r) => r.id === repoId) : undefined
+        const args = ['agent', 'installed', ...(repo ? ['--worktree', repoWorktreeSelector(repo)] : [])]
+        const out = await runOrca(args, { bin, timeoutMs: 15_000 })
+        const list = harnessListFrom(out, ['orca', ...args, '--json'].join(' '), Date.now())
+        orca.log(
+          list.source === 'orca'
+            ? `${args.join(' ')}: ${list.harnesses.map((h) => (h.default ? `${h.id} (default)` : h.id)).join(', ') || 'none'}`
+            : `${args.join(' ')}: ${list.code ?? 'failed'}; ${list.message}`
+        )
+        return list
+      },
+      raw.force === true
+    )
+  }
+
   async function watchBoard(rawDir: string): Promise<{ stamp: string | null }> {
     const dir = path.normalize(rawDir)
     if (!path.isAbsolute(dir)) return { stamp: null }
@@ -944,6 +977,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const dir = boardDir(input?.dir)
     return json(await setup.report(cfg, dir, input?.force === true))
   })
+  orca.panels.handle('agents.installed', async (input) => json(await installedHarnesses(input)))
   orca.panels.handle('workspaces.list', async ({ dir, repoId }, { signal }) => json(await listWorkspaces(dir, repoId, signal)))
 
   const subscriptions: Disposable[] = [
@@ -969,6 +1003,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       pluginKeyCache = null
       resolved.clear()
       setup.clear()
+      harnesses.clear()
       orca.panels.post('board.changed', { reason: 'settings' })
       if (!suppressSettingsSync && focusedContext !== undefined) void syncStatusForContext(focusedContext)
     })
