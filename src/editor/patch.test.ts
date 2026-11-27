@@ -2,7 +2,7 @@
 // DOM: a re-draw reuses the elements it can, so a focused field keeps its text and caret, keyed
 // rows move instead of being rebuilt, and handlers follow the latest draw.
 import { assert, test } from 'orca/testing'
-import { Button, Collapsible, h, Input, patchChildren, render, Stack, Text } from './runtime.ts'
+import { Button, Collapsible, dom, h, Input, patchChildren, render, Stack, svg, SVG_NS, Text } from './runtime.ts'
 
 class FakeNode {
   parentNode: FakeElement | null = null
@@ -33,7 +33,8 @@ class FakeElement extends FakeNode {
   listeners: Record<string, ((e: unknown) => void)[]> = {}
   constructor(
     readonly tagName: string,
-    doc: FakeDocument
+    doc: FakeDocument,
+    readonly namespaceURI: string | null = null
   ) {
     super(1, doc)
   }
@@ -65,7 +66,10 @@ class FakeElement extends FakeNode {
 }
 class FakeDocument {
   createElement(tag: string): FakeElement {
-    return new FakeElement(tag.toUpperCase(), this)
+    return new FakeElement(tag.toUpperCase(), this, null)
+  }
+  createElementNS(ns: string, tag: string): FakeElement {
+    return new FakeElement(tag, this, ns)
   }
   createTextNode(data: string): FakeText {
     return new FakeText(data, this)
@@ -166,4 +170,42 @@ test('a controlled Collapsible follows its prop; an uncontrolled one keeps what 
   draw(() => h(Stack, null, h(Collapsible, { title: 'A', open: false }), h(Collapsible, { title: 'B', defaultOpen: true })))
   assert.equal(a.open, false)
   assert.equal(b.open, false, 'defaultOpen only seeds a new element')
+})
+
+test('SVG elements use createElementNS, reuse keyed paths across reorders, and never collide with HTML tags', () => {
+  const { root, draw } = mountRoot()
+  draw(() =>
+    svg('svg', { viewBox: '0 0 200 100' }, [
+      svg('path', { d: 'M 0 0 L 10 10', class: 'edge' }, null, { key: 'A->B' }),
+      svg('path', { d: 'M 0 20 L 10 30', class: 'edge' }, null, { key: 'A->C' })
+    ])
+  )
+  const svgEl = el(root.childNodes[0])
+  assert.equal(svgEl.namespaceURI, SVG_NS)
+  assert.equal(svgEl.tagName, 'svg')
+  assert.equal(svgEl.attributes.viewBox, '0 0 200 100')
+  const [p1, p2] = svgEl.childNodes.map(el)
+  assert.equal(p1.namespaceURI, SVG_NS)
+  assert.equal(p2.namespaceURI, SVG_NS)
+
+  // Reorder keyed SVG paths (as hover highlighting moves highlighted lines to the top) and update classes.
+  draw(() =>
+    svg('svg', { viewBox: '0 0 200 100' }, [
+      svg('path', { d: 'M 0 20 L 10 30', class: 'edge is-muted' }, null, { key: 'A->C' }),
+      svg('path', { d: 'M 0 0 L 10 10', class: 'edge is-highlighted' }, null, { key: 'A->B' })
+    ])
+  )
+  assert.equal(root.childNodes[0], svgEl, 'same <svg> element')
+  assert.deepEqual(svgEl.childNodes, [p2, p1], 'keyed <path> nodes move in place')
+  assert.equal(p1.attributes.class, 'edge is-highlighted')
+  assert.equal(p2.attributes.class, 'edge is-muted')
+
+  // An SVG <a> is never reused as an HTML <a>.
+  draw(() => svg('a', { href: '#svg' }, null, { key: 'same' }))
+  const svgAnchor = el(root.childNodes[0])
+  assert.equal(svgAnchor.namespaceURI, SVG_NS)
+  draw(() => dom('a', { href: '#html' }, null, { key: 'same' }))
+  const htmlAnchor = el(root.childNodes[0])
+  assert.notEqual(htmlAnchor, svgAnchor)
+  assert.equal(htmlAnchor.namespaceURI, null)
 })

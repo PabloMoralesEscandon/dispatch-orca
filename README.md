@@ -260,6 +260,7 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/board-session.tsx` | The board a surface shows and how it stays current: re-reads on `board.changed`, the watch re-arm, action answers. Each surface sets how it asks for its board. |
 | `src/editor/index.html`, `src/editor/main.tsx` | The board editor for `.dispatch` files: the board file's directory → `board.open`, the board-file states, drawn by the shared board modules. |
 | `src/editor/runtime.ts`, `src/editor/editor.css` | The `orca` module inside the editor frame: atoms, the worker bridge and Orca's components drawn as DOM, so the shared modules run there unchanged. |
+| `src/editor/tier-graph.ts` | The tier graph view inside the editor frame: tier columns, SVG dependency lines, state colours, cycle and unknown-dependency warnings, and hover highlighting. |
 | `src/editor/launcher-doc.ts` | The board file as the editor syncs it with Orca (`orca.document.session`), and its one edit. |
 | `src/launcher.ts` | The `.dispatch` board file format (pure). |
 | `src/workspaces-panel.tsx` | The Workspaces tab: lists Dispatch workspaces next to their Orca worktrees, opens them in Orca, flags orphans and runs safe "Prune done" with confirmation. |
@@ -273,6 +274,7 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/acting.ts` | The one panel action running now, shared by the inspector and the run block. |
 | `src/filters.ts` | The board's filters, search and grouping (pure; the panel uses them). |
 | `src/tiers.ts` | Task tiers from dependencies for the graph view, with cycles and unknown ids reported (pure). |
+| `src/graph-layout.ts` | Tier graph column layout, crossing-reducing order, SVG edge routing and hover highlighting (pure). |
 | `src/status-bar.ts` | Status bar counts formatting, tones, tooltips and plugin key selection (pure). |
 | `src/worker.ts` | `board.current`, `board.open`, `board.create`, `board.watch`, `board.act`, `task.show`, `task.skills`, `task.run`, `agents.installed`, `terminal.switch`, `agent.progress`, `setup.check`, `setup.skills`, `workspaces.list`, `workspaces.open` and `workspaces.prune` handlers, `agent.status.changed`, `workspace.removed` and `workspace.changed` listeners, status bar updates and `open-panel` command. |
 | `src/agent-events.ts` | Matches `agent.status.changed` and `workspace.removed` to launched runs by worktree path, drops repeats and classifies progress hints (pure). |

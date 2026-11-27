@@ -14,11 +14,20 @@ import type { OrcaFrameApi } from 'orca/frame'
 // Elements
 
 const ELEMENT = Symbol.for('dispatch-orca.editor.element')
+const RAW = Symbol.for('dispatch-orca.editor.raw')
 export const Fragment = Symbol.for('dispatch-orca.editor.fragment')
+export const SVG_NS = 'http://www.w3.org/2000/svg'
 
 export type ONode = OElement | string | number | boolean | null | undefined | readonly ONode[]
 export type OElement = { readonly $$typeof: symbol; readonly type: unknown; readonly props: Props; readonly key: string | number | null }
 type Props = Record<string, unknown> & { children?: ONode }
+export type DomAttrs = Record<string, string | false | null | undefined>
+export type DomExtra = {
+  key?: string | number
+  props?: Record<string, unknown>
+  init?: Record<string, unknown>
+  on?: Record<string, (event: Event) => void>
+}
 
 export function jsx(type: unknown, props: object | null, key?: string | number): OElement {
   return { $$typeof: ELEMENT, type, props: (props ?? {}) as Props, key: key ?? null }
@@ -30,6 +39,16 @@ export function h(type: unknown, props: object | null, ...children: ONode[]): OE
   const own = (props ?? {}) as Props & { key?: string | number }
   const { key, ...rest } = own
   return jsx(type, children.length === 0 ? rest : { ...rest, children: children.length === 1 ? children[0] : children }, key)
+}
+
+/** Creates an HTML element node for editor-only views (such as the tier graph). */
+export function dom(tag: string, attrs: DomAttrs = {}, children: ONode = null, extra: DomExtra = {}): OElement {
+  return jsx(RAW, { tag, attrs, children, extra }, extra.key)
+}
+
+/** Creates an SVG element node (in SVG_NS) for editor-only views (such as the tier graph). */
+export function svg(tag: string, attrs: DomAttrs = {}, children: ONode = null, extra: DomExtra = {}): OElement {
+  return jsx(RAW, { tag, ns: SVG_NS, attrs, children, extra }, extra.key)
 }
 
 function isElement(n: unknown): n is OElement {
@@ -268,6 +287,7 @@ export const Box = 'Box'
  *  (a select's value needs its options), `init` properties set only when it is created. */
 export type VNode = {
   tag: string
+  ns?: string
   key: string | null
   attrs: Record<string, string>
   props: Record<string, unknown>
@@ -281,11 +301,12 @@ function v(
   tag: string,
   attrs: Record<string, string | false | null | undefined>,
   children: VChild[] = [],
-  extra: { props?: Record<string, unknown>; init?: Record<string, unknown>; on?: Record<string, (event: Event) => void> } = {}
+  extra: { props?: Record<string, unknown>; init?: Record<string, unknown>; on?: Record<string, (event: Event) => void> } = {},
+  ns?: string
 ): VNode {
   const clean: Record<string, string> = {}
   for (const [k, val] of Object.entries(attrs)) if (typeof val === 'string') clean[k] = val
-  return { tag, key: null, attrs: clean, props: extra.props ?? {}, init: extra.init ?? {}, on: extra.on ?? {}, children }
+  return { tag, ...(ns ? { ns } : {}), key: null, attrs: clean, props: extra.props ?? {}, init: extra.init ?? {}, on: extra.on ?? {}, children }
 }
 
 const cls = (...names: (string | false | null | undefined)[]) => names.filter(Boolean).join(' ')
@@ -768,6 +789,10 @@ export function kids(children: ONode): VChild[] {
 }
 
 function renderElement(n: OElement): VChild[] | VNode {
+  if (n.type === RAW) {
+    const p = n.props as { tag: string; ns?: string; attrs?: DomAttrs; children?: ONode; extra?: DomExtra }
+    return v(p.tag, p.attrs ?? {}, kids(p.children), p.extra ?? {}, p.ns)
+  }
   if (typeof n.type === 'function') return kids((n.type as (p: Props) => ONode)(n.props))
   if (typeof n.type === 'string') {
     const draw = RENDERERS[n.type]
@@ -792,6 +817,7 @@ export function textOf(nodes: VChild[]): string {
 
 type Live = globalThis.Element & {
   __key?: string | null
+  __ns?: string | null
   __attrs?: Record<string, string>
   __props?: Record<string, unknown>
   __on?: Record<string, (event: Event) => void>
@@ -800,13 +826,19 @@ type Live = globalThis.Element & {
 
 function sameKind(node: ChildNode, want: VChild): boolean {
   if (typeof want === 'string') return node.nodeType === 3
-  return node.nodeType === 1 && (node as globalThis.Element).tagName.toLowerCase() === want.tag && ((node as Live).__key ?? null) === want.key
+  return (
+    node.nodeType === 1 &&
+    (node as globalThis.Element).tagName.toLowerCase() === want.tag.toLowerCase() &&
+    ((node as Live).__ns ?? null) === (want.ns ?? null) &&
+    ((node as Live).__key ?? null) === want.key
+  )
 }
 
 function create(want: VChild, doc: Document): ChildNode {
   if (typeof want === 'string') return doc.createTextNode(want)
-  const node = doc.createElement(want.tag) as unknown as Live
+  const node = (want.ns ? doc.createElementNS(want.ns, want.tag) : doc.createElement(want.tag)) as unknown as Live
   node.__key = want.key
+  node.__ns = want.ns ?? null
   for (const [k, val] of Object.entries(want.init)) (node as unknown as Record<string, unknown>)[k] = val
   updateNode(node, want)
   return node as unknown as ChildNode

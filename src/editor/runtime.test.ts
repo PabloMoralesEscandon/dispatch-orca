@@ -9,6 +9,7 @@ import {
   Callout,
   Collapsible,
   derived,
+  dom,
   Fragment,
   h,
   Input,
@@ -20,6 +21,8 @@ import {
   Select,
   set,
   Stack,
+  svg,
+  SVG_NS,
   Tab,
   Tabs,
   Text,
@@ -221,4 +224,32 @@ test('relative times read as Orca reads them', () => {
   assert.equal(relativeTime(now - 2 * 3_600_000, 'short', now), '2h ago')
   assert.equal(relativeTime(now - 3 * 86_400_000, 'duration', now), '3d')
   assert.equal(relativeTime(now + 60_000, 'long', now), 'just now', 'a time in the future is now')
+})
+
+test('dom() and svg() produce keyed HTML and SVG VNodes and compose with Orca components', () => {
+  let entered = 0
+  const root = one(
+    render(() =>
+      dom('div', { class: 'wrap', 'data-empty': null, 'data-off': false }, [
+        svg('svg', { viewBox: '0 0 100 50' }, [svg('path', { d: 'M 0 0 L 10 10' }, null, { key: 'A->B' })], { key: 'edges' }),
+        dom('button', { type: 'button' }, [h(Badge, { tone: 'success' }, 'done')], { key: 'btn', on: { mouseenter: () => entered++ } })
+      ])
+    )
+  )
+  assert.equal(root.tag, 'div')
+  assert.equal(root.ns, undefined)
+  assert.deepEqual(root.attrs, { class: 'wrap' })
+  const [svgNode, btnNode] = root.children as VNode[]
+  assert.equal(svgNode.tag, 'svg')
+  assert.equal(svgNode.ns, SVG_NS)
+  assert.equal(svgNode.key, 'edges')
+  assert.equal(svgNode.attrs.viewBox, '0 0 100 50')
+  const pathNode = svgNode.children[0] as VNode
+  assert.equal(pathNode.tag, 'path')
+  assert.equal(pathNode.ns, SVG_NS)
+  assert.equal(pathNode.key, 'A->B')
+  assert.equal(btnNode.key, 'btn')
+  assert.equal(textOf([btnNode]), 'done')
+  btnNode.on.mouseenter(fakeEvent({}))
+  assert.equal(entered, 1)
 })
