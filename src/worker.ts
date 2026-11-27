@@ -8,7 +8,8 @@
 // task an Orca worktree and a launched agent (src/run-task.ts, ADR 0010). `agent.status.changed` and
 // `workspace.removed` are matched to launched runs by worktree path with repeats dropped, as
 // plugin-side progress hints that never write dispatch.json (src/agent-events.ts, ADR 0003).
-// `setup.check` runs the Setup checks and caches them until a setting changes (src/setup.ts).
+// `setup.check` runs the Setup checks and caches them until a setting changes (src/setup.ts);
+// `setup.skills` runs Install skills / Update skills (src/setup-skills.ts).
 // `agents.installed` lists the harnesses Orca can launch for a repo, falling back to claude and
 // codex, and caches them the same way (src/harnesses.ts). Orca transpiles this file on load.
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
@@ -69,6 +70,7 @@ import type {
   RepoSummary,
   RunAnswer,
   RunRequest,
+  SkillsAnswer,
   StateCounts,
   TaskAction,
   TaskDetailAnswer,
@@ -98,6 +100,8 @@ import {
 } from './status-bar.ts'
 import { BoardWatchers, boardStamp } from './watch.ts'
 import { defaultRunners, SetupChecker } from './setup.ts'
+import { runSkillsAction } from './setup-skills.ts'
+import { isRunAgent } from './run-plan.ts'
 import {
   externalWorktreeSelector,
   pairWorkspaces,
@@ -189,6 +193,27 @@ export default function activate(orca: OrcaWorkerApi): void {
   let suppressSettingsSync = false
   const setup = new SetupChecker(defaultRunners(setupTesting.ghBin))
   const harnesses = new HarnessCache()
+  /** Install / Update skills run one at a time: two at once would write the same folders. */
+  let skillsQueue: Promise<unknown> = Promise.resolve()
+
+  async function skillsAction(input: { dir?: unknown; action?: unknown; runners?: unknown } | undefined): Promise<SkillsAnswer> {
+    const action = input?.action
+    if (action !== 'install' && action !== 'update') return { ok: false, message: `Unknown skills action: ${String(action)}.`, warnings: [] }
+    const asked: unknown = input?.runners
+    const runners = [...new Set(Array.isArray(asked) ? asked.filter(isRunAgent) : [])]
+    if (runners.length === 0) return { ok: false, message: 'No runner to install skills for.', warnings: [] }
+    const cfg = await config()
+    const dir = boardDir(input?.dir)
+    const run = skillsQueue.then(() => runSkillsAction({ bin: cfg.dispatchPath, dir, action, runners }))
+    skillsQueue = run.catch(() => {})
+    try {
+      const answer = await run.catch((e: unknown): SkillsAnswer => ({ ok: false, message: `Could not run dispatch skills ${action}: ${e instanceof Error ? e.message : String(e)}`, warnings: [] }))
+      orca.log(`skills ${action} (${runners.join(', ')}) in ${dir ?? 'global'}: ${answer.message}`)
+      return answer
+    } finally {
+      setup.clearSkills()
+    }
+  }
 
   function clearBusyTimer(): void {
     if (statusBusyTimer !== null) {
@@ -1323,6 +1348,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     return json(await setup.report(cfg, dir, input?.force === true))
   })
   orca.panels.handle('agents.installed', async (input) => json(await installedHarnesses(input)))
+  // No signal: an install that has begun finishes, even if the panel stops waiting.
+  orca.panels.handle('setup.skills', async (input) => json(await skillsAction(input)))
   orca.panels.handle('workspaces.list', async ({ dir, repoId }, { signal }) => json(await listWorkspaces(dir, repoId, signal)))
   orca.panels.handle('workspaces.open', async (input, { signal }) => json(await openWorkspace(input, signal)))
 

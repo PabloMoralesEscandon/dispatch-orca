@@ -1,11 +1,12 @@
 // ST-04: the panel's Setup section with the worker stubbed: open when a check fails, collapsed when
 // all pass, asked again (forced) on Refresh, and the actions a missing feature needs turned off with
-// the reason. Reports are built from recorded output (src/fixtures-setup-report.ts).
+// the reason; Install skills and Update skills (ST-05) ask the worker and check again. Reports are
+// built from recorded output (src/fixtures-setup-report.ts).
 import { afterEach, assert, mockHost, mount, test, type TestPanel } from 'orca/testing'
 import * as panel from './panel'
 import { LIST_MIXED, recordedBoard, STATUS_MIXED } from './fixtures.ts'
 import { RUN_DISPATCH } from './fixtures-run.ts'
-import { DISPATCH_MISSING, recordedDispatch, recordedDoctor, recordedGh, recordedReport } from './fixtures-setup-report.ts'
+import { DISPATCH_MISSING, recordedDispatch, recordedDoctor, recordedGh, recordedReport, recordedSkills } from './fixtures-setup-report.ts'
 import { parseTaskDetail } from './board.ts'
 import type { BoardView, SetupReport, TaskDetail } from './protocol.ts'
 
@@ -152,4 +153,43 @@ test('when the worker cannot answer, Setup says so, collapsed, and the panel sti
   assert.equal(s?.props.defaultOpen, false)
   assert.equal(s?.props.description, 'Could not run the checks')
   assert.equal(button('New task')?.disabled, false, 'nothing is turned off without a report')
+})
+
+test('Install skills asks the worker for the runners missing them, shows what it did, and checks again', async () => {
+  let report = recordedReport({ skills: recordedSkills('list_none') })
+  const installs: unknown[] = []
+  const asked: unknown[] = []
+  const host = mockHost({
+    requests: {
+      'board.current': () => bound(),
+      'setup.check': (input) => (asked.push(input), report),
+      'setup.skills': (input) => {
+        installs.push(input)
+        report = recordedReport()
+        return { ok: true, message: `Installed skills for claude and codex in ${DIR}: 18 installed.`, warnings: ['kept .claude/skills/dispatch-work: it was edited after it was installed'] }
+      }
+    }
+  })
+  view = await mount(panel, { host })
+  await view.emit('workspace.changed', focus)
+  assert.equal(setupSection()?.props.open, true)
+  assert.ok(shows('The Dispatch skills are not installed for claude and codex in the board or globally.'))
+  assert.ok(view.find({ type: 'Code', text: 'dispatch skills install' }))
+  await view.press({ type: 'Button', text: 'Install skills' })
+  assert.deepEqual(installs, [{ dir: DIR, action: 'install', runners: ['claude', 'codex'] }])
+  assert.ok(shows(`Installed skills for claude and codex in ${DIR}: 18 installed.`))
+  assert.ok(shows('kept .claude/skills/dispatch-work: it was edited after it was installed'))
+  assert.deepEqual(asked, [{ dir: DIR }, { dir: DIR }], 'checked again, not forced')
+  assert.equal(button('Install skills'), null, 'installed now')
+  assert.equal(setupSection()?.props.description, 'All checks pass')
+})
+
+test('Update skills on outdated copies; a failed request is shown', async () => {
+  await show(recordedReport({ skills: recordedSkills('list_outdated') }), bound(), {
+    'setup.skills': () => {
+      throw new Error('worker gone')
+    }
+  })
+  await view?.press({ type: 'Button', text: 'Update skills' })
+  assert.ok(JSON.stringify(view?.tree()).includes('Could not update skills'))
 })

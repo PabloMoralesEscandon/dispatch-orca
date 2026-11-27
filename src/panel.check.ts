@@ -11,7 +11,7 @@ import { LIST_RICH, RECORDED, SHOW_RICH, STATUS_RICH } from './fixtures-actions.
 import { LIST_DONE, LIST_EMPTY, LIST_MIXED, recordedBoard, STATUS_DONE, STATUS_EMPTY, STATUS_MIXED } from './fixtures.ts'
 import { LIST_ISSUE, RECORDED_ISSUES, SHOW_ISSUE, STATUS_ISSUE } from './fixtures-issues.ts'
 import { RUN_DISPATCH } from './fixtures-run.ts'
-import { DISPATCH_MISSING, recordedDispatch, recordedDoctor, recordedGh, recordedReport } from './fixtures-setup-report.ts'
+import { DISPATCH_MISSING, recordedDispatch, recordedDoctor, recordedGh, recordedReport, recordedSkills } from './fixtures-setup-report.ts'
 import { ORCA_WORKTREES_MIXED, WORKSPACE_LIST_MIXED, WS_REPO_ID } from './fixtures-workspaces.ts'
 import type { AgentProgress, BoardData, BoardView, DispatchWorkspace, OrcaWorktree, SetupReport, TaskDetail, WorkspacesData } from './protocol.ts'
 import { pairWorkspaces, parseDispatchWorkspace, parseOrcaWorktree, sortWorkspaceEntries } from './workspaces.ts'
@@ -213,6 +213,21 @@ export default defineCheck(withSetup({
   'setup-old-instructions': {
     events: focused,
     requests: { ...setupAnswer(recordedReport({ doctor: recordedDoctor('old_instructions') })), ...answer(bound(recordedBoard(LIST_MIXED, STATUS_MIXED, DIR))) }
+  },
+  /** No Dispatch skills in the board or globally (ST-05): Install skills for claude and codex. */
+  'setup-missing-skills': {
+    events: focused,
+    requests: { ...setupAnswer(recordedReport({ skills: recordedSkills('list_none') })), ...answer(bound(recordedBoard(LIST_MIXED, STATUS_MIXED, DIR))) }
+  },
+  /** Skills installed by an older dispatch (ST-05): Update skills. */
+  'setup-old-skills': {
+    events: focused,
+    requests: { ...setupAnswer(recordedReport({ skills: recordedSkills('list_outdated') })), ...answer(bound(recordedBoard(LIST_MIXED, STATUS_MIXED, DIR))) }
+  },
+  /** A dispatch from before `dispatch skills` (ST-05): update Dispatch, linked to Dispatch#22. */
+  'setup-no-skills-command': {
+    events: focused,
+    requests: { ...setupAnswer(recordedReport({ skills: recordedSkills('old') })), ...answer(bound(recordedBoard(LIST_MIXED, STATUS_MIXED, DIR))) }
   },
   /** No dispatch at all: the board's error and Setup's fix (install it, or set its path). */
   'setup-no-dispatch': {

@@ -1,15 +1,17 @@
-// The Setup section's report (ST-04, issue #21): the four checks of src/setup-dispatch.ts,
-// src/setup-doctor.ts and src/setup-cli.ts turned into what the panel draws. Each failing check
+// The Setup section's report (ST-04, issue #21): the checks of src/setup-dispatch.ts,
+// src/setup-doctor.ts, src/setup-skills.ts (ST-05) and src/setup-cli.ts turned into what the panel
+// draws. Each failing check
 // names its cause and the command or button that fixes it, and the report says which panel actions
 // a missing feature turns off (`blocked`), with the reason the panel shows next to them.
 //
 // `buildSetupReport` is pure. `SetupChecker` runs the checks and caches each result: the binaries
-// per setting, doctor per board directory. A settings change (`clear`) or Refresh (`force`) runs
+// per setting, doctor and the skills per board directory. A settings change (`clear`) or Refresh (`force`) runs
 // them again; concurrent asks share one run.
 import type { SetupCheckView, SetupFix, SetupGate, SetupProblem, SetupReport, SetupStatus } from './protocol.ts'
 import { checkGhCli, checkOrcaCli, GH_AFFECTS, GH_UNAFFECTED, ORCA_NEEDS, type GhCliCheck, type OrcaCliCheck } from './setup-cli.ts'
 import { checkDispatchBinary, DISPATCH_FEATURES, FEATURE_INFO, type DispatchBinaryCheck, type DispatchFeature } from './setup-dispatch.ts'
 import { checkBoardDoctor, type BoardDoctorCheck, type DoctorWarning } from './setup-doctor.ts'
+import { checkSkills, list, runnerSkills, SKILLS_DISPATCH_ISSUE, type SkillLocation, type SkillsCheck } from './setup-skills.ts'
 
 export const DISPATCH_REPO_URL = 'https://github.com/PabloMoralesEscandon/Dispatch'
 export const GH_INSTALL_URL = 'https://cli.github.com'
@@ -18,6 +20,8 @@ export type SetupInputs = {
   dispatch: DispatchBinaryCheck
   /** Null when no board is bound. */
   doctor: BoardDoctorCheck | null
+  /** Null when dispatch was not found. */
+  skills: SkillsCheck | null
   orca: OrcaCliCheck
   gh: GhCliCheck
   /** The board directory doctor ran in. */
@@ -26,7 +30,14 @@ export type SetupInputs = {
 }
 
 export function buildSetupReport(input: SetupInputs): SetupReport {
-  const checks = [dispatchView(input.dispatch), boardView(input.doctor, input.dispatch, input.dir), orcaView(input.orca), ghView(input.gh)]
+  const skillsChecked = input.skills?.status === 'checked'
+  const checks = [
+    dispatchView(input.dispatch),
+    boardView(input.doctor, input.dispatch, input.dir, skillsChecked),
+    skillsView(input.skills, input.dispatch, input.dir),
+    orcaView(input.orca),
+    ghView(input.gh)
+  ]
   return {
     checkedAt: input.checkedAt,
     dir: input.dir,
@@ -103,7 +114,10 @@ function issueUrl(ref: string): string {
 
 // ------------------------------------------------------------------------------------------- board
 
-function boardView(c: BoardDoctorCheck | null, dispatch: DispatchBinaryCheck, dir: string | null): SetupCheckView {
+/** Doctor's skill warnings, which the skills check reports itself (for the runners the panel launches). */
+const SKILL_KINDS = new Set(['skills_missing', 'skills_outdated'])
+
+function boardView(c: BoardDoctorCheck | null, dispatch: DispatchBinaryCheck, dir: string | null, skillsChecked: boolean): SetupCheckView {
   const title = 'Board health'
   if (!dir || !c) return { id: 'board', title, status: 'skip', summary: 'No board bound: nothing to check', problems: [], details: [] }
   if (dispatch.status === 'missing')
@@ -120,15 +134,18 @@ function boardView(c: BoardDoctorCheck | null, dispatch: DispatchBinaryCheck, di
       details: [dir]
     }
   }
-  const shown = c.warnings.filter((w) => !w.shellOnly)
-  const shellOnly = c.warnings.length - shown.length
+  const counted = c.warnings.filter((w) => !w.shellOnly)
+  const shown = counted.filter((w) => !(skillsChecked && w.kind !== null && SKILL_KINDS.has(w.kind)))
+  const shellOnly = c.warnings.length - counted.length
   const details = [dir, ...(c.format === 'text' ? ['Read from the text report: this dispatch has no doctor --json.'] : [])]
   if (shellOnly > 0) details.push(`${shellOnly} terminal-only ${shellOnly === 1 ? 'warning' : 'warnings'} (shell completions, the workflow dispatch entry) not counted.`)
+  if (counted.length > shown.length) details.push('Doctor’s skill warnings are under Dispatch skills.')
+  const ok = shown.length === 0
   return {
     id: 'board',
     title,
-    status: c.ok ? 'ok' : 'warn',
-    summary: c.ok ? 'dispatch doctor: no warnings' : `dispatch doctor: ${shown.length} ${shown.length === 1 ? 'warning' : 'warnings'}`,
+    status: ok ? 'ok' : 'warn',
+    summary: ok ? 'dispatch doctor: no warnings' : `dispatch doctor: ${shown.length} ${shown.length === 1 ? 'warning' : 'warnings'}`,
     problems: shown.map((w) => doctorProblem(w, dir)),
     details
   }
@@ -149,6 +166,117 @@ function doctorProblem(w: DoctorWarning, dir: string): SetupProblem {
     if (rest.length > 0) problem.note = capitalise(rest.join(', '))
   } else problem.note = capitalise(w.fix)
   return problem
+}
+
+// ------------------------------------------------------------------------------------------ skills
+
+const SCOPE_WORD = { project: 'in the board', global: 'globally' } as const
+
+/**
+ * The Dispatch skills for each runner Run with agent launches. Missing or outdated skills are a
+ * warning, not a failure: an agent without them still has the board's AGENTS.md / CLAUDE.md and
+ * the brief, so nothing is turned off.
+ */
+function skillsView(c: SkillsCheck | null, dispatch: DispatchBinaryCheck, dir: string | null): SetupCheckView {
+  const title = 'Dispatch skills'
+  if (dispatch.status === 'missing' || !c)
+    return { id: 'skills', title, status: 'skip', summary: 'Needs dispatch to list its skills', problems: [], details: [] }
+  const affects = 'agents started with Run with agent do not load the Dispatch skills and learn the board from AGENTS.md / CLAUDE.md alone'
+  if (c.status === 'unsupported')
+    return {
+      id: 'skills',
+      title,
+      status: 'warn',
+      summary: 'This dispatch has no skills command',
+      problems: [
+        {
+          cause: `${c.detail} The Dispatch skills came with ${SKILLS_DISPATCH_ISSUE}.`,
+          affects,
+          fixes: [
+            { kind: 'link', url: issueUrl(SKILLS_DISPATCH_ISSUE), label: SKILLS_DISPATCH_ISSUE },
+            { kind: 'link', url: DISPATCH_REPO_URL, label: 'Dispatch README' }
+          ],
+          note: 'Update Dispatch to a build from its master branch, then press Check again.'
+        }
+      ],
+      details: []
+    }
+  const listCommand = (cwd: string | null): SetupFix =>
+    cwd ? { kind: 'command', command: 'dispatch skills list', cwd } : { kind: 'command', command: 'dispatch skills list --global' }
+  if (c.status === 'error')
+    return {
+      id: 'skills',
+      title,
+      status: 'warn',
+      summary: 'dispatch skills list did not answer',
+      problems: [{ cause: c.error.message, fixes: [listCommand(dir)] }],
+      details: dir ? [dir] : []
+    }
+
+  const runners = runnerSkills(c)
+  const global = !c.project
+  const where = global ? 'globally' : 'in the board or globally'
+  const problems: SetupProblem[] = []
+  const missing = runners.filter((r) => r.missing.length > 0)
+  if (missing.length > 0) {
+    const sameSet = missing.every((r) => r.missing.join() === missing[0].missing.join())
+    const allOf = (r: { missing: string[] }) => r.missing.length === c.skills.length
+    const cause = sameSet
+      ? allOf(missing[0])
+        ? `The Dispatch skills are not installed for ${list(missing.map((r) => r.runner))} ${where}.`
+        : `${list(missing[0].missing)} ${missing[0].missing.length === 1 ? 'is' : 'are'} not installed for ${list(missing.map((r) => r.runner))} ${where}.`
+      : `Not installed ${where}: ${missing.map((r) => `${list(r.missing)} for ${r.runner}`).join('; ')}.`
+    problems.push({
+      cause,
+      affects,
+      fixes: [
+        { kind: 'skills', action: 'install', runners: missing.map((r) => r.runner), global, label: global ? 'Install skills globally' : 'Install skills' },
+        global ? { kind: 'command', command: 'dispatch skills install --global' } : { kind: 'command', command: 'dispatch skills install', cwd: dir ?? undefined }
+      ],
+      ...(global ? { note: 'No board is bound, so they go in your user skills folders. Bind a board to install them next to its AGENTS.md instead.' } : {})
+    })
+  }
+  const outdated = runners.filter((r) => r.outdated.length > 0)
+  if (outdated.length > 0) {
+    const copies = outdated.flatMap((r) => r.outdated)
+    const versions = [...new Set(copies.map((l) => l.installedVersion ?? 'an unknown build'))]
+    problems.push({
+      cause: `${list([...new Set(copies.map((l) => l.skill))])} for ${list(outdated.map((r) => r.runner))} ${copies.length === 1 ? 'is' : 'are'} older than dispatch${c.dispatchVersion ? ` ${c.dispatchVersion}` : ''} (installed by ${list(versions)}).`,
+      affects: 'agents load skills that may describe commands this dispatch has changed',
+      fixes: [
+        { kind: 'skills', action: 'update', runners: outdated.map((r) => r.runner), global, label: 'Update skills' },
+        global ? { kind: 'command', command: 'dispatch skills update --global' } : { kind: 'command', command: 'dispatch skills update', cwd: dir ?? undefined }
+      ]
+    })
+  }
+
+  const details = runners.map((r) => `${r.runner}: ${r.scopes.length > 0 ? r.scopes.map((s) => SCOPE_WORD[s]).join(' and ') : 'none'}${r.missing.length > 0 && r.scopes.length > 0 ? ` (no ${list(r.missing)})` : ''}`)
+  for (const l of runners.flatMap((r) => r.kept)) details.push(keptLine(l))
+  if (global) details.push(dir ? 'The board has no dispatch.json yet: only global skills were checked.' : 'No board bound: only global skills were checked.')
+  const version = c.dispatchVersion ? ` (dispatch ${c.dispatchVersion})` : ''
+  return {
+    id: 'skills',
+    title,
+    status: problems.length > 0 ? 'warn' : 'ok',
+    summary:
+      problems.length === 0
+        ? `Installed for ${list(runners.map((r) => r.runner))}${version}`
+        : missing.length > 0
+          ? `Not installed for ${list(missing.map((r) => r.runner))}`
+          : `Older than this dispatch for ${list(outdated.map((r) => r.runner))}`,
+    problems,
+    details
+  }
+}
+
+function keptLine(l: SkillLocation): string {
+  const why =
+    l.status === 'modified'
+      ? 'edited since it was installed; Install and Update leave it as it is'
+      : l.status === 'newer'
+        ? `installed by a newer dispatch (${l.installedVersion ?? 'unknown'}); update Dispatch to match`
+        : 'not installed by Dispatch; Install and Update leave it as it is'
+  return `${l.skill} for ${l.runner} (${l.path}): ${why}.`
 }
 
 // -------------------------------------------------------------------------------------------- orca
@@ -249,6 +377,7 @@ export type SetupConfig = { dispatchPath: string; orcaPath: string }
 export type SetupRunners = {
   dispatch: (bin: string) => Promise<DispatchBinaryCheck>
   doctor: (bin: string, dir: string) => Promise<BoardDoctorCheck>
+  skills: (bin: string, dir: string | null) => Promise<SkillsCheck>
   orca: (setting: string) => Promise<OrcaCliCheck>
   gh: () => Promise<GhCliCheck>
   now: () => number
@@ -259,6 +388,7 @@ export function defaultRunners(ghBin = 'gh', execPath: string = process.execPath
   return {
     dispatch: (bin) => checkDispatchBinary({ bin }),
     doctor: (bin, cwd) => checkBoardDoctor({ bin, cwd }),
+    skills: (bin, dir) => checkSkills({ bin, dir }),
     orca: (setting) => checkOrcaCli({ setting, execPath }),
     gh: () => checkGhCli({ bin: ghBin }),
     now: () => Date.now()
@@ -276,6 +406,8 @@ export class SetupChecker {
   private orca: Cached<OrcaCliCheck> | null = null
   private gh: Cached<GhCliCheck> | null = null
   private doctors = new Map<string, Cached<BoardDoctorCheck>>()
+  /** Keyed by board directory, '' for none. */
+  private skills = new Map<string, Cached<SkillsCheck>>()
 
   constructor(private readonly runners: SetupRunners) {}
 
@@ -284,6 +416,12 @@ export class SetupChecker {
     this.orca = null
     this.gh = null
     this.doctors.clear()
+    this.skills.clear()
+  }
+
+  /** Drops the skills results (Install or Update skills ran), so the next report lists them again. */
+  clearSkills(): void {
+    this.skills.clear()
   }
 
   async report(cfg: SetupConfig, dir: string | null, force = false): Promise<SetupReport> {
@@ -296,20 +434,27 @@ export class SetupChecker {
     const orca = this.orca
     const gh = this.gh
     let doctor: Cached<BoardDoctorCheck> | null = null
+    let skills: Cached<SkillsCheck> | null = null
     const binary = await dispatch.value
     if (dir && binary.status === 'found') {
       const doctorKey = `${dispatchKey}\n${dir}`
       doctor = this.reuse(this.doctors.get(dir) ?? null, doctorKey, () => this.runners.doctor(cfg.dispatchPath, dir))
       this.doctors.set(dir, doctor)
     }
-    const [o, g, d] = await Promise.all([orca.value, gh.value, doctor?.value ?? null])
+    if (binary.status === 'found') {
+      const skillsKey = `${dispatchKey}\n${dir ?? ''}`
+      skills = this.reuse(this.skills.get(dir ?? '') ?? null, skillsKey, () => this.runners.skills(cfg.dispatchPath, dir))
+      this.skills.set(dir ?? '', skills)
+    }
+    const [o, g, d, k] = await Promise.all([orca.value, gh.value, doctor?.value ?? null, skills?.value ?? null])
     return buildSetupReport({
       dispatch: binary,
       doctor: d,
+      skills: k,
       orca: o,
       gh: g,
       dir,
-      checkedAt: Math.min(dispatch.at, orca.at, gh.at, doctor?.at ?? Infinity)
+      checkedAt: Math.min(dispatch.at, orca.at, gh.at, doctor?.at ?? Infinity, skills?.at ?? Infinity)
     })
   }
 
@@ -322,18 +467,13 @@ export class SetupChecker {
       if (this.orca === (entry as unknown)) this.orca = null
       if (this.gh === (entry as unknown)) this.gh = null
       for (const [k, v] of this.doctors) if (v === (entry as unknown)) this.doctors.delete(k)
+      for (const [k, v] of this.skills) if (v === (entry as unknown)) this.skills.delete(k)
     })
     return entry
   }
 }
 
 // ------------------------------------------------------------------------------------------- words
-
-function list(items: string[]): string {
-  const unique = [...new Set(items)]
-  if (unique.length <= 1) return unique[0] ?? ''
-  return `${unique.slice(0, -1).join(', ')} and ${unique[unique.length - 1]}`
-}
 
 function capitalise(s: string): string {
   const t = s.trim()

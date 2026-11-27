@@ -7,6 +7,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import * as main from './worker.ts'
 import { DOCTOR } from './fixtures-doctor.ts'
+import { SKILLS } from './fixtures-skills.ts'
 import { SETUP_DISPATCH, type SetupBuild } from './fixtures-setup.ts'
 import { SETUP_GH } from './fixtures-setup-cli.ts'
 import type { SetupReport } from './protocol.ts'
@@ -25,35 +26,39 @@ async function world(build: SetupBuild, auth: 'json_logged_in' | 'json_logged_ou
     status: runs.json_reads,
     start: runs.json_mutations,
     'task_--help': runs.issue_links,
-    'workspace_--help': runs.workspace_adopt
+    'workspace_--help': runs.workspace_adopt,
+    skills_list: SKILLS.list_no_board
   })
   main.setupTesting.ghBin = await ghStub(box, SETUP_GH.version, SETUP_GH[auth])
   const board = path.join(box.root, 'board')
   await writeBoard(board, path.join(box.root, 'repo'))
   await writeFile(path.join(board, 'CLAUDE.md'), '')
   await answerWith(board, 'doctor_--json', DOCTOR.no_instructions)
+  await answerWith(board, 'skills_list', SKILLS.list_current)
   const host = mockHost({ settings: { boards: '', dispatchPath: box.dispatch, orcaPath: box.orca } })
   const worker = await mountWorker(main, { host })
   return { box, board, host, worker }
 }
 
-const probes = async (box: Sandbox) => (await box.dispatchCalls()).filter((c) => !c.includes('doctor')).length
+const probes = async (box: Sandbox) => (await box.dispatchCalls()).filter((c) => !c.includes('doctor') && !c.includes('skills')).length
+const skillsCalls = async (box: Sandbox) => (await box.dispatchCalls()).filter((c) => c.includes('| skills '))
 const doctors = async (box: Sandbox) => (await box.dispatchCalls()).filter((c) => c.includes('doctor')).length
 const ghCalls = async (box: Sandbox) => (await readFile(path.join(box.root, 'gh-calls.log'), 'utf8').catch(() => '')).split('\x1e\n').filter(Boolean)
 
 test('setup.check reports every check from the stubs, and an old build turns actions off', async () => {
   const { box, board, worker } = await world('issue_links', 'json_logged_out')
   const r = (await worker.request('setup.check', { dir: board })) as SetupReport
-  assert.deepEqual(r.checks.map((c) => [c.id, c.status]), [['dispatch', 'fail'], ['board', 'warn'], ['orca', 'ok'], ['gh', 'warn']])
+  assert.deepEqual(r.checks.map((c) => [c.id, c.status]), [['dispatch', 'fail'], ['board', 'warn'], ['skills', 'ok'], ['orca', 'ok'], ['gh', 'warn']])
   assert.equal(r.ok, false)
   assert.equal(r.dir, board)
   assert.ok(r.blocked.actions && r.blocked.run && r.blocked.issues)
   assert.deepEqual(r.checks[1].problems.map((p) => p.cause), ['AGENTS.md missing in workflow directory'], 'CLAUDE.md is there')
-  assert.equal(r.checks[2].summary, 'orca 1.4.256')
-  // Probes run in a fresh directory, never the board; doctor runs in the board.
+  assert.equal(r.checks[3].summary, 'orca 1.4.256')
+  // Probes run in a fresh directory, never the board; doctor and the skills list run in the board.
   const calls = await box.dispatchCalls()
-  assert.ok(calls.filter((c) => !c.includes('doctor')).every((c) => !c.startsWith(`${board} |`)))
+  assert.ok(calls.filter((c) => !c.includes('doctor') && !c.includes('skills')).every((c) => !c.startsWith(`${board} |`)))
   assert.ok(calls.includes(`${board} | doctor --json`))
+  assert.ok(calls.includes(`${board} | skills list --json`))
   assert.deepEqual(await ghCalls(box), ['--version', 'auth status --json hosts'])
   await worker.deactivate()
 })
@@ -91,5 +96,70 @@ test('no board: doctor does not run, and a missing dispatch skips it', async () 
   const r = (await worker.request('setup.check', { dir: null })) as SetupReport
   assert.equal(r.checks[1].status, 'skip')
   assert.equal(await doctors(box), 0)
+  await worker.deactivate()
+})
+
+// ---------------------------------------------------------------------------------- ST-05 skills
+
+test('skills: listed in the board; with no board, in a fresh directory for the global copies', async () => {
+  const { box, board, worker } = await world('master')
+  const r = (await worker.request('setup.check', { dir: board })) as SetupReport
+  assert.equal(r.checks[2].status, 'ok')
+  assert.equal(r.checks[2].summary, 'Installed for claude and codex (dispatch 0.1.0)')
+  const n = (await worker.request('setup.check', { dir: null })) as SetupReport
+  assert.equal(n.checks[2].status, 'ok')
+  assert.ok(n.checks[2].details.includes('No board bound: only global skills were checked.'))
+  const calls = await skillsCalls(box)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0], `${board} | skills list --json`)
+  assert.ok(!calls[1].startsWith(`${board} |`) && !calls[1].startsWith(`${box.root} |`), 'a temp directory')
+  await worker.deactivate()
+})
+
+test('setup.skills installs per runner in the board, never with --force, and drops the cached list', async () => {
+  const { box, board, worker } = await world('master')
+  await answerWith(board, 'skills_list', SKILLS.list_none)
+  const before = (await worker.request('setup.check', { dir: board })) as SetupReport
+  assert.equal(before.checks[2].status, 'warn')
+  await answerWith(board, 'skills_install', SKILLS.install_project)
+  await answerWith(board, 'skills_list', SKILLS.list_current)
+  const answer = await worker.request('setup.skills', { dir: board, action: 'install', runners: ['claude', 'codex', 'opencode', 'claude'] })
+  assert.deepEqual(answer, { ok: true, message: `Installed skills for claude and codex in ${board}: 18 installed.`, warnings: [] })
+  const installs = (await skillsCalls(box)).filter((c) => c.includes('install'))
+  assert.deepEqual(installs, [`${board} | skills install --json --runner claude`, `${board} | skills install --json --runner codex`], 'only Run with agent’s runners, once each')
+  const after = (await worker.request('setup.check', { dir: board })) as SetupReport
+  assert.equal(after.checks[2].status, 'ok', 'listed again')
+  assert.equal(await probes(box), 5, 'the other checks stayed cached')
+  await worker.deactivate()
+})
+
+test('setup.skills without a board installs globally; update and kept copies are reported', async () => {
+  const { box, board, worker } = await world('master')
+  await answerWith(await box.dir('probe-answers'), 'skills_install', SKILLS.install_global)
+  const global = await worker.request('setup.skills', { dir: null, action: 'install', runners: ['claude'] })
+  assert.equal(global.ok, true)
+  assert.match(global.message, /^Installed skills for claude globally: 9 installed\.$/)
+  assert.ok((await skillsCalls(box)).some((c) => c.endsWith('| skills install --json --runner claude --global')))
+
+  await answerWith(board, 'skills_update', SKILLS.update)
+  const update = await worker.request('setup.skills', { dir: board, action: 'update', runners: ['codex'] })
+  assert.equal(update.message, `Updated skills for codex in ${board}: 6 updated, 3 unchanged.`)
+  await answerWith(board, 'skills_install', SKILLS.install_modified)
+  const kept = await worker.request('setup.skills', { dir: board, action: 'install', runners: ['claude'] })
+  assert.equal(kept.ok, true)
+  assert.match(kept.warnings[0], /^kept \.claude\/skills\/dispatch-work: it was edited/)
+  await worker.deactivate()
+})
+
+test('setup.skills refuses an unknown action or no runner, and reports a refusal from dispatch', async () => {
+  const { box, board, worker } = await world('master')
+  assert.equal((await worker.request('setup.skills', { dir: board, action: 'remove' as 'install', runners: ['claude'] })).ok, false)
+  assert.equal((await worker.request('setup.skills', { dir: board, action: 'install', runners: ['opencode'] })).ok, false)
+  assert.deepEqual(await skillsCalls(box), [])
+  await answerWith(board, 'skills_install', SKILLS.old)
+  const old = await worker.request('setup.skills', { dir: board, action: 'install', runners: ['claude', 'codex'] })
+  assert.equal(old.ok, false)
+  assert.match(old.message, /^dispatch skills install --json --runner claude: This dispatch build has no skills command \(PabloMoralesEscandon\/Dispatch#22\)/)
+  assert.equal((await skillsCalls(box)).length, 1, 'stops at the first refusal')
   await worker.deactivate()
 })
