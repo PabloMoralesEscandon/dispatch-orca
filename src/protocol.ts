@@ -245,6 +245,33 @@ export type AgentOutcome = 'success' | 'failure' | 'cancellation' | 'superseded'
 export type AgentHint = 'working' | 'needs-attention' | 'idle' | 'stopped'
 
 /**
+ * Attention flag raised by the periodic health check (AG-03, DO-08, ADR 0003). Plugin-side state
+ * only, never written to `dispatch.json`:
+ * - `dead`: the terminal or worktree is gone;
+ * - `stalled`: still `working` with no new output (`lastOutputAt`) for longer than a threshold;
+ * - `did-not-finish`: the agent is idle while the task is still `doing`.
+ */
+export type AgentFlag = 'dead' | 'stalled' | 'did-not-finish'
+
+/** Result of the worker's periodic `orca terminal show` + `orca worktree list` check (AG-03). */
+export type AgentHealthCheck = {
+  /** Active attention flag, or null when the last check saw no problem. */
+  flag: AgentFlag | null
+  /** Short human explanation of why the flag was raised, or null. */
+  reason: string | null
+  /** Unix ms when this flag was first raised (kept across unchanged re-checks), or null. */
+  flaggedAt: number | null
+  /** Unix ms of the terminal's `lastOutputAt` from `orca terminal show`, or null. */
+  lastOutputAt: number | null
+  /** Unix ms when the periodic check last inspected this run. */
+  checkedAt: number
+  /** Whether `orca terminal show` reported the terminal connected (`false` when closed/gone, null if unknown). */
+  terminalConnected: boolean | null
+  /** Whether `orca worktree list` still included this run's worktree (`false` when gone, null if unknown). */
+  worktreePresent: boolean | null
+}
+
+/**
  * Latest matched agent progress for a launched run (DO-08, ADR 0003). Plugin-side state only
  * (stored under `agentProgress`, never in `dispatch.json`), keyed by `<dir>\n<taskId>` like `runs`.
  */
@@ -280,11 +307,13 @@ export type AgentProgress = {
   workspaceRemoved: boolean
   /** Unix ms when `workspace.removed` was observed, or null. */
   workspaceRemovedAt: number | null
+  /** Latest periodic health check result (dead / stalled / did-not-finish), or null before any check. */
+  check?: AgentHealthCheck | null
   /** Unix ms when this record was last updated. */
   updatedAt: number
 }
 
-export type AgentProgressEvent = { kind: 'status' | 'workspace-removed'; progress: AgentProgress }
+export type AgentProgressEvent = { kind: 'status' | 'workspace-removed' | 'check'; progress: AgentProgress }
 
 /**
  * One Setup check's verdict (ST-04, issue #21). `fail`: something the panel uses is missing, and
@@ -478,6 +507,15 @@ declare module 'orca' {
      */
     'agent.progress': { input: { dir?: string } | undefined; output: { progress: Record<string, AgentProgress> } }
     /**
+     * Runs one health check over tasks in `doing` with a recorded terminal (AG-03, DO-08), reading
+     * `orca terminal show` and `orca worktree list` and updating plugin-side attention flags. Never
+     * writes `dispatch.json`. Pass `{ dir }` to check one board, or omit for all boards with runs.
+     */
+    'agent.check': {
+      input: { dir?: string; force?: boolean } | undefined
+      output: { checked: number; progress: Record<string, AgentProgress> }
+    }
+    /**
      * The Setup checks (ST-04): the dispatch binary and its features, `dispatch doctor` on the
      * board in `dir` (none when null), the orca CLI and gh. Results are cached until a setting
      * changes; `force` (Refresh, Check again) runs them all again.
@@ -500,8 +538,9 @@ declare module 'orca' {
     /** The step a `task.run` is on, so the panel can say what it is waiting for. */
     'run.progress': { dir: string; id: string; step: RunStep }
     /**
-     * A launched run's agent changed state (`status`) or its worktree was removed
-     * (`workspace-removed`), after ignoring foreign workspaces and dropping repeats (DO-08).
+     * A launched run's agent changed state (`status`), its worktree was removed
+     * (`workspace-removed`), or the periodic health check raised/cleared a flag (`check`), after
+     * ignoring foreign workspaces and dropping repeats (DO-08).
      */
     'agent.progress': AgentProgressEvent
   }

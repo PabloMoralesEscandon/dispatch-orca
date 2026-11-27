@@ -293,11 +293,102 @@ test('parseStoredRuns and parseStoredProgress skip malformed entries without thr
   const parsed = parseStoredProgress({
     [u.key]: u.progress,
     broken: { dir: DIR },
-    badHint: { ...u.progress, taskId: 'DE-99', hint: 'bogus', state: 'bogus', outcome: 'bogus' }
+    badHint: { ...u.progress, taskId: 'DE-99', hint: 'bogus', state: 'bogus', outcome: 'bogus' },
+    withCheck: {
+      ...u.progress,
+      taskId: 'DE-10',
+      check: {
+        flag: 'stalled',
+        reason: 'silent',
+        flaggedAt: 400,
+        lastOutputAt: 100,
+        checkedAt: 500,
+        terminalConnected: true,
+        worktreePresent: true
+      }
+    },
+    badCheck: { ...u.progress, taskId: 'DE-11', check: { flag: 'bogus' } }
   })
   assert.equal(parsed[u.key]?.hint, 'working')
+  assert.equal(parsed[u.key]?.check, null)
   assert.equal(parsed.broken, undefined)
   assert.equal(parsed.badHint?.hint, null)
   assert.equal(parsed.badHint?.state, null)
   assert.equal(parsed.badHint?.outcome, null)
+  assert.equal(parsed.withCheck?.check?.flag, 'stalled')
+  assert.equal(parsed.withCheck?.check?.lastOutputAt, 100)
+  assert.equal(parsed.badCheck?.check, null)
+})
+
+test('AgentEventTracker clears stalled and did-not-finish when the agent resumes, while preserving dead', () => {
+  const run = makeRun()
+  const key = runStorageKey(run.dir, run.taskId)
+  const tracker = new AgentEventTracker({ now: () => 9_000 })
+
+  const base: AgentProgress = {
+    dir: DIR,
+    taskId: 'DE-01',
+    tasks: ['DE-01'],
+    agent: 'claude',
+    workspace: 'DE-01',
+    worktreePath: WT_PATH,
+    terminal: 'term_1',
+    hint: 'working',
+    state: 'working',
+    mainAgentState: 'working',
+    outcome: null,
+    stateStartedAt: 100,
+    receivedAt: 101,
+    paneKey: 'pane-1',
+    title: 'Claude',
+    workspaceRemoved: false,
+    workspaceRemovedAt: null,
+    check: {
+      flag: 'stalled',
+      reason: 'stalled',
+      flaggedAt: 500,
+      lastOutputAt: 100,
+      checkedAt: 500,
+      terminalConnected: true,
+      worktreePresent: true
+    },
+    updatedAt: 500
+  }
+
+  // New working turn clears stalled immediately.
+  const resumed = tracker.onStatus(statusEvent({ mainAgent: { state: 'working', stateStartedAt: 600 } }), [run], { [key]: base })
+  assert.equal(resumed?.progress.check, null)
+
+  // Working event clears did-not-finish immediately; another idle/stopped event keeps did-not-finish.
+  const dnf: AgentProgress = {
+    ...base,
+    hint: 'idle',
+    state: 'done',
+    mainAgentState: 'done',
+    check: { ...base.check!, flag: 'did-not-finish', reason: 'idle' }
+  }
+  const stillIdle = tracker.onStatus(
+    statusEvent({ state: 'done', mainAgent: { state: 'done', outcome: 'cancellation', stateStartedAt: 700 } }),
+    [run],
+    { [key]: dnf }
+  )
+  assert.equal(stillIdle?.progress.check?.flag, 'did-not-finish')
+  const backToWork = tracker.onStatus(
+    statusEvent({ state: 'working', mainAgent: { state: 'working', stateStartedAt: 800 } }),
+    [run],
+    { [key]: dnf }
+  )
+  assert.equal(backToWork?.progress.check, null)
+
+  // Dead flag is preserved across late events until a health check clears it.
+  const dead: AgentProgress = {
+    ...base,
+    check: { ...base.check!, flag: 'dead', reason: 'gone', terminalConnected: false }
+  }
+  const late = tracker.onStatus(
+    statusEvent({ state: 'done', mainAgent: { state: 'done', stateStartedAt: 900 } }),
+    [run],
+    { [key]: dead }
+  )
+  assert.equal(late?.progress.check?.flag, 'dead')
 })

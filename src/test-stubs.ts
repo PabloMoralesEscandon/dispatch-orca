@@ -163,6 +163,18 @@ export async function orcaAnswerWith(box: Sandbox, key: string, run: { code: num
 }
 
 /**
+ * Makes the fake orca answer `terminal show --terminal <handle> --json` for one specific handle,
+ * so tests with several active runs can return different terminal states in the same check sweep.
+ */
+export async function orcaTerminalShowAnswer(
+  box: Sandbox,
+  handle: string,
+  run: { code: number; stdout: string; stderr: string }
+): Promise<void> {
+  await orcaAnswerWith(box, `terminal_show_${handle}`, run)
+}
+
+/**
  * Makes the fake dispatch answer the Setup probes (run in a fresh empty directory) with recorded
  * runs, keyed as `answerWith` keys them (`--version`, `status`, `start`, `task_--help`,
  * `workspace_--help`). They apply only in directories with no board and no answer of their own.

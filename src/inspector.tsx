@@ -31,7 +31,7 @@ import {
 } from 'orca'
 import { ACTION_LABELS, actionArgs, actionErrorTitle, describeResult, issueRef, offeredActions, requestError } from './actions.ts'
 import { acting, applied, isActing, scopeKey, screenClosed } from './acting.ts'
-import { hintDisplay, progressForTask } from './agent-progress.ts'
+import { progressBadge, progressForTask } from './agent-progress.ts'
 import { AgentProgressSection, readAgentProgress } from './agent-progress-panel.tsx'
 import { issueLabel } from './filters.ts'
 import { RunSection } from './run-panel.tsx'
@@ -432,12 +432,12 @@ function TaskBody({ board, task, slug, repoId }: { board: BoardData; task: TaskD
   const issueText = issueLabel(task, slug)
   const group = board.groups.find((g) => g.id === task.group)
   const progress = progressForTask(dir, task, readAgentProgress())
-  const hint = progress ? hintDisplay(progress) : null
+  const badge = progress ? progressBadge(progress) : null
   return (
     <Stack gap="md">
       <Row gap="xs" align="center" wrap>
         <StateBadge state={task.state} />
-        {hint ? <Badge tone={hint.tone}>{hint.label}</Badge> : null}
+        {badge ? <Badge tone={badge.tone}>{badge.label}</Badge> : null}
         {task.requiresReview ? <Badge tone="neutral">requires review</Badge> : null}
         {issueText ? <Badge tone="accent">{issueText}</Badge> : null}
       </Row>

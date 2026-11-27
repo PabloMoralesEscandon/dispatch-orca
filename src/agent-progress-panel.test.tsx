@@ -572,3 +572,146 @@ test('storage updates from the worker clear stale live overlay entries so storag
   assert.deepEqual(await box.dispatchCalls(), [])
   await worker.deactivate()
 })
+
+test('board and inspector render dead, stalled and did-not-finish flags and include them in Attention', async () => {
+  const board = fourDoingBoard()
+  const switches: { handle: string }[] = []
+  const stored: Record<string, AgentProgress> = {
+    [runStorageKey(DIR, 'DE-01')]: makeProgress({
+      taskId: 'DE-01',
+      agent: 'claude',
+      terminal: 'term_dead-1',
+      hint: null,
+      state: null,
+      mainAgentState: null,
+      check: {
+        flag: 'dead',
+        reason: "claude's terminal was closed while this task is still doing.",
+        flaggedAt: 1_794_924_600_000,
+        lastOutputAt: 1_794_924_500_000,
+        checkedAt: 1_794_924_600_000,
+        terminalConnected: false,
+        worktreePresent: true
+      }
+    }),
+    [runStorageKey(DIR, 'DE-02')]: makeProgress({
+      taskId: 'DE-02',
+      agent: 'codex',
+      terminal: 'term_stall-2',
+      hint: 'working',
+      state: 'working',
+      check: {
+        flag: 'stalled',
+        reason: 'codex is still working with no new output for over 5 min.',
+        flaggedAt: 1_794_924_700_000,
+        lastOutputAt: 1_794_924_300_000,
+        checkedAt: 1_794_924_700_000,
+        terminalConnected: true,
+        worktreePresent: true
+      }
+    }),
+    [runStorageKey(DIR, 'DE-03')]: makeProgress({
+      taskId: 'DE-03',
+      agent: 'claude',
+      terminal: 'term_dnf-3',
+      hint: 'idle',
+      state: 'done',
+      mainAgentState: 'done',
+      check: {
+        flag: 'did-not-finish',
+        reason: 'claude is idle while this task is still doing.',
+        flaggedAt: 1_794_924_800_000,
+        lastOutputAt: 1_794_924_780_000,
+        checkedAt: 1_794_924_800_000,
+        terminalConnected: true,
+        worktreePresent: true
+      }
+    }),
+    [runStorageKey(DIR, 'DE-04')]: makeProgress({
+      taskId: 'DE-04',
+      agent: 'codex',
+      terminal: 'term_ok-4',
+      hint: 'working',
+      state: 'working',
+      check: null
+    })
+  }
+  const host = mockHost({
+    storage: { [PROGRESS_KEY]: stored as never },
+    requests: {
+      'board.current': () => bound(board),
+      'task.show': ({ id }: { id: string }) => ({
+        ok: true,
+        task: { ...RICH_DETAIL, id, state: 'doing', storedState: 'doing', assignedTo: id === 'DE-02' ? 'codex' : 'claude' },
+        stamp: 'stamp-1'
+      }),
+      'terminal.switch': (input) => {
+        switches.push(input)
+        return { ok: true }
+      }
+    }
+  })
+
+  view = await mount(panel, { host })
+  await view.emit('workspace.changed', ctx)
+
+  assert.ok(rowText('DE-01').includes('agent dead'), rowText('DE-01'))
+  assert.equal(rowTerminalButton('DE-01'), null, 'dead terminal hides the Terminal link button')
+  assert.ok(rowText('DE-02').includes('agent stalled Terminal'), rowText('DE-02'))
+  assert.ok(rowText('DE-03').includes('did not finish Terminal'), rowText('DE-03'))
+  assert.ok(rowText('DE-04').includes('agent working Terminal'), rowText('DE-04'))
+
+  assert.equal(view.find({ type: 'Badge', text: 'agent dead' })?.props.tone, 'danger')
+  assert.equal(view.find({ type: 'Badge', text: 'agent stalled' })?.props.tone, 'warning')
+  assert.equal(view.find({ type: 'Badge', text: 'did not finish' })?.props.tone, 'warning')
+
+  // Attention includes the 1 review task (DO-01) plus all 3 flagged tasks (DE-01, DE-02, DE-03), not healthy DE-04.
+  assert.ok(shows('Attention (4)'))
+  await view.select({ label: 'Show' }, 'attention')
+  assert.ok(rowBox('DE-01'))
+  assert.ok(rowBox('DE-02'))
+  assert.ok(rowBox('DE-03'))
+  assert.equal(rowBox('DE-04'), null)
+
+  // Live check update clears stalled on DE-02 -> drops back to working and leaves Attention.
+  await view.post('agent.progress', {
+    kind: 'check',
+    progress: makeProgress({
+      taskId: 'DE-02',
+      agent: 'codex',
+      terminal: 'term_stall-2',
+      hint: 'working',
+      state: 'working',
+      check: {
+        flag: null,
+        reason: null,
+        flaggedAt: null,
+        lastOutputAt: 1_794_924_900_000,
+        checkedAt: 1_794_924_910_000,
+        terminalConnected: true,
+        worktreePresent: true
+      },
+      updatedAt: 1_794_924_910_000
+    })
+  })
+  assert.ok(shows('Attention (3)'))
+  assert.equal(rowBox('DE-02'), null)
+
+  // Open inspector on flagged DE-03 (did not finish): shows flag badge, reason, last state, and Open terminal.
+  await view.press({ type: 'Link', text: 'Idle task' })
+  assert.ok(view.find({ type: 'Badge', text: 'did not finish' }))
+  assert.ok(shows('claude is idle while this task is still doing.'))
+  assert.ok(shows('agent idle'))
+  assert.ok(showsPart('Last output'))
+  await view.press({ type: 'Button', text: 'Open terminal' })
+  assert.deepEqual(switches, [{ handle: 'term_dnf-3' }])
+
+  // Back to board, open inspector on dead DE-01: shows danger badge, reason, and no Open terminal button.
+  await view.press({ type: 'Button', text: 'Back to board' })
+  await view.press({ type: 'Link', text: 'Working task' })
+  assert.ok(view.find({ type: 'Badge', text: 'agent dead' }))
+  assert.ok(shows("claude's terminal was closed while this task is still doing."))
+  assert.equal(view.find({ type: 'Button', text: 'Open terminal' }), null)
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.refusals, [])
+})
