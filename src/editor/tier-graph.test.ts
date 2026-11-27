@@ -1,0 +1,425 @@
+// Tier graph rendering, hover/focus/selection highlighting, warnings and DOM/SVG patching
+// (src/editor/tier-graph.ts). Runs in Node via src/editor/runtime.ts (`render` and `patchChildren`).
+import { afterEach, assert, test } from 'orca/testing'
+import { LIST_MIXED, recordedBoard, STATUS_MIXED } from '../fixtures.ts'
+import { LIST_RICH, STATUS_RICH } from '../fixtures-actions.ts'
+import type { BoardData, GroupView, TaskView } from '../protocol.ts'
+import { patchChildren, render, SVG_NS, textOf, type VChild, type VNode } from './runtime.ts'
+import { resetGraphInteraction, TierGraph, type TierGraphProps } from './tier-graph.ts'
+
+afterEach(() => resetGraphInteraction())
+
+const fakeEvent = (target: Record<string, unknown> = {}) => ({ currentTarget: target, preventDefault() {} }) as unknown as Event
+
+function task(id: string, opts: Partial<TaskView> & { dependsOn?: string[] } = {}): TaskView {
+  const prefix = id.includes('-') ? id.slice(0, id.indexOf('-')) : 'T'
+  return {
+    id,
+    title: opts.title ?? `Task ${id}`,
+    description: opts.description ?? '',
+    group: opts.group ?? prefix,
+    state: opts.state ?? 'ready',
+    requiresReview: opts.requiresReview ?? false,
+    commits: opts.commits ?? 0,
+    assignedTo: opts.assignedTo ?? null,
+    startedBy: opts.startedBy ?? null,
+    completedBy: opts.completedBy ?? null,
+    blockedBy: opts.blockedBy ?? [],
+    issue: opts.issue ?? null,
+    workspace: opts.workspace ?? null,
+    dependsOn: opts.dependsOn ?? [],
+    dependents: opts.dependents ?? []
+  }
+}
+
+function board(tasks: TaskView[], groups: GroupView[] = [{ id: 'DE', name: 'Dev', prefix: 'DE', description: '' }], dir = '/boards/test'): Pick<BoardData, 'dir' | 'groups' | 'tasks'> {
+  return { dir, groups, tasks }
+}
+
+function findAll(nodes: readonly VChild[], match: (n: VNode) => boolean, out: VNode[] = []): VNode[] {
+  for (const n of nodes) {
+    if (typeof n === 'string') continue
+    if (match(n)) out.push(n)
+    findAll(n.children, match, out)
+  }
+  return out
+}
+
+const hasClass = (node: VNode, name: string) => (node.attrs.class ?? '').split(/\s+/).includes(name)
+const drawGraph = (props: TierGraphProps) => render(() => TierGraph(props))
+
+// Minimal stand-in DOM with SVG namespace support, matching src/editor/patch.test.ts.
+class FakeNode {
+  parentNode: FakeElement | null = null
+  constructor(
+    readonly nodeType: number,
+    readonly ownerDocument: FakeDocument
+  ) {}
+  remove(): void {
+    const p = this.parentNode
+    if (!p) return
+    p.childNodes.splice(p.childNodes.indexOf(this), 1)
+    this.parentNode = null
+  }
+}
+class FakeText extends FakeNode {
+  constructor(
+    public data: string,
+    doc: FakeDocument
+  ) {
+    super(3, doc)
+  }
+}
+class FakeElement extends FakeNode {
+  [prop: string]: unknown
+  childNodes: FakeNode[] = []
+  attributes: Record<string, string> = {}
+  listeners: Record<string, ((e: unknown) => void)[]> = {}
+  constructor(
+    readonly tagName: string,
+    doc: FakeDocument,
+    readonly namespaceURI: string | null = null
+  ) {
+    super(1, doc)
+  }
+  get lastChild(): FakeNode | null {
+    return this.childNodes[this.childNodes.length - 1] ?? null
+  }
+  insertBefore(node: FakeNode, ref: FakeNode | null): void {
+    node.remove()
+    const at = ref ? this.childNodes.indexOf(ref) : -1
+    if (at < 0) this.childNodes.push(node)
+    else this.childNodes.splice(at, 0, node)
+    node.parentNode = this
+  }
+  setAttribute(k: string, v: string): void {
+    this.attributes[k] = v
+  }
+  removeAttribute(k: string): void {
+    delete this.attributes[k]
+  }
+  addEventListener(type: string, fn: (e: unknown) => void): void {
+    ;(this.listeners[type] ??= []).push(fn)
+  }
+  dispatch(type: string): void {
+    for (const fn of this.listeners[type] ?? []) fn({ currentTarget: this, preventDefault() {} })
+  }
+}
+class FakeDocument {
+  createElement(tag: string): FakeElement {
+    return new FakeElement(tag.toUpperCase(), this, null)
+  }
+  createElementNS(ns: string, tag: string): FakeElement {
+    return new FakeElement(tag, this, ns)
+  }
+  createTextNode(data: string): FakeText {
+    return new FakeText(data, this)
+  }
+}
+function findDom(root: FakeElement, match: (e: FakeElement) => boolean, out: FakeElement[] = []): FakeElement[] {
+  for (const c of root.childNodes) {
+    if (!(c instanceof FakeElement)) continue
+    if (match(c)) out.push(c)
+    findDom(c, match, out)
+  }
+  return out
+}
+
+test('empty board renders an EmptyState and no SVG', () => {
+  const tree = drawGraph({ board: board([], []) })
+  assert.ok(textOf(tree).includes('No tasks yet'))
+  assert.equal(findAll(tree, (n) => n.tag === 'svg').length, 0)
+})
+
+test('renders tier columns, node details, state colours and SVG dependency lines from dependency to dependent', () => {
+  const b = board([
+    task('DE-01', { title: 'Schema', state: 'done', requiresReview: true, completedBy: 'claude' }),
+    task('DE-02', { title: 'Parser', state: 'doing', assignedTo: 'codex', requiresReview: true, dependsOn: ['DE-01'] }),
+    task('DE-03', { title: '', state: 'blocked', dependsOn: ['DE-02'] }),
+    task('DE-04', { title: 'Draft', state: 'proposed' })
+  ])
+  const tree = drawGraph({ board: b })
+
+  // Tier columns left to right.
+  const cols = findAll(tree, (n) => hasClass(n, 'tg-column'))
+  assert.deepEqual(
+    cols.map((c) => textOf([c])),
+    ['Tier 1 2', 'Tier 2 1', 'Tier 3 1']
+  )
+
+  // Node cards carry state tones, review flag, assigned actor and title fallback.
+  const nodes = findAll(tree, (n) => hasClass(n, 'tg-node'))
+  assert.equal(nodes.length, 4)
+  const byId = new Map(nodes.map((n) => [n.attrs['data-task-id'], n]))
+
+  assert.equal(byId.get('DE-01')!.attrs['data-tone'], 'success')
+  assert.ok(hasClass(byId.get('DE-01')!, 'tone-success'))
+  assert.ok(textOf([byId.get('DE-01')!]).includes('requires review'))
+  assert.equal(textOf([byId.get('DE-01')!]).includes('@'), false, 'done task without assignedTo shows no @actor')
+
+  assert.equal(byId.get('DE-02')!.attrs['data-tone'], 'accent')
+  assert.ok(hasClass(byId.get('DE-02')!, 'state-doing'))
+  assert.ok(textOf([byId.get('DE-02')!]).includes('@codex'))
+  assert.ok(textOf([byId.get('DE-02')!]).includes('requires review'))
+
+  assert.equal(byId.get('DE-03')!.attrs['data-tone'], 'warning')
+  assert.ok(textOf([byId.get('DE-03')!]).includes('(no title)'))
+
+  assert.equal(byId.get('DE-04')!.attrs['data-tone'], 'neutral')
+  assert.equal(textOf([byId.get('DE-04')!]).includes('requires review'), false)
+
+  // SVG layer uses SVG_NS, defines arrow markers and draws lines dependency -> dependent.
+  const svgs = findAll(tree, (n) => n.tag === 'svg')
+  assert.equal(svgs.length, 1)
+  assert.equal(svgs[0].ns, SVG_NS)
+  const markers = findAll([svgs[0]], (n) => n.tag === 'marker')
+  assert.ok(markers.length >= 4 && markers.every((m) => m.ns === SVG_NS))
+  const edges = findAll([svgs[0]], (n) => hasClass(n, 'tg-edge'))
+  assert.deepEqual(
+    edges.map((e) => [e.attrs['data-from'], e.attrs['data-to'], e.ns]),
+    [
+      ['DE-01', 'DE-02', SVG_NS],
+      ['DE-02', 'DE-03', SVG_NS]
+    ]
+  )
+  for (const e of edges) {
+    assert.ok(e.attrs.d.startsWith('M '))
+    assert.equal(e.attrs['marker-end'], 'url(#tg-arrow-default)')
+  }
+})
+
+test('hovering a task highlights its dependencies, dependents and edges, and moves highlighted paths on top', () => {
+  const b = board([
+    task('DE-01', { state: 'done' }),
+    task('DE-02', { state: 'doing', dependsOn: ['DE-01'] }),
+    task('DE-03', { state: 'blocked', dependsOn: ['DE-02'] }),
+    task('DE-04', { state: 'ready' }),
+    task('DE-05', { state: 'blocked', dependsOn: ['DE-04'] })
+  ])
+
+  const hoveredLog: (string | null)[] = []
+  const props: TierGraphProps = { board: b, onHoverTask: (id) => hoveredLog.push(id) }
+
+  // Initial render: no highlight.
+  let tree = drawGraph(props)
+  const de02 = findAll(tree, (n) => n.attrs['data-task-id'] === 'DE-02')[0]
+  de02.on.mouseenter(fakeEvent())
+  assert.deepEqual(hoveredLog, ['DE-02'])
+
+  // Re-render while hovering DE-02.
+  tree = drawGraph(props)
+  const nodes = new Map(findAll(tree, (n) => hasClass(n, 'tg-node')).map((n) => [n.attrs['data-task-id'], n]))
+  assert.ok(hasClass(nodes.get('DE-02')!, 'is-active'))
+  assert.ok(hasClass(nodes.get('DE-01')!, 'is-dependency') && hasClass(nodes.get('DE-01')!, 'is-related'))
+  assert.ok(hasClass(nodes.get('DE-03')!, 'is-dependent') && hasClass(nodes.get('DE-03')!, 'is-related'))
+  assert.ok(hasClass(nodes.get('DE-04')!, 'is-muted'))
+  assert.ok(hasClass(nodes.get('DE-05')!, 'is-muted'))
+
+  // Highlighted edges paint last (on top) inside <g>.
+  const edges = findAll(tree, (n) => hasClass(n, 'tg-edge'))
+  assert.deepEqual(
+    edges.map((e) => e.key),
+    ['DE-04->DE-05', 'DE-01->DE-02', 'DE-02->DE-03'],
+    'muted edges render before highlighted edges'
+  )
+  assert.ok(hasClass(edges[0], 'is-muted'))
+  assert.equal(edges[0].attrs['marker-end'], 'url(#tg-arrow-muted)')
+  assert.ok(hasClass(edges[1], 'is-highlighted') && hasClass(edges[1], 'is-dependency'))
+  assert.equal(edges[1].attrs['marker-end'], 'url(#tg-arrow-dependency)')
+  assert.ok(hasClass(edges[2], 'is-highlighted') && hasClass(edges[2], 'is-dependent'))
+  assert.equal(edges[2].attrs['marker-end'], 'url(#tg-arrow-dependent)')
+
+  const summary = findAll(tree, (n) => hasClass(n, 'tg-summary'))[0]
+  assert.equal(textOf([summary]), 'DE-02 · 1 dependency · 1 dependent')
+
+  // Moving straight to DE-04 and then receiving DE-02's stale mouseleave keeps DE-04 hovered
+  // and does not emit a spurious onHoverTask(null).
+  nodes.get('DE-04')!.on.mouseenter(fakeEvent())
+  nodes.get('DE-02')!.on.mouseleave(fakeEvent())
+  assert.deepEqual(hoveredLog, ['DE-02', 'DE-04'])
+  tree = drawGraph(props)
+  const afterSwitch = new Map(findAll(tree, (n) => hasClass(n, 'tg-node')).map((n) => [n.attrs['data-task-id'], n]))
+  assert.ok(hasClass(afterSwitch.get('DE-04')!, 'is-active'))
+  assert.ok(hasClass(afterSwitch.get('DE-05')!, 'is-dependent'))
+
+  // Leaving DE-04 clears the highlight and reports null once.
+  afterSwitch.get('DE-04')!.on.mouseleave(fakeEvent())
+  assert.deepEqual(hoveredLog, ['DE-02', 'DE-04', null])
+  tree = drawGraph(props)
+  assert.equal(findAll(tree, (n) => hasClass(n, 'is-active')).length, 0)
+  assert.equal(findAll(tree, (n) => hasClass(n, 'is-muted')).length, 0)
+
+  // Leaving the canvas while a node is hovered also clears hover cleanly.
+  findAll(tree, (n) => n.attrs['data-task-id'] === 'DE-01')[0].on.mouseenter(fakeEvent())
+  tree = drawGraph(props)
+  const canvas = findAll(tree, (n) => hasClass(n, 'tg-canvas'))[0]
+  canvas.on.mouseleave(fakeEvent())
+  tree = drawGraph(props)
+  assert.equal(findAll(tree, (n) => hasClass(n, 'is-active')).length, 0)
+  assert.deepEqual(hoveredLog, ['DE-02', 'DE-04', null, 'DE-01', null])
+})
+
+test('controlled hoveredId, board switching and all-cycle summary behave cleanly', () => {
+  const b1 = board([task('DE-01'), task('DE-02', { dependsOn: ['DE-01'] })], undefined, '/boards/one')
+  const b2 = board([task('DE-01'), task('DE-02')], undefined, '/boards/two')
+
+  // Controlled hoveredId overrides selectedId; null falls back to selectedId.
+  let tree = drawGraph({ board: b1, hoveredId: 'DE-01', selectedId: 'DE-02' })
+  assert.ok(hasClass(findAll(tree, (n) => n.attrs['data-task-id'] === 'DE-01')[0], 'is-active'))
+  tree = drawGraph({ board: b1, hoveredId: null, selectedId: 'DE-02' })
+  assert.ok(hasClass(findAll(tree, (n) => n.attrs['data-task-id'] === 'DE-02')[0], 'is-active'))
+
+  // Hovering DE-01 on board one does not highlight DE-01 when another board directory is rendered.
+  tree = drawGraph({ board: b1 })
+  findAll(tree, (n) => n.attrs['data-task-id'] === 'DE-01')[0].on.mouseenter(fakeEvent())
+  const treeTwo = drawGraph({ board: b2 })
+  assert.equal(findAll(treeTwo, (n) => hasClass(n, 'is-active')).length, 0)
+
+  // A board where every task is on a cycle omits "0 tiers" from the summary.
+  const onlyCycle = board([task('DE-01', { dependsOn: ['DE-02'] }), task('DE-02', { dependsOn: ['DE-01'] })], undefined, '/boards/cycle')
+  const cycleTree = drawGraph({ board: onlyCycle })
+  const summary = textOf(findAll(cycleTree, (n) => hasClass(n, 'tg-summary')))
+  assert.equal(summary, 'cycle lane · 2 tasks · 2 dependencies')
+})
+
+test('keyboard focus, selectedId and click onSelectTask work cleanly', () => {
+  const b = board([
+    task('DE-01'),
+    task('DE-02', { dependsOn: ['DE-01'] })
+  ])
+  const clicked: string[] = []
+  let tree = drawGraph({ board: b, selectedId: 'DE-01', onSelectTask: (id) => clicked.push(id) })
+  let nodes = new Map(findAll(tree, (n) => hasClass(n, 'tg-node')).map((n) => [n.attrs['data-task-id'], n]))
+  assert.ok(hasClass(nodes.get('DE-01')!, 'is-active') && hasClass(nodes.get('DE-01')!, 'is-selected'))
+  assert.equal(nodes.get('DE-01')!.attrs['aria-pressed'], 'true')
+  assert.ok(hasClass(nodes.get('DE-02')!, 'is-dependent'))
+
+  // Keyboard focus on DE-02 overrides selectedId while focused.
+  nodes.get('DE-02')!.on.focus(fakeEvent())
+  tree = drawGraph({ board: b, selectedId: 'DE-01', onSelectTask: (id) => clicked.push(id) })
+  nodes = new Map(findAll(tree, (n) => hasClass(n, 'tg-node')).map((n) => [n.attrs['data-task-id'], n]))
+  assert.ok(hasClass(nodes.get('DE-02')!, 'is-active'))
+  assert.ok(hasClass(nodes.get('DE-01')!, 'is-dependency'))
+
+  // Clicking DE-02 invokes onSelectTask.
+  nodes.get('DE-02')!.on.click(fakeEvent())
+  assert.deepEqual(clicked, ['DE-02'])
+
+  // Blur falls back to selectedId.
+  nodes.get('DE-02')!.on.blur(fakeEvent())
+  tree = drawGraph({ board: b, selectedId: 'DE-01' })
+  nodes = new Map(findAll(tree, (n) => hasClass(n, 'tg-node')).map((n) => [n.attrs['data-task-id'], n]))
+  assert.ok(hasClass(nodes.get('DE-01')!, 'is-active'))
+})
+
+test('matchedIds dims non-matching tasks and edges while keeping tier positions unchanged', () => {
+  const b = board([
+    task('DE-01', { state: 'done' }),
+    task('DE-02', { state: 'ready', dependsOn: ['DE-01'] }),
+    task('DE-03', { state: 'blocked', dependsOn: ['DE-02'] })
+  ])
+  const full = drawGraph({ board: b })
+  const filtered = drawGraph({ board: b, matchedIds: new Set(['DE-02', 'DE-03']) })
+
+  const fullStyles = findAll(full, (n) => hasClass(n, 'tg-node')).map((n) => [n.attrs['data-task-id'], n.attrs.style])
+  const filteredNodes = findAll(filtered, (n) => hasClass(n, 'tg-node'))
+  assert.deepEqual(
+    filteredNodes.map((n) => [n.attrs['data-task-id'], n.attrs.style]),
+    fullStyles,
+    'every task keeps its exact tier coordinates when filtered'
+  )
+  const byId = new Map(filteredNodes.map((n) => [n.attrs['data-task-id'], n]))
+  assert.ok(hasClass(byId.get('DE-01')!, 'is-filtered-out'))
+  assert.equal(hasClass(byId.get('DE-02')!, 'is-filtered-out'), false)
+  assert.ok(textOf(filtered).includes('2 matching'))
+
+  // Edge touching filtered-out DE-01 is dimmed; edge between matching tasks is not.
+  const edges = new Map(findAll(filtered, (n) => hasClass(n, 'tg-edge')).map((e) => [e.key, e]))
+  assert.ok(hasClass(edges.get('DE-01->DE-02')!, 'is-filtered-out'))
+  assert.equal(hasClass(edges.get('DE-02->DE-03')!, 'is-filtered-out'), false)
+})
+
+test('cycle lane and unknown-dependency warnings render as warning callouts alongside the graph', () => {
+  const manyUnknowns = Array.from({ length: 10 }, (_, i) => `GHOST-${i + 1}`)
+  const b = board([
+    task('DE-01', { dependsOn: manyUnknowns }),
+    task('DE-02', { dependsOn: ['DE-03'] }),
+    task('DE-03', { dependsOn: ['DE-02'] }),
+    task('DE-04', { dependsOn: ['DE-04'] })
+  ])
+  const tree = drawGraph({ board: b })
+  const callouts = findAll(tree, (n) => hasClass(n, 'o-callout'))
+  assert.equal(callouts.length, 2)
+  const allText = textOf(callouts)
+  assert.ok(allText.includes('2 dependency cycles detected'))
+  assert.ok(allText.includes('Cycle involving DE-02, DE-03'))
+  assert.ok(allText.includes('Task DE-04 depends on itself'))
+  assert.ok(allText.includes('Ignored 10 unknown dependencies'))
+  assert.ok(allText.includes('…and 2 more.'))
+
+  const cycleCol = findAll(tree, (n) => hasClass(n, 'tg-column') && hasClass(n, 'is-cycle'))
+  assert.equal(cycleCol.length, 1)
+  const cycleEdges = findAll(tree, (n) => hasClass(n, 'tg-edge') && hasClass(n, 'is-cycle'))
+  assert.equal(cycleEdges.length, 3)
+  assert.ok(cycleEdges.every((e) => e.attrs['marker-end'] === 'url(#tg-arrow-cycle)'))
+})
+
+const hasDomClass = (e: FakeElement, name: string) => (e.attributes.class ?? '').split(/\s+/).includes(name)
+
+test('small recorded boards and a large 55-task board patch cleanly into DOM with SVG_NS and reuse nodes on hover', () => {
+  // Small recorded boards.
+  for (const rec of [recordedBoard(LIST_MIXED, STATUS_MIXED), recordedBoard(LIST_RICH, STATUS_RICH)]) {
+    const doc = new FakeDocument()
+    const root = doc.createElement('main')
+    patchChildren(root as unknown as Element, drawGraph({ board: rec }))
+    const svgEls = findDom(root, (e) => e.namespaceURI === SVG_NS)
+    assert.ok(svgEls.length > 0, 'SVG elements created with SVG namespace')
+    const nodeEls = findDom(root, (e) => hasDomClass(e, 'tg-node'))
+    assert.equal(nodeEls.length, rec.tasks.length)
+  }
+
+  // Large 55-task board across 5 tiers.
+  const groups = [
+    { id: 'AA', name: 'Alpha', prefix: 'AA', description: '' },
+    { id: 'BB', name: 'Beta', prefix: 'BB', description: '' },
+    { id: 'CC', name: 'Gamma', prefix: 'CC', description: '' }
+  ]
+  const tasks: TaskView[] = []
+  const byTier: string[][] = Array.from({ length: 5 }, () => [])
+  for (let tier = 0; tier < 5; tier++) {
+    for (let i = 0; i < 11; i++) {
+      const g = groups[(tier + i) % groups.length].id
+      const id = `${g}-${String(tier * 11 + i + 1).padStart(2, '0')}`
+      const deps = tier === 0 ? [] : [byTier[tier - 1][i], byTier[tier - 1][(i + 3) % 11]]
+      tasks.push(task(id, { group: g, state: tier === 0 ? 'done' : tier === 1 ? 'doing' : 'blocked', dependsOn: deps }))
+      byTier[tier].push(id)
+    }
+  }
+  const large = board(tasks, groups, '/boards/large')
+  const doc = new FakeDocument()
+  const root = doc.createElement('main')
+
+  patchChildren(root as unknown as Element, drawGraph({ board: large }))
+  const initialNodes = findDom(root, (e) => hasDomClass(e, 'tg-node'))
+  const initialPaths = findDom(root, (e) => e.tagName === 'path' && hasDomClass(e, 'tg-edge'))
+  assert.equal(initialNodes.length, 55)
+  assert.equal(initialPaths.length, 4 * 11 * 2)
+  assert.ok(initialPaths.every((p) => p.namespaceURI === SVG_NS))
+
+  // Hovering a middle-tier node reuses every DOM node and SVG path in place.
+  const targetId = byTier[2][5]
+  const targetEl = initialNodes.find((e) => e.attributes['data-task-id'] === targetId)!
+  targetEl.dispatch('mouseenter')
+  patchChildren(root as unknown as Element, drawGraph({ board: large }))
+
+  const afterNodes = findDom(root, (e) => hasDomClass(e, 'tg-node'))
+  const afterPaths = findDom(root, (e) => e.tagName === 'path' && hasDomClass(e, 'tg-edge'))
+  assert.deepEqual(afterNodes, initialNodes, 'hovering reuses all 55 node button elements in place')
+  assert.equal(new Set(afterPaths).size, initialPaths.length)
+  assert.ok(
+    afterPaths.every((p) => initialPaths.includes(p)),
+    'hovering reuses every SVG <path> element when bringing highlighted lines to the top'
+  )
+  assert.ok(hasDomClass(targetEl, 'is-active'))
+  assert.ok(hasDomClass(afterPaths[afterPaths.length - 1], 'is-highlighted'))
+})
