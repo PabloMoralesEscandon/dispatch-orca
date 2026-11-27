@@ -20,9 +20,7 @@ import type { AgentProgress, AgentProgressEvent, AgentRun } from './protocol.ts'
 import { orcaTerminalShowAnswer, sandbox, worktreeRow, writeBoard } from './test-stubs.ts'
 
 afterEach(() => {
-  healthTesting.intervalMs = HEALTH_CHECK_INTERVAL_MS
-  healthTesting.stallThresholdMs = STALL_THRESHOLD_MS
-  healthTesting.now = () => Date.now()
+  healthTesting.reset()
 })
 
 const BASE_TIME = 1_795_761_000_000
@@ -106,13 +104,32 @@ async function dispatchSave(dir: string, text: string): Promise<void> {
   await rename(tmp, path.join(dir, 'dispatch.json'))
 }
 
-async function until(check: () => boolean | Promise<boolean>, ms = 25_000): Promise<boolean> {
-  const end = Date.now() + ms
-  while (Date.now() < end) {
-    if (await check()) return true
-    await new Promise((r) => setTimeout(r, 25))
+function fakeIntervals() {
+  let nextId = 1
+  const active = new Map<number, { fn: () => unknown; ms: number }>()
+  const registered: { id: number; fn: () => unknown; ms: number }[] = []
+  const cleared: number[] = []
+  return {
+    setInterval(fn: () => unknown, ms: number) {
+      const id = nextId++
+      const entry = { id, fn, ms }
+      active.set(id, { fn, ms })
+      registered.push(entry)
+      return id
+    },
+    clearInterval(id: unknown) {
+      const n = id as number
+      if (active.delete(n)) cleared.push(n)
+    },
+    activeCount: () => active.size,
+    intervals: () => [...active.values()].map((e) => e.ms),
+    clearedCount: () => cleared.length,
+    registered,
+    async tick() {
+      const fns = [...active.values()].map((e) => e.fn)
+      await Promise.all(fns.map((fn) => fn()))
+    }
   }
-  return await check()
 }
 
 function assertReadOnlyDispatch(calls: readonly string[]): void {
@@ -458,9 +475,11 @@ test('periodic timer checks doing tasks automatically, follows sequences, and st
     recordedTerminalShow({ handle: 'term_seq-3', worktreePath: wtSeq, lastOutputAt: BASE_TIME - 600_000 })
   )
 
-  healthTesting.intervalMs = 100
+  const scheduler = fakeIntervals()
   healthTesting.stallThresholdMs = 300_000
   healthTesting.now = () => BASE_TIME
+  healthTesting.setInterval = scheduler.setInterval
+  healthTesting.clearInterval = scheduler.clearInterval
 
   const seqRun = makeRun(dir, 'DE-03', wtSeq, {
     terminal: 'term_seq-3',
@@ -471,14 +490,29 @@ test('periodic timer checks doing tasks automatically, follows sequences, and st
     storage: { [RUNS_KEY]: { [runStorageKey(dir, 'DE-03')]: seqRun } as never }
   })
   const worker = await mountWorker(main, { host })
+  assert.deepEqual(scheduler.intervals(), [HEALTH_CHECK_INTERVAL_MS])
+  const firstTimerFn = scheduler.registered[0].fn
 
-  // Periodic timer fires on its own and flags the stalled sequence run.
-  assert.ok(await until(() => checkPosts(worker).length >= 1), 'periodic timer flagged stalled sequence run')
+  // Periodic timer fires and flags the stalled sequence run; an overlapping tick is skipped.
+  await Promise.all([scheduler.tick(), scheduler.tick()])
+  assert.equal(checkPosts(worker).length, 1, 'periodic timer flagged stalled sequence run')
+  assert.equal((await box.dispatchCalls()).length, 1, 'overlapping tick does not start a second sweep')
+  assert.equal((await box.orcaCalls()).length, 2, 'single sweep probes worktree list and terminal show once')
   const post = checkPosts(worker)[0]
   assert.equal(post.progress.taskId, 'DE-03')
   assert.deepEqual(post.progress.tasks, ['DE-03', 'DE-04', 'DE-05'])
   assert.equal(post.progress.check?.flag, 'stalled')
+
+  // Deactivating clears the interval and stops any further periodic checks.
   await worker.deactivate()
+  assert.equal(scheduler.activeCount(), 0, 'deactivate clears the periodic health timer')
+  assert.equal(scheduler.clearedCount(), 1)
+  const dispatchAfterDeactivate = (await box.dispatchCalls()).length
+  const orcaAfterDeactivate = (await box.orcaCalls()).length
+  await scheduler.tick()
+  await firstTimerFn()
+  assert.equal((await box.dispatchCalls()).length, dispatchAfterDeactivate)
+  assert.equal((await box.orcaCalls()).length, orcaAfterDeactivate)
 
   // Once DE-04 finishes on disk, the periodic timer sees no doing tasks and makes zero orca calls.
   await writeFile(
@@ -496,16 +530,25 @@ test('periodic timer checks doing tasks automatically, follows sequences, and st
   const orcaBeforeDone = (await box.orcaCalls()).length
 
   const workerAfterDone = await mountWorker(main, { host })
-  assert.ok(
-    await until(async () => (await box.dispatchCalls()).length > dispatchBeforeDone),
+  assert.deepEqual(scheduler.intervals(), [HEALTH_CHECK_INTERVAL_MS])
+  await scheduler.tick()
+  assert.equal(
+    (await box.dispatchCalls()).length,
+    dispatchBeforeDone + 1,
     'periodic timer checked the updated board'
   )
-  // Cached empty doing list avoids repeat dispatch calls.
-  await new Promise((r) => setTimeout(r, 350))
+  assert.equal((await box.orcaCalls()).length, orcaBeforeDone, 'periodic timer skipped orca once no task was doing')
+
+  // Subsequent ticks reuse the cached empty doing list without repeating dispatch or orca calls.
+  await scheduler.tick()
+  await scheduler.tick()
+  await scheduler.tick()
   assert.equal((await box.orcaCalls()).length, orcaBeforeDone, 'periodic timer skipped orca once no task was doing')
   assert.equal((await box.dispatchCalls()).length, dispatchBeforeDone + 1, 'cached empty doing list avoids repeat dispatch calls')
   assertReadOnlyDispatch(await box.dispatchCalls())
   await workerAfterDone.deactivate()
+  assert.equal(scheduler.activeCount(), 0)
+  assert.equal(scheduler.clearedCount(), 2)
 })
 
 test('stale terminal handle re-attaches to a live agent terminal in the same worktree instead of flagging dead', async () => {
