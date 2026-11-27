@@ -79,5 +79,7 @@ test('a repo Orca does not list, or a bad id, asks about this host without --wor
   await worker.request('agents.installed', { repoId: 'not-a-repo' })
   await worker.request('agents.installed', { repoId: '--worktree' })
   assert.deepEqual(await installedCalls(), ['agent installed --json', 'agent installed --json'])
+  assert.ok(worker.logs.some((l) => l.includes("no Orca repo not-a-repo; listing this host's agents")), worker.logs.join(' | '))
+  assert.ok(worker.logs.some((l) => l.includes("no Orca repo (none given); listing this host's agents")))
   await worker.deactivate()
 })

@@ -935,6 +935,10 @@ export default function activate(orca: OrcaWorkerApi): void {
       async () => {
         const known = repoId ? await repos(bin) : null
         const repo = known?.ok ? known.repos.find((r) => r.id === repoId) : undefined
+        if (!repo)
+          orca.log(
+            `agents.installed: ${known && !known.ok ? `orca repo list failed (${known.error.code})` : `no Orca repo ${repoId ?? '(none given)'}`}; listing this host's agents`
+          )
         const args = ['agent', 'installed', ...(repo ? ['--worktree', repoWorktreeSelector(repo)] : [])]
         const out = await runOrca(args, { bin, timeoutMs: 15_000 })
         const list = harnessListFrom(out, ['orca', ...args, '--json'].join(' '), Date.now())
