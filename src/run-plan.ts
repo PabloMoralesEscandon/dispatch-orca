@@ -1,6 +1,5 @@
-// The pure parts of "Run with agent" (DO-07, ADR 0010): the worktree's
-// name, the `--external` id Dispatch stores, the brief the agent gets, and reading what the orca
-// CLI printed. No Node imports, so the panel and the tests use the same rules as the worker.
+// The pure parts of "Run with agent" (DO-07, ADR 0010): the worktree's name, the `--external` id
+// Dispatch stores, the brief the agent gets, and reading what the orca CLI printed. No Node imports, so the panel and the tests use the same rules as the worker.
 import { issueRef } from './actions.ts'
 import type { IssueLink } from './protocol.ts'
 

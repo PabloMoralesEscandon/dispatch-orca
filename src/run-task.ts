@@ -5,8 +5,8 @@
 // `orca terminal send --enter --wait-submit` with the brief, so the agent acts on a started task
 // (ADR 0002: never the host's agent.launch, which drops the prompt). The agent is any harness id in
 // the worker's current `orca agent installed` list (AG-09); anything else is refused before Orca or
-// Dispatch is changed. Once the brief is typed into a
-// live agent the run is kept, even when Orca does not confirm a turn started (AG-10). When a step
+// Dispatch is changed. Once the brief is typed into a live agent the run is kept, even when Orca
+// does not confirm a turn started (AG-10). When a step
 // fails before that, or the agent's terminal is gone, what the run did is undone in reverse and the
 // answer says what was undone: the agent's terminal is closed, the task unassigned, the workspace
 // record removed, and the worktree removed only if this run created it and it is clean.

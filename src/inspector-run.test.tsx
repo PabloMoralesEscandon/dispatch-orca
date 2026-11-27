@@ -145,6 +145,24 @@ test('no installed agents: no Run button, and the note says what to do', async (
   assert.ok(!view?.find({ type: 'Button', text: 'Run with Claude' }))
 })
 
+test('a run the worker refuses because Orca no longer lists the agent says so, and nothing changed', async () => {
+  await open(READY, () => ({
+    ok: false,
+    error: {
+      step: 'check',
+      code: 'unknown_agent',
+      message: 'cursor is not an agent Orca can launch here. Pick one of claude, claude-agent-teams, codex.',
+      command: `orca agent installed --worktree id:${REPO.id}::${REPO.path} --json`
+    },
+    rollback: [],
+    board: null
+  }), undefined, { persisted: { runAgents: { [DIR]: 'cursor' } } })
+  await view?.press({ text: 'Run with Cursor' })
+  assert.ok(shows('Orca cannot launch that agent here'))
+  assert.ok(shows('cursor is not an agent Orca can launch here. Pick one of claude, claude-agent-teams, codex.'))
+  assert.ok(shows('Nothing had been changed.'))
+})
+
 test('Refresh lists the agents again in Orca', async () => {
   const { listed } = await open(READY)
   await view?.press({ type: 'IconButton', label: 'Refresh' })
