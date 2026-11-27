@@ -427,6 +427,51 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   /**
+   * The board a board file names (`board.open`, ADR 0012): read like a bound board, its repo the
+   * Orca repo at the path dispatch.json records. Boards is only consulted, never written: a
+   * directory no line binds to this repo still opens, marked `file`.
+   */
+  async function openBoard(rawDir: unknown, signal?: AbortSignal): Promise<BoardView> {
+    const raw = typeof rawDir === 'string' ? expandHome(rawDir.trim()) : ''
+    const fail = (error: ViewError, at: string | null): BoardView => ({ state: 'error', repo: null, dir: at, error })
+    if (!path.isAbsolute(raw))
+      return fail({ code: 'invalid_dir', message: 'The board file must name an absolute directory, or one starting with ~.' }, null)
+    // resolve, not normalize: `/boards/x/` is the same board as `/boards/x`.
+    const dir = path.resolve(raw)
+    if (!(await dirExists(dir))) return fail({ code: 'missing_dir', message: `${dir} does not exist or is not a directory.` }, dir)
+    if (!(await exists(path.join(dir, 'dispatch.json'))))
+      return fail({ code: 'no_board', message: `${dir} holds no dispatch.json. Create the board from the Dispatch panel, or run dispatch init there.` }, dir)
+    const cfg = await config()
+    const read = await readBoard(dir, cfg, signal)
+    if (!read.ok) return fail(fromDispatch(read.error), dir)
+    const board = read.value
+    const known = await repos(resolveOrcaBin(cfg.orcaPath), signal)
+    if (!known.ok) return fail(known.error, dir)
+    let repo: Repo | undefined
+    for (const r of known.repos)
+      if (await samePath(r.path, board.repoPath)) {
+        repo = r
+        break
+      }
+    if (!repo)
+      return fail({
+        code: 'unknown_repo',
+        message: `This board records ${board.repoPath}, which is not a repo in Orca. Add that repo to Orca to open its board here.`
+      }, dir)
+    const parsed = parseBindings(cfg.boards)
+    const problems = parsed.problems.map((p) => `Boards line ${p.line}: ${p.reason}`)
+    const binding = findBinding(parsed.bindings, keys(repo))
+    const source = binding
+      ? (await samePath(binding.dir, dir))
+        ? 'setting'
+        : 'file'
+      : (await samePath(path.dirname(repo.path), dir))
+        ? 'detected'
+        : 'file'
+    return { state: 'bound', repo: summary(repo), board, source, mismatch: null, problems }
+  }
+
+  /**
    * The whole board in `dir`: `list all` for tasks and groups, then `status` for its warnings. The
    * stamp is taken first, so a change landing during the reads still counts as a change, and the
    * directory is watched from here on (ADR 0006).
@@ -1730,6 +1775,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (focusedContext !== undefined && sameWorkspace(focusedContext, context)) await syncStatusFromView(view)
     return json(view)
   })
+  orca.panels.handle('board.open', async ({ dir }, { signal }) => json(await openBoard(dir, signal)))
   orca.panels.handle('board.create', async ({ repoId, dir }, { signal }) => json(await create(repoId, dir, signal)))
   orca.panels.handle('board.watch', async ({ dir }) => json(await watchBoard(dir)))
   orca.panels.handle('board.act', async ({ dir, action }, { signal }) => json(await act(dir, action, signal)))

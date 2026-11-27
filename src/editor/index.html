@@ -1,0 +1,15 @@
+<!-- The board editor (ADR 0012). Orca serves this file as the body of its own page, after the
+     head that defines window.orca and the theme. The sidebar's modules import `orca`; in this
+     frame that is the DOM runtime. -->
+<script type="importmap">
+  {
+    "imports": {
+      "orca": "./runtime.ts",
+      "orca/jsx-runtime": "./runtime.ts",
+      "orca/jsx-dev-runtime": "./runtime.ts"
+    }
+  }
+</script>
+<link rel="stylesheet" href="./editor.css" />
+<main id="root"></main>
+<script type="module" src="./main.tsx"></script>
