@@ -223,6 +223,24 @@ test('workspaces.list attaches plugin-stored run provenance to unmatched Orca wo
     agent: 'claude'
   })
   assert.equal(byName.get('manual-spike')?.trackedRun, null)
+
+  // A failing storage.get must not break workspaces.list.
+  const badStorageWorker = await mountWorker(main, {
+    host: mockHost({
+      settings: { boards: '', dispatchPath: box.dispatch, orcaPath: box.orca },
+      results: {
+        'storage.get': () => {
+          throw new Error('storage offline')
+        }
+      }
+    })
+  })
+  const fallback = (await badStorageWorker.request('workspaces.list', { dir, repoId: WS_REPO_ID })) as WorkspacesAnswer
+  await badStorageWorker.deactivate()
+  assert.equal(fallback.ok, true)
+  if (fallback.ok) {
+    assert.equal(fallback.data.otherWorktrees.every((w) => w.trackedRun === null), true)
+  }
 })
 
 test('workspaces.list pairs symlinked paths and skips local probes on remote worktrees', async () => {

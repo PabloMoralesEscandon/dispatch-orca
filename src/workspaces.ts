@@ -254,7 +254,7 @@ export function boardTaskIndex(board: Pick<BoardData, 'tasks' | 'groups'>): Boar
   const seen = new Set<string>()
   const groupPrefixes: string[] = []
   for (const g of board.groups) {
-    const p = g.prefix.trim()
+    const p = g.prefix.trim() || g.id.trim()
     if (p && !seen.has(p)) {
       seen.add(p)
       groupPrefixes.push(p)
@@ -304,7 +304,9 @@ export function workspaceOrphan(
     message = `Orphaned Dispatch record: task ${entry.workspace.taskId} is no longer on the board and there is no matching Orca worktree.`
   } else if (hasTaskGone) {
     badge = 'orphan · task gone'
-    message = `Orphaned worktree: task ${entry.workspace.taskId} is no longer on the board.`
+    message = entry.worktree
+      ? `Orphaned worktree: task ${entry.workspace.taskId} is no longer on the board.`
+      : `Orphaned workspace: task ${entry.workspace.taskId} is no longer on the board.`
   } else if (hasMissing) {
     badge = 'orphan · no worktree'
     message = entry.worktree

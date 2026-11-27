@@ -381,6 +381,17 @@ test('workspaceOrphan flags missing worktrees, unmatched Dispatch records and de
   assert.equal(bothMissing?.tone, 'danger')
   assert.equal(bothMissing?.badge, 'orphan · task gone · no worktree')
 
+  // Unmatched on disk + task gone -> combined reasons; under truncation, flags only task-gone with workspace wording.
+  const unmatchedDeleted = mkEntry({ id: 'ZZ-98', taskState: null, hasWt: false, status: { exists: true, dirty: false, dirtyFiles: 0 } })
+  const bothNotInOrca = workspaceOrphan(unmatchedDeleted, { orcaTruncated: false, board })
+  assert.deepEqual(bothNotInOrca?.reasons, ['no-orca-worktree', 'task-gone'])
+  assert.equal(bothNotInOrca?.tone, 'danger')
+  assert.equal(bothNotInOrca?.badge, 'orphan · task gone · not in Orca')
+  const truncatedDeleted = workspaceOrphan(unmatchedDeleted, { orcaTruncated: true, board })
+  assert.deepEqual(truncatedDeleted?.reasons, ['task-gone'])
+  assert.equal(truncatedDeleted?.badge, 'orphan · task gone')
+  assert.ok(truncatedDeleted?.message.startsWith('Orphaned workspace: task ZZ-98'))
+
   // Task present on board overrides null taskState (defensive for older/quirky Dispatch).
   assert.equal(workspaceOrphan(mkEntry({ id: 'DE-01', taskState: null, hasWt: true }), { board }), null)
 
@@ -475,8 +486,15 @@ test('unmatchedWorktreeOrphan flags worktrees whose task is gone via trackedRun 
   assert.equal(nameGone?.taskId, 'WS-99')
   assert.equal(nameGone?.badge, 'orphan · task gone')
 
-  // Name matching an existing board task -> not orphaned.
+  // Name matching an existing board task (even alongside a missing task id) -> not orphaned.
   assert.equal(unmatchedWorktreeOrphan(mkItem('claude-DE-01', 'claude-DE-01'), board), null)
+  assert.equal(unmatchedWorktreeOrphan(mkItem('claude-DE-01', 'rebased-from-DE-99'), board), null)
+
+  // Name matching multiple missing task ids -> plural warning message.
+  const multiNameGone = unmatchedWorktreeOrphan(mkItem('seq', 'DE-88-DE-99'), board)
+  assert.equal(multiNameGone?.source, 'name')
+  assert.equal(multiNameGone?.tone, 'warning')
+  assert.equal(multiNameGone?.message, 'Orphaned worktree: names DE-88, DE-99, none of which are on the board.')
 
   // Unrelated manual worktree -> not orphaned.
   assert.equal(unmatchedWorktreeOrphan(mkItem('manual-spike', 'manual-spike'), board), null)

@@ -779,20 +779,10 @@ export default function activate(orca: OrcaWorkerApi): void {
       .map(parseOrcaWorktree)
       .filter((w): w is OrcaWorktree => w !== null && w.repoId === repoId)
 
-    let storedRuns: ReturnType<typeof parseStoredRuns> = []
-    try {
-      storedRuns = parseStoredRuns(await orca.storage.get(RUNS_KEY))
-    } catch {
-      // Storage read failure must not prevent listing workspaces.
-    }
-
     const normalize = await canonicalNormalizer([
-      dir,
       ...dispatchWorkspaces.map((w) => w.path),
       ...dispatchWorkspaces.map((w) => worktreePathFromWorkspaceId(externalWorktreeSelector(w.externalId)) ?? ''),
-      ...repoWorktrees.map((w) => w.path),
-      ...storedRuns.map((r) => r.dir),
-      ...storedRuns.map((r) => r.worktree.path)
+      ...repoWorktrees.map((w) => w.path)
     ])
     const { pairs, otherWorktrees } = pairWorkspaces(dispatchWorkspaces, repoWorktrees, normalize)
 
@@ -823,6 +813,33 @@ export default function activate(orca: OrcaWorkerApi): void {
     await Promise.all(workers)
     if (signal?.aborted) return { ok: false, error: { code: 'cancelled', message: 'Cancelled.' } }
 
+    let boardRuns: ReturnType<typeof parseStoredRuns> = []
+    let runNormalize: (p: string) => string = normalize
+    if (otherWorktrees.length > 0) {
+      await eventQueue
+      if (signal?.aborted) return { ok: false, error: { code: 'cancelled', message: 'Cancelled.' } }
+      let storedRuns: ReturnType<typeof parseStoredRuns> = []
+      try {
+        storedRuns = parseStoredRuns(await orca.storage.get(RUNS_KEY))
+      } catch {
+        // Storage read failure must not prevent listing workspaces.
+      }
+      if (storedRuns.length > 0) {
+        const dirNormalize = await canonicalNormalizer([dir, ...storedRuns.map((r) => r.dir)])
+        const wantDir = dirNormalize(dir)
+        boardRuns = storedRuns.filter((r) => dirNormalize(r.dir) === wantDir)
+        if (boardRuns.length > 0) {
+          const pathNormalize = await canonicalNormalizer([
+            ...otherWorktrees.map((wt) => wt.path),
+            ...boardRuns.map((r) => r.worktree.path)
+          ])
+          const boardDirs = new Set([dir, ...boardRuns.map((r) => r.dir)])
+          runNormalize = (p: string) => (boardDirs.has(p) ? wantDir : pathNormalize(p))
+        }
+      }
+    }
+    if (signal?.aborted) return { ok: false, error: { code: 'cancelled', message: 'Cancelled.' } }
+
     const unknownStatus: WorktreeStatus = { exists: null, dirty: null, dirtyFiles: null }
     const entries: WorkspaceEntry[] = sortWorkspaceEntries(
       pairs.map((p) => {
@@ -835,7 +852,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       return {
         worktree: wt,
         status: statuses.get(jobKey(wt.path, isLocal)) ?? unknownStatus,
-        trackedRun: matchTrackedRunForWorktree(wt.path, dir, storedRuns, normalize)
+        trackedRun: boardRuns.length > 0 ? matchTrackedRunForWorktree(wt.path, dir, boardRuns, runNormalize) : null
       }
     })
 
