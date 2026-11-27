@@ -268,30 +268,26 @@ function BoardList({
     openTask(board, id)
   }
   const matchedIds = mode === 'graph' ? matchingTaskIds(board, filters, attentionIds) : null
+  const createButtons = (
+    <Row gap="xs" wrap>
+      <Button size="sm" variant="outline" icon="add" disabled={board.groups.length === 0 || actionsOff} onPress={() => openForm({ kind: 'new-task' })}>
+        New task
+      </Button>
+      <Button size="sm" variant="outline" icon="layers" disabled={actionsOff} onPress={() => openForm({ kind: 'new-group' })}>
+        New group
+      </Button>
+    </Row>
+  )
   return (
     <Stack gap="md">
       <Counts counts={board.counts} total={board.total} />
       {renderGraph ? (
         <Row justify="between" align="center" gap="xs" wrap>
-          <Row gap="xs" wrap>
-            <Button size="sm" variant="outline" icon="add" disabled={board.groups.length === 0 || actionsOff} onPress={() => openForm({ kind: 'new-task' })}>
-              New task
-            </Button>
-            <Button size="sm" variant="outline" icon="layers" disabled={actionsOff} onPress={() => openForm({ kind: 'new-group' })}>
-              New group
-            </Button>
-          </Row>
+          {createButtons}
           <TasksViewSwitch mode={mode} onChange={selectMode} />
         </Row>
       ) : (
-        <Row gap="xs" wrap>
-          <Button size="sm" variant="outline" icon="add" disabled={board.groups.length === 0 || actionsOff} onPress={() => openScreen(board.dir, { kind: 'new-task' })}>
-            New task
-          </Button>
-          <Button size="sm" variant="outline" icon="layers" disabled={actionsOff} onPress={() => openScreen(board.dir, { kind: 'new-group' })}>
-            New group
-          </Button>
-        </Row>
+        createButtons
       )}
       <BlockedNote gate="actions" />
       <BoardOutcome dir={board.dir} />
@@ -311,7 +307,7 @@ function BoardList({
           <FilterBar board={board} filters={filters} attentionIds={attentionIds} />
           {mode === 'graph' && renderGraph && matchedIds ? (
             <Stack gap="sm">
-              {matchedIds.size === 0 ? <GraphNothingMatches board={board} filters={filters} /> : null}
+              {matchedIds.size === 0 ? <GraphNothingMatches key="graph-empty" board={board} filters={filters} /> : null}
               {renderGraph({ board, filters, matchedIds, onSelectTask: selectGraphTask })}
             </Stack>
           ) : (

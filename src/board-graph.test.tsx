@@ -13,7 +13,15 @@ import { LIST_DONE, LIST_EMPTY, LIST_MIXED, recordedBoard, STATUS_DONE, STATUS_E
 import type { AgentProgress, BoardData, BoardView, TaskDetail, TaskView } from './protocol.ts'
 
 let view: TestPanel | undefined
-afterEach(() => view?.unmount())
+async function unmountView(): Promise<void> {
+  if (!view) return
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  assert.deepEqual(view.refusals, [])
+  await view.unmount()
+  view = undefined
+}
+afterEach(unmountView)
 
 const REPO = { id: 'd-id', name: 'Dispatch', path: '/Users/me/orca/Dispatch', slug: 'PabloMoralesEscandon/dispatch-orca' }
 const MIXED = recordedBoard(LIST_MIXED, STATUS_MIXED, '/Users/me/boards/dispatch')
@@ -143,13 +151,13 @@ test('switches between List and Graph, remembers the choice, and guards invalid 
   assert.equal(shows('GRAPH:'), false)
 
   // Remounting with persisted tasksView = 'graph' opens directly on Graph.
-  view!.unmount()
+  await unmountView()
   const reopened = await mountMainBoard(MIXED, { persisted: { tasksView: 'graph' } })
   assert.equal(view!.find({ type: 'Button', text: 'Graph' })?.props.variant, 'solid')
   assert.ok(reopened.latest !== null && reopened.latest.taskIds.length === 6)
 
   // An unknown persisted tasksView falls back safely to List.
-  view!.unmount()
+  await unmountView()
   const invalid = await mountMainBoard(MIXED, { persisted: { tasksView: 'timeline' } })
   assert.equal(view!.find({ type: 'Button', text: 'List' })?.props.variant, 'solid')
   assert.equal(invalid.latest, null)
@@ -200,6 +208,14 @@ test('filters and search dim non-matching tasks instead of removing them, and su
   await view!.press({ type: 'Button', text: 'Clear filters' })
   assert.deepEqual(ctx.latest?.matchedIds, ['DE-01', 'DE-02', 'DE-04', 'DO-01', 'DO-02'])
   assert.equal(view!.valueOf({ label: 'Search tasks' }), '')
+
+  // Zero-match state filter (not narrowed by group/actor/search) names the state and keeps the graph mounted.
+  await view!.select({ label: 'Show' }, 'ready')
+  assert.equal(ctx.latest?.taskIds.length, 6)
+  assert.deepEqual(ctx.latest?.matchedIds, [])
+  assert.ok(shows('No task is ready; all tasks in the graph are dimmed.'))
+  await view!.press({ type: 'Button', text: 'Clear filters' })
+  assert.deepEqual(ctx.latest?.matchedIds, ['DE-01', 'DE-02', 'DE-04', 'DO-01', 'DO-02'])
 })
 
 test('all-done board and agent attention hints work in Graph view without hiding tasks', async () => {
@@ -211,7 +227,7 @@ test('all-done board and agent attention hints work in Graph view without hiding
   await view!.press({ type: 'Button', text: 'Show all tasks' })
   assert.deepEqual(doneCtx.latest?.matchedIds, ['DE-01', 'DE-02', 'RE-01'])
   assert.deepEqual(doneCtx.latest?.dimmedIds, [])
-  view!.unmount()
+  await unmountView()
 
   // Live agent-progress needs-attention joins the Attention filter in Graph view too.
   const progress: AgentProgress = {
@@ -296,9 +312,6 @@ test('clicking a graph node (matching or dimmed) opens the same task inspector a
 
   await view!.press({ type: 'Button', text: 'Back to board' })
   assert.equal(view!.find({ type: 'Button', text: 'Graph' })?.props.variant, 'solid')
-  assert.deepEqual(view!.errors, [])
-  assert.deepEqual(view!.warnings, [])
-  assert.deepEqual(view!.refusals, [])
 })
 
 test('leaving Graph via Workspaces tab or New task calls onLeaveGraph, while leaving List does not', async () => {
@@ -318,7 +331,7 @@ test('leaving Graph via Workspaces tab or New task calls onLeaveGraph, while lea
   await view!.select({ type: 'Tabs', label: 'Board views' }, 'workspaces')
   assert.equal(ctx.leftGraph, 1)
 
-  // Return to Tasks (still Graph) and open New task.
+  // Return to Tasks (still Graph), open New task and New group, and verify live board refresh keeps Graph view.
   await view!.select({ type: 'Tabs', label: 'Board views' }, 'tasks')
   assert.equal(view!.find({ type: 'Button', text: 'Graph' })?.props.variant, 'solid')
   await view!.press({ type: 'Button', text: 'New task' })
@@ -326,6 +339,23 @@ test('leaving Graph via Workspaces tab or New task calls onLeaveGraph, while lea
   assert.ok(shows('New task'))
   await view!.press({ type: 'Button', text: 'Back to board' })
   assert.equal(view!.find({ type: 'Button', text: 'Graph' })?.props.variant, 'solid')
+
+  await view!.press({ type: 'Button', text: 'New group' })
+  assert.equal(ctx.leftGraph, 3)
+  assert.ok(shows('New group'))
+  await view!.press({ type: 'Button', text: 'Back to board' })
+  assert.equal(view!.find({ type: 'Button', text: 'Graph' })?.props.variant, 'solid')
+
+  // Live board update on disk refreshes the graph tasks and matchedIds without leaving Graph view.
+  const updated: BoardData = {
+    ...MIXED,
+    stamp: 'stamp-2',
+    tasks: MIXED.tasks.map((t) => (t.id === 'DO-01' ? { ...t, state: 'done', assignedTo: null, completedBy: 'claude' } : t))
+  }
+  ctx.setBoard(updated)
+  await view!.post('board.changed', { reason: 'disk', dir: MIXED.dir, stamp: 'stamp-2' })
+  assert.equal(view!.find({ type: 'Button', text: 'Graph' })?.props.variant, 'solid')
+  assert.deepEqual(ctx.latest?.dimmedIds, ['DE-03', 'DO-01'])
 })
 
 test('empty board and large boards (> MAX_ROWS) work cleanly in Graph view', async () => {
@@ -333,7 +363,7 @@ test('empty board and large boards (> MAX_ROWS) work cleanly in Graph view', asy
   assert.ok(shows('No tasks yet'))
   assert.ok(view!.find({ type: 'Button', text: 'List' }) && view!.find({ type: 'Button', text: 'Graph' }))
   assert.equal(emptyCtx.latest, null)
-  view!.unmount()
+  await unmountView()
 
   // Build a board with more tasks than MAX_ROWS to confirm Graph view never truncates tasks.
   const total = MAX_ROWS + 15

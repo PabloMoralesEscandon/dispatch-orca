@@ -5,7 +5,7 @@ import { DEFAULT_FILTERS, matchingTaskIds, type Filters } from '../filters.ts'
 import { LIST_MIXED, recordedBoard, STATUS_MIXED } from '../fixtures.ts'
 import { LIST_RICH, STATUS_RICH } from '../fixtures-actions.ts'
 import type { BoardData, GroupView, TaskView } from '../protocol.ts'
-import { patchChildren, render, SVG_NS, textOf, type VChild, type VNode } from './runtime.ts'
+import { dom, h, patchChildren, render, Stack, SVG_NS, textOf, type VChild, type VNode } from './runtime.ts'
 import { resetGraphInteraction, TierGraph, type TierGraphProps } from './tier-graph.ts'
 
 afterEach(() => resetGraphInteraction())
@@ -531,4 +531,38 @@ test('large 55-task board dims non-matching tasks with matchingTaskIds while kee
   const undimmed = nodes.filter((n) => !hasClass(n, 'is-filtered-out'))
   assert.equal(undimmed.length, matched.size)
   assert.ok(undimmed.every((n) => n.attrs['data-task-id'].startsWith('AA-') && n.attrs['data-state'] !== 'done'))
+})
+
+test('toggling a zero-match notice above TierGraph reuses the graph DOM and viewport in place', () => {
+  const rec = recordedBoard(LIST_MIXED, STATUS_MIXED, '/boards/patch-filter')
+  const doc = new FakeDocument()
+  const root = doc.createElement('main')
+
+  const drawWithNotice = (matchedIds: ReadonlySet<string>) =>
+    render(() =>
+      h(Stack, { gap: 'sm' }, [
+        matchedIds.size === 0 ? dom('div', { class: 'o-box' }, 'All tasks dimmed', { key: 'graph-empty' }) : null,
+        TierGraph({ board: rec, matchedIds })
+      ])
+    )
+
+  // Initial draw: matching tasks, no notice sibling.
+  patchChildren(root as unknown as Element, drawWithNotice(matchingTaskIds(rec, DEFAULT_FILTERS)))
+  const initialRoot = findDom(root, (e) => hasDomClass(e, 'tg-root'))[0]
+  const initialViewport = findDom(root, (e) => hasDomClass(e, 'tg-viewport'))[0]
+  const initialNodes = findDom(root, (e) => hasDomClass(e, 'tg-node'))
+  assert.ok(initialRoot && initialViewport)
+
+  // Filter narrows to 0 matches: notice div is inserted before tg-root, which must be reused by key.
+  patchChildren(root as unknown as Element, drawWithNotice(new Set()))
+  assert.equal(findDom(root, (e) => hasDomClass(e, 'tg-root'))[0], initialRoot, 'tg-root element is reused in place')
+  assert.equal(findDom(root, (e) => hasDomClass(e, 'tg-viewport'))[0], initialViewport, 'viewport scroll container is preserved')
+  assert.deepEqual(findDom(root, (e) => hasDomClass(e, 'tg-node')), initialNodes, 'all node buttons stay reused')
+  assert.ok(initialNodes.every((n) => hasDomClass(n, 'is-filtered-out')))
+
+  // Clearing filters removes the notice sibling and keeps the same tg-root and viewport.
+  patchChildren(root as unknown as Element, drawWithNotice(matchingTaskIds(rec, DEFAULT_FILTERS)))
+  assert.equal(findDom(root, (e) => hasDomClass(e, 'tg-root'))[0], initialRoot)
+  assert.equal(findDom(root, (e) => hasDomClass(e, 'tg-viewport'))[0], initialViewport)
+  assert.deepEqual(findDom(root, (e) => hasDomClass(e, 'tg-node')), initialNodes)
 })
