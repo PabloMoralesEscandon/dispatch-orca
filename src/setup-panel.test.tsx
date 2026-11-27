@@ -6,7 +6,7 @@ import { afterEach, assert, mockHost, mount, test, type TestPanel } from 'orca/t
 import * as panel from './panel'
 import { LIST_MIXED, recordedBoard, STATUS_MIXED } from './fixtures.ts'
 import { RUN_DISPATCH } from './fixtures-run.ts'
-import { DISPATCH_MISSING, recordedDispatch, recordedDoctor, recordedGh, recordedReport, recordedSkills } from './fixtures-setup-report.ts'
+import { DISPATCH_MISSING, recordedDispatch, recordedDoctor, recordedGh, recordedHarnesses, recordedReport, recordedSkills } from './fixtures-setup-report.ts'
 import { parseTaskDetail } from './board.ts'
 import type { BoardView, SetupReport, TaskDetail } from './protocol.ts'
 
@@ -22,7 +22,7 @@ const button = (text: string | RegExp) => view?.find({ type: 'Button', text }) ?
 const focus = { context: { displayName: 'issue-1', branch: 'issue-1', terminals: [] } }
 
 async function show(report: SetupReport, v: BoardView = bound(), extra: Record<string, unknown> = {}) {
-  const asked: { dir: string | null; force?: boolean }[] = []
+  const asked: { dir: string | null; repoId?: string | null; force?: boolean }[] = []
   const host = mockHost({
     requests: {
       'board.current': () => v,
@@ -44,7 +44,7 @@ test('all checks passing: Setup is collapsed and says so', async () => {
   assert.ok(s, 'the section is drawn')
   assert.equal(s?.props.open, false)
   assert.equal(s?.props.description, 'All checks pass')
-  assert.deepEqual(asked, [{ dir: DIR }], 'asked once for the bound board, not forced')
+  assert.deepEqual(asked, [{ dir: DIR, repoId: 'repo-id' }], 'asked once for the bound board and repo, not forced')
 })
 
 test('a failing check opens Setup with the cause and its fix', async () => {
@@ -70,13 +70,13 @@ test('the person can close it; it stays closed while the same checks fail', asyn
 test('Refresh reads the board and forces every Setup check again', async () => {
   const { asked } = await show(recordedReport())
   await view?.press({ type: 'IconButton', label: 'Refresh' })
-  assert.deepEqual(asked.at(-1), { dir: DIR, force: true })
+  assert.deepEqual(asked.at(-1), { dir: DIR, repoId: 'repo-id', force: true })
 })
 
 test('Check again forces the checks', async () => {
   const { asked } = await show(recordedReport({ gh: recordedGh('json_logged_out') }))
   await view?.press({ type: 'Button', text: 'Check again' })
-  assert.deepEqual(asked.at(-1), { dir: DIR, force: true })
+  assert.deepEqual(asked.at(-1), { dir: DIR, repoId: 'repo-id', force: true })
 })
 
 test('an old Dispatch turns the board actions off, with the reason', async () => {
@@ -179,7 +179,7 @@ test('board-only skills: Install skills globally asks the worker for the runners
   assert.deepEqual(installs, [{ dir: DIR, action: 'install', runners: ['claude', 'codex'] }])
   assert.ok(shows('Installed skills for claude and codex globally: 6 installed.'))
   assert.ok(shows('kept /work/home/.claude/skills/dispatch-work: it was edited after it was installed'))
-  assert.deepEqual(asked, [{ dir: DIR }, { dir: DIR }], 'checked again, not forced')
+  assert.deepEqual(asked, [{ dir: DIR, repoId: 'repo-id' }, { dir: DIR, repoId: 'repo-id' }], 'checked again, not forced')
   assert.equal(button('Install skills globally'), null, 'installed now')
   assert.equal(setupSection()?.props.description, 'All checks pass')
 })
@@ -192,4 +192,53 @@ test('Update skills on outdated copies; a failed request is shown', async () => 
   })
   await view?.press({ type: 'Button', text: 'Update skills' })
   assert.ok(JSON.stringify(view?.tree()).includes('Could not update skills'))
+})
+
+test('Setup shows the harnesses Orca reports when opened', async () => {
+  await show(recordedReport())
+  await view?.toggle({ type: 'Collapsible', label: 'Setup' })
+  assert.ok(shows('Agent harnesses'))
+  assert.ok(shows('Claude (default), Claude Agent Teams, Codex, Antigravity, Cursor'))
+  assert.ok(shows('Antigravity (antigravity)'))
+})
+
+test('old Orca without orca agent installed opens Setup with the reason and fallback; nothing is turned off', async () => {
+  await show(recordedReport({ harnesses: recordedHarnesses('missing_command') }))
+  assert.equal(setupSection()?.props.open, true)
+  assert.equal(setupSection()?.props.description, '1 check needs attention')
+  assert.ok(shows('This Orca cannot list harnesses (needs Orca 1.4.263 or newer)'))
+  assert.ok(shows('Fallback: Claude (default), Codex'))
+  assert.equal(button('New task')?.disabled, false)
+})
+
+test('a failed harness listing opens Setup with the error and command to run; nothing is turned off', async () => {
+  await show(recordedReport({ harnesses: recordedHarnesses('selector_not_found') }))
+  assert.equal(setupSection()?.props.open, true)
+  assert.ok(shows('Could not list harnesses from Orca'))
+  assert.ok(shows('Orca could not list installed agents: selector_not_found. Offering claude and codex.'))
+  assert.ok(view?.find({ type: 'Code', text: 'orca agent installed --worktree id:2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/nonexistent --json' }))
+  assert.equal(button('New task')?.disabled, false)
+})
+
+test('no installed harnesses opens Setup and says why', async () => {
+  await show(recordedReport({ harnesses: recordedHarnesses('empty') }))
+  assert.equal(setupSection()?.props.open, true)
+  assert.ok(shows('No installed harnesses reported by Orca'))
+  assert.ok(shows('Orca reports no installed agents that can start. Install one, or turn one on in Settings → Agents.'))
+})
+
+test('switching between unbound repos passes each repoId to setup.check', async () => {
+  const asked: { dir: string | null; repoId?: string | null }[] = []
+  let currentRepo = { ...repo, id: 'repo-a' }
+  const host = mockHost({
+    requests: {
+      'board.current': () => ({ state: 'unbound', repo: currentRepo, dir: '/Users/me/orca/a-board', fromSetting: false, problems: [] }),
+      'setup.check': (input) => (asked.push(input), recordedReport({ dir: null }))
+    }
+  })
+  view = await mount(panel, { host })
+  await view.emit('workspace.changed', { context: { displayName: 'main', branch: 'main', terminals: [] } })
+  currentRepo = { ...repo, id: 'repo-b' }
+  await view.emit('workspace.changed', { context: { displayName: 'other', branch: 'other', terminals: [] } })
+  assert.deepEqual(asked, [{ dir: null, repoId: 'repo-a' }, { dir: null, repoId: 'repo-b' }])
 })

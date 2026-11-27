@@ -26,25 +26,34 @@ const skillsBusy = atom<'install' | 'update' | null>('setupSkillsBusy', null)
 const skillsNotice = atom<{ ok: boolean; message: string; warnings: string[] } | null>('setupSkillsNotice', null)
 
 let seq = 0
-/** The board directory of the last check, so a re-read of the same board does not ask again. */
+/** The board directory and repo of the last check, so a re-read of the same board does not ask again. */
 let lastDir: string | null | undefined = undefined
+let lastRepoId: string | null | undefined = undefined
 
 /**
  * Asks the worker for the Setup report. The worker caches the checks; `force` runs them again
- * (Refresh, Check again). Without `force`, a check for the same board as last time is skipped
- * unless `always` is set (the panel opened, or a setting changed).
+ * (Refresh, Check again). Without `force`, a check for the same board and repo as last time is
+ * skipped unless `always` is set (the panel opened, or a setting changed).
  */
-export async function checkSetup(dir: string | null, { force = false, always = false }: { force?: boolean; always?: boolean } = {}): Promise<void> {
-  if (!force && !always && dir === lastDir && read(setupState).status !== 'idle') return
+export async function checkSetup(
+  dir: string | null,
+  { force = false, always = false, repoId = null }: { force?: boolean; always?: boolean; repoId?: string | null } = {}
+): Promise<void> {
+  if (!force && !always && dir === lastDir && repoId === lastRepoId && read(setupState).status !== 'idle') return
   // What Install or Update skills did belongs to the board it ran for.
   if (dir !== lastDir) set(skillsNotice, null)
   lastDir = dir
+  lastRepoId = repoId
   const mine = ++seq
   const before = currentReport()
   set(setupState, { status: 'loading', report: before })
   try {
-    // Probing dispatch, doctor and gh auth status can take several seconds on a cold start.
-    const report = await plugin.request('setup.check', { dir, ...(force ? { force: true } : {}) }, { timeoutMs: 60_000 })
+    // Probing dispatch, doctor, harnesses and gh auth status can take several seconds on a cold start.
+    const report = await plugin.request(
+      'setup.check',
+      { dir, ...(repoId ? { repoId } : {}), ...(force ? { force: true } : {}) },
+      { timeoutMs: 60_000 }
+    )
     if (mine === seq) set(setupState, { status: 'ok', report })
   } catch (e) {
     if (mine === seq) set(setupState, { status: 'error', message: requestError(e).message, report: before })
@@ -97,7 +106,7 @@ export function SetupSection() {
           <Text size="sm" tone="warning">
             {state.message}
           </Text>
-          <CheckAgain dir={lastDir ?? null} />
+          <CheckAgain dir={lastDir ?? null} repoId={lastRepoId ?? null} />
         </Stack>
       </Collapsible>
     ) : (
@@ -132,7 +141,7 @@ export function SetupSection() {
           </Text>
         ) : null}
         <Row gap="xs" align="center">
-          <CheckAgain dir={report.dir} />
+          <CheckAgain dir={lastDir !== undefined ? lastDir : report.dir} repoId={lastRepoId ?? null} />
           {state.status === 'loading' ? (
             <Text muted size="xs">
               Checking…
@@ -148,9 +157,15 @@ export function SetupSection() {
   )
 }
 
-function CheckAgain({ dir }: { dir: string | null }) {
+function CheckAgain({ dir, repoId }: { dir: string | null; repoId: string | null }) {
   return (
-    <Button size="xs" variant="outline" icon="refresh" disabled={read(setupState).status === 'loading'} onPress={() => checkSetup(dir, { force: true })}>
+    <Button
+      size="xs"
+      variant="outline"
+      icon="refresh"
+      disabled={read(setupState).status === 'loading'}
+      onPress={() => checkSetup(dir, { force: true, repoId })}
+    >
       Check again
     </Button>
   )
@@ -292,7 +307,7 @@ async function runSkills(action: 'install' | 'update', runners: string[], dir: s
   } finally {
     set(skillsBusy, null)
   }
-  await checkSetup(dir, { always: true })
+  await checkSetup(dir, { always: true, repoId: lastRepoId ?? null })
 }
 
 async function openLink(url: string): Promise<void> {

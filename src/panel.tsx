@@ -9,7 +9,7 @@
 // No build step: Orca strips the types and compiles the JSX when the panel loads.
 import { atom, Button, Callout, Code, EmptyState, Heading, Input, KeyValue, on, plugin, read, Row, set, Skeleton, Stack, Text, type PanelContext } from 'orca'
 import { requestError } from './actions.ts'
-import { claimView, connectBoard, setBoardSource, setupDir, view, refresh } from './board-session.tsx'
+import { claimView, connectBoard, setBoardSource, setupDir, setupRepoId, view, refresh } from './board-session.tsx'
 import { Board, BoardError, errorTitle, Problems, RefreshButton } from './board-view.tsx'
 import type { BoardView, WorkspaceContext } from './protocol.ts'
 import { checkSetup, SetupSection } from './setup-panel.tsx'
@@ -51,7 +51,7 @@ async function createBoard(repoId: string, dir: string): Promise<void> {
     set(creating, false)
   }
   const v = read(view)
-  if (v) void checkSetup(setupDir(v))
+  if (v) void checkSetup(setupDir(v), { repoId: setupRepoId(v) })
 }
 
 /** Same workspace (name and branch) as before: only terminals changed. */

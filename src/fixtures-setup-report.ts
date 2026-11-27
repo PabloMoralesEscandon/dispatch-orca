@@ -1,12 +1,14 @@
 // Setup reports (ST-04) built from recorded output: the five Dispatch builds' probes
 // (src/fixtures-setup.ts), `dispatch doctor` (src/fixtures-doctor.ts), `dispatch skills list`
-// (src/fixtures-skills.ts) and orca and gh
+// (src/fixtures-skills.ts), `orca agent installed` (src/fixtures-harnesses.ts) and orca and gh
 // (src/fixtures-setup-cli.ts), parsed by the checks' own parsers. Tests and check scenarios use
 // these; Orca never loads this file.
 import { DOCTOR, type DoctorScenario } from './fixtures-doctor.ts'
+import { HARNESS_ORCA, recordedHarnessList, type HarnessScenario } from './fixtures-harnesses.ts'
 import { SETUP_DISPATCH, type SetupBuild } from './fixtures-setup.ts'
 import { SETUP_GH, SETUP_ORCA, type GhRun } from './fixtures-setup-cli.ts'
-import type { SetupReport } from './protocol.ts'
+import { harnessListFrom } from './harnesses.ts'
+import type { HarnessList, SetupReport } from './protocol.ts'
 import { buildSetupReport } from './setup.ts'
 import { parseGhAuthJson, parseGhVersion, parseOrcaVersion, type GhCliCheck, type OrcaCliCheck } from './setup-cli.ts'
 import {
@@ -95,26 +97,38 @@ export const GH_MISSING: GhCliCheck = {
   error: { code: 'not_installed', message: 'Could not find gh (gh) on your PATH. Install the GitHub CLI and run gh auth login.' }
 }
 
+/** What `orca agent installed` reports for a recorded run (src/fixtures-harnesses.ts), or `'empty'` for none. */
+export function recordedHarnesses(scenario: HarnessScenario | 'empty' = 'installed'): HarnessList {
+  if (scenario === 'empty') {
+    const command = `orca ${HARNESS_ORCA.installed.argv.join(' ')}`
+    return harnessListFrom({ ok: true, value: { agents: [] } }, command, 1_764_000_000_000)
+  }
+  return recordedHarnessList(scenario)
+}
+
 export type ReportParts = {
   dispatch?: DispatchBinaryCheck
   doctor?: BoardDoctorCheck | null
   skills?: SkillsCheck | null
   orca?: OrcaCliCheck
+  harnesses?: HarnessList | null
   gh?: GhCliCheck
   dir?: string | null
 }
 
 /**
  * A report from recorded parts; by default every check passes (master build, a clean board, the
- * skills installed globally, gh logged in).
+ * skills installed globally, Orca's installed harnesses, gh logged in).
  */
 export function recordedReport(parts: ReportParts = {}): SetupReport {
   const dir = parts.dir === undefined ? SETUP_DIR : parts.dir
+  const orca = parts.orca ?? ORCA_FOUND
   return buildSetupReport({
     dispatch: parts.dispatch ?? recordedDispatch('master'),
     doctor: parts.doctor === undefined ? (dir ? recordedDoctor('clean') : null) : parts.doctor,
     skills: parts.skills === undefined ? recordedSkills(dir ? 'list_global' : 'list_no_board') : parts.skills,
-    orca: parts.orca ?? ORCA_FOUND,
+    orca,
+    harnesses: parts.harnesses === undefined ? (orca.status === 'found' ? recordedHarnesses('installed') : null) : parts.harnesses,
     gh: parts.gh ?? recordedGh('json_logged_in'),
     dir,
     checkedAt: 1_764_000_000_000

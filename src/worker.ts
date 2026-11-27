@@ -209,8 +209,12 @@ export default function activate(orca: OrcaWorkerApi): void {
   let statusSeq = 0
   let statusBusyTimer: ReturnType<typeof setTimeout> | null = null
   let suppressSettingsSync = false
-  const setup = new SetupChecker(defaultRunners(setupTesting.ghBin))
   const harnesses = new HarnessCache()
+  const setup = new SetupChecker(
+    defaultRunners(setupTesting.ghBin, process.execPath, (orcaPath, repoId) =>
+      listHarnesses(resolveOrcaBin(orcaPath), repoId, null, false, false)
+    )
+  )
   /** Install / Update skills run one at a time: two at once would write the same folders. */
   let skillsQueue: Promise<unknown> = Promise.resolve()
   /** Safe workspace pruning runs one at a time so concurrent requests never race on the same worktrees. */
@@ -1727,22 +1731,31 @@ export default function activate(orca: OrcaWorkerApi): void {
   async function installedHarnesses(input: unknown): Promise<HarnessList> {
     const raw = typeof input === 'object' && input !== null ? (input as { repoId?: unknown; force?: unknown }) : {}
     const repoId = typeof raw.repoId === 'string' && REPO_ID.test(raw.repoId) ? raw.repoId : null
+    const force = raw.force === true
     const cfg = await config()
-    return listHarnesses(resolveOrcaBin(cfg.orcaPath), repoId, null, raw.force === true)
+    if (force) setup.clearHarnesses()
+    return listHarnesses(resolveOrcaBin(cfg.orcaPath), repoId, null, force, true)
   }
 
   /**
    * The cached list for `repoId`, kept per orca binary and repo. `given` is the repo when the
    * caller already has it from `orca repo list` (a run, AG-09), so it is not listed again; the panel
-   * and a run then share one entry, and a run accepts what the panel offered.
+   * and a run then share one entry, and a run accepts what the panel offered. Also shared by
+   * `setup.check` (ST-06).
    */
-  function listHarnesses(bin: string, repoId: string | null, given: { id: string; path: string } | null, force = false): Promise<HarnessList> {
+  function listHarnesses(
+    bin: string,
+    repoId: string | null,
+    given: { id: string; path: string } | null,
+    force = false,
+    logMissingRepo = true
+  ): Promise<HarnessList> {
     return harnesses.get(
       `${bin}\n${repoId ?? ''}`,
       async () => {
         const known = given || !repoId ? null : await repos(bin)
         const repo = given ?? (known?.ok ? known.repos.find((r) => r.id === repoId) : undefined)
-        if (!repo)
+        if (!repo && (logMissingRepo || repoId !== null))
           orca.log(
             `agents.installed: ${known && !known.ok ? `orca repo list failed (${known.error.code})` : `no Orca repo ${repoId ?? '(none given)'}`}; listing this host's agents`
           )
@@ -1789,7 +1802,11 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('setup.check', async (input) => {
     const cfg = await config()
     const dir = boardDir(input?.dir)
-    return json(await setup.report(cfg, dir, input?.force === true))
+    const rawRepo = input?.repoId
+    const repoId = typeof rawRepo === 'string' && REPO_ID.test(rawRepo) ? rawRepo : null
+    const force = input?.force === true
+    if (force) harnesses.clear()
+    return json(await setup.report(cfg, dir, force, repoId))
   })
   orca.panels.handle('agents.installed', async (input) => json(await installedHarnesses(input)))
   // No signal: an install that has begun finishes, even if the panel stops waiting.

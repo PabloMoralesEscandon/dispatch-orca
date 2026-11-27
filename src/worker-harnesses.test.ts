@@ -4,13 +4,13 @@
 import { settings } from 'orca'
 import { assert, mockHost, mount, mountWorker, test } from 'orca/testing'
 import * as main from './worker.ts'
-import { HARNESS_ORCA } from './fixtures-harnesses.ts'
+import { HARNESS_ORCA, type HarnessScenario } from './fixtures-harnesses.ts'
 import type { HarnessList } from './protocol.ts'
 import { orcaAnswerWith, repoRow, sandbox } from './test-stubs.ts'
 
 const REPO_ID = '2095c085-d1ae-479e-b9f7-d66d2d4c40bf'
 
-async function world(run = 'installed') {
+async function world(run: HarnessScenario = 'installed') {
   const box = await sandbox()
   const repo = await box.dir('board', 'repo')
   await box.orcaAnswers({ repos: [repoRow(REPO_ID, repo, 'PabloMoralesEscandon/dispatch-orca')] })

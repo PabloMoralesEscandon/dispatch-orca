@@ -2,7 +2,7 @@
 // 1.4.278) and the claude/codex fallback when the command is missing or fails. The recorded runs go
 // through the real `runOrca` on a sandbox's stub orca, so the envelope is read as the worker reads it.
 import { assert, test } from 'orca/testing'
-import { HARNESS_ORCA } from './fixtures-harnesses.ts'
+import { HARNESS_ORCA, type HarnessScenario } from './fixtures-harnesses.ts'
 import {
   FALLBACK_HARNESSES,
   HarnessCache,
@@ -21,7 +21,7 @@ import { orcaAnswerWith, sandbox } from './test-stubs.ts'
 const REPO = { id: '2095c085-d1ae-479e-b9f7-d66d2d4c40bf', path: '/work/board/repo' }
 const COMMAND = `orca agent installed --worktree ${repoWorktreeSelector(REPO)} --json`
 
-async function listFrom(name: string): Promise<HarnessList> {
+async function listFrom(name: HarnessScenario): Promise<HarnessList> {
   const box = await sandbox()
   await orcaAnswerWith(box, 'agent_installed', HARNESS_ORCA[name])
   const out = await runOrca(['agent', 'installed', '--worktree', repoWorktreeSelector(REPO)], { bin: box.orca })

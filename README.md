@@ -192,6 +192,11 @@ the panel, open when a check fails and collapsed when all pass. It checks:
   are listed and left alone. A `dispatch` from before the skills says to update it. Nothing is
   turned off: agents still have AGENTS.md / CLAUDE.md and their brief;
 - **orca CLI:** found (the setting, inside Orca, or PATH) and its version;
+- **Agent harnesses** ([#23](https://github.com/PabloMoralesEscandon/dispatch-orca/issues/23)): the
+  harnesses `orca agent installed` reports for the focused repo (marking Orca's default), or why
+  they could not be listed (an Orca older than 1.4.263 without `orca agent installed`, or a failed
+  command, both falling back to claude and codex; or no harnesses installed/enabled). Shares its
+  cache with `agents.installed`; nothing is turned off;
 - **gh:** installed and logged in, naming the issue features that need it (only Run with agent on a
   task with an issue; nothing in the panel is turned off).
 

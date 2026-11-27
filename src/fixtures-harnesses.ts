@@ -14,7 +14,9 @@ import type { RecordedRun } from './fixtures-actions.ts'
 import { harnessListFrom } from './harnesses.ts'
 import type { HarnessList } from './protocol.ts'
 
-export const HARNESS_ORCA: Record<string, RecordedRun> = {
+export type HarnessScenario = 'installed' | 'installed_some_off' | 'missing_command' | 'selector_not_found'
+
+export const HARNESS_ORCA: Record<HarnessScenario, RecordedRun> = {
   "installed": {
     "argv": [
       "agent",
@@ -69,7 +71,7 @@ export const HARNESS_ORCA: Record<string, RecordedRun> = {
  * The `agents.installed` answer the worker builds from the recorded run `name`, for panel tests
  * and check scenarios (AG-09).
  */
-export function recordedHarnessList(name: string): HarnessList {
+export function recordedHarnessList(name: HarnessScenario): HarnessList {
   const run = HARNESS_ORCA[name]
   const doc = JSON.parse(run.stdout) as { ok: boolean; result?: unknown; error?: { code: string; message: string } }
   const command = ['orca', ...run.argv].join(' ')

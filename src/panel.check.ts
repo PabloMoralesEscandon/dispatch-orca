@@ -12,7 +12,7 @@ import { LIST_DONE, LIST_EMPTY, LIST_MIXED, recordedBoard, STATUS_DONE, STATUS_E
 import { LIST_ISSUE, RECORDED_ISSUES, SHOW_ISSUE, STATUS_ISSUE } from './fixtures-issues.ts'
 import { recordedHarnessList } from './fixtures-harnesses.ts'
 import { RUN_DISPATCH } from './fixtures-run.ts'
-import { DISPATCH_MISSING, recordedDispatch, recordedDoctor, recordedGh, recordedReport, recordedSkills } from './fixtures-setup-report.ts'
+import { DISPATCH_MISSING, recordedDispatch, recordedDoctor, recordedGh, recordedHarnesses, recordedReport, recordedSkills } from './fixtures-setup-report.ts'
 import { ORCA_WORKTREES_MIXED, WORKSPACE_LIST_MIXED, WS_REPO_ID } from './fixtures-workspaces.ts'
 import type { AgentProgress, BoardData, BoardView, DispatchWorkspace, OrcaWorktree, SetupReport, TaskDetail, WorkspacesData } from './protocol.ts'
 import { pairWorkspaces, parseDispatchWorkspace, parseOrcaWorktree, sortWorkspaceEntries } from './workspaces.ts'
@@ -320,6 +320,21 @@ export default defineCheck(withSetup({
   'setup-no-skills-command': {
     events: focused,
     requests: { ...setupAnswer(recordedReport({ skills: recordedSkills('old') })), ...answer(bound(recordedBoard(LIST_MIXED, STATUS_MIXED, DIR))) }
+  },
+  /** An Orca older than 1.4.263 without `orca agent installed` (ST-06): warns and notes the claude/codex fallback. */
+  'setup-old-orca-harnesses': {
+    events: focused,
+    requests: { ...setupAnswer(recordedReport({ harnesses: recordedHarnesses('missing_command') })), ...answer(bound(recordedBoard(LIST_MIXED, STATUS_MIXED, DIR))) }
+  },
+  /** `orca agent installed` failed (ST-06): warns with the error, the command to run and the fallback. */
+  'setup-harnesses-failed': {
+    events: focused,
+    requests: { ...setupAnswer(recordedReport({ harnesses: recordedHarnesses('selector_not_found') })), ...answer(bound(recordedBoard(LIST_MIXED, STATUS_MIXED, DIR))) }
+  },
+  /** Orca reported no installed harnesses (ST-06): warns and says to install or enable one. */
+  'setup-no-harnesses': {
+    events: focused,
+    requests: { ...setupAnswer(recordedReport({ harnesses: recordedHarnesses('empty') })), ...answer(bound(recordedBoard(LIST_MIXED, STATUS_MIXED, DIR))) }
   },
   /** No dispatch at all: the board's error and Setup's fix (install it, or set its path). */
   'setup-no-dispatch': {
