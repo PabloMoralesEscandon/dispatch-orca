@@ -79,6 +79,10 @@ test('the brief is self-contained: task, place, and the protocol with the agent 
     assert.ok(b.includes(part), `has: ${part}`)
   assert.ok(!b.includes('GitHub issue'), 'no issue, no issue line')
   assert.ok(!b.includes('Sequence'), 'one task, no sequence')
+  assert.ok(!b.includes('Dispatch skills:'), 'without skills, no skills section')
+  assert.ok(!b.includes('dispatch-work'), 'without skills, does not point to dispatch-work')
+  assert.ok(!b.includes('dispatch-plan'), 'without skills, does not point to dispatch-plan')
+  assert.equal(agentBrief({ ...BASE, skills: false }), b, 'skills: false matches omitted skills')
 })
 
 test('the brief links the issue, cuts a long description, and says when there is none', () => {
@@ -90,17 +94,87 @@ test('the brief links the issue, cuts a long description, and says when there is
   assert.ok(agentBrief({ ...BASE, task: { ...BASE.task, description: '  ' } }).includes('Description:\n(none)'))
 })
 
-test('the rules and the AGENTS.md path are in every brief: a cut description and a sequence too', () => {
+test('the rules and the AGENTS.md path are in every brief: with or without skills, cut description and sequence too', () => {
   const rules = "The board's full rules are in /Users/Jo Smith/board/AGENTS.md."
   const long = agentBrief({ ...BASE, task: { ...BASE.task, description: 'x'.repeat(BRIEF_DESCRIPTION_LIMIT + 50) } })
+  const longSkills = agentBrief({ ...BASE, skills: true, task: { ...BASE.task, description: 'x'.repeat(BRIEF_DESCRIPTION_LIMIT + 50) } })
   const seq = agentBrief({ ...BASE, next: [{ id: 'DE-03', title: 'Seq B' }], reviewGate: null })
-  for (const b of [long, seq]) {
+  const seqSkills = agentBrief({ ...BASE, skills: true, next: [{ id: 'DE-03', title: 'Seq B' }], reviewGate: null })
+  for (const b of [long, longSkills, seq, seqSkills]) {
     assert.ok(b.includes(rules), 'AGENTS.md path')
+    assert.ok(b.includes('Change workflow state only with dispatch commands.'), 'CLI-only rule')
     assert.ok(b.includes('Never read or edit dispatch.json'), 'dispatch.json rule')
     assert.ok(b.includes('Pass --actor codex'), 'actor rule')
   }
+  assert.ok(longSkills.includes(`${'x'.repeat(BRIEF_DESCRIPTION_LIMIT)}… (cut: dispatch show DE-02 prints all of it)`), 'skills brief still cuts long description first')
+  assert.ok(!longSkills.includes('x'.repeat(BRIEF_DESCRIPTION_LIMIT + 1)))
+  assert.ok(longSkills.includes('dispatch-work'), 'skills brief keeps dispatch-work after a cut description')
+  assert.ok(longSkills.includes('dispatch-plan'), 'skills brief keeps dispatch-plan after a cut description')
   assert.ok(agentBrief({ ...BASE, boardDir: '/b/' }).includes('rules are in /b/AGENTS.md.'), 'no doubled slash')
+  assert.ok(agentBrief({ ...BASE, boardDir: '/b/', skills: true }).includes('rules are in /b/AGENTS.md.'), 'no doubled slash with skills')
   assert.equal(boardAgentsPath('/Users/Jo Smith/board'), '/Users/Jo Smith/board/AGENTS.md')
+})
+
+test('with skills installed, the brief points to dispatch-work and dispatch-plan and drops the protocol they cover', () => {
+  const without = agentBrief(BASE)
+  const b = agentBrief({ ...BASE, skills: true })
+  for (const part of [
+    'You are codex, working on Dispatch task DE-02',
+    'Task DE-02: Parse the board',
+    'Read dispatch.json.',
+    'Worktree: /w/codex-DE-02, branch codex-DE-02. Make every change here. Do not push, and do not open a pull request.',
+    "Run every dispatch command as: cd '/Users/Jo Smith/board' && dispatch <command>",
+    'This worktree is already adopted, and DE-02 is already started and assigned to you (actor "codex").',
+    'Do not run dispatch start for DE-02, and do not create or adopt another workspace.',
+    'Dispatch skills:',
+    'Use the dispatch-work skill for this task.',
+    'Use the dispatch-plan skill before planning or creating tasks.',
+    'Dispatch rules (always):',
+    'Change workflow state only with dispatch commands.',
+    'Never read or edit dispatch.json',
+    'Pass --actor codex on every dispatch command that changes something.',
+    "The board's full rules are in /Users/Jo Smith/board/AGENTS.md. Read it before planning or creating tasks"
+  ])
+    assert.ok(b.includes(part), `has: ${part}`)
+  for (const dropped of [
+    'Protocol:',
+    '1. Read the task:',
+    'dispatch commit add',
+    'dispatch finish',
+    'If finish says the task needs review'
+  ])
+    assert.ok(!b.includes(dropped), `drops what dispatch-work covers: ${dropped}`)
+  assert.ok(b.length < without.length, 'skills brief is shorter than the rules-only brief')
+  assert.ok(!b.includes('GitHub issue'), 'no issue, no issue line')
+  assert.ok(!b.includes('Sequence'), 'one task, no sequence')
+})
+
+test('a sequence brief with skills keeps the chain and review gate, points to dispatch-work, and drops the sequence protocol', () => {
+  const seqInput = { ...BASE, next: [{ id: 'DE-03', title: 'Seq B' }, { id: 'DE-04', title: 'Seq C' }], reviewGate: 'DE-04' }
+  const without = agentBrief(seqInput)
+  const b = agentBrief({ ...seqInput, skills: true })
+  for (const part of [
+    'Sequence: this worktree covers DE-02 → DE-03 → DE-04; DE-04 needs review.',
+    '- DE-03: Seq B',
+    '- DE-04: Seq C',
+    'Use the dispatch-work skill to work through this sequence.',
+    'Use the dispatch-plan skill before planning or creating tasks.',
+    'Do not push, and do not open a pull request.',
+    "The board's full rules are in /Users/Jo Smith/board/AGENTS.md."
+  ])
+    assert.ok(b.includes(part), `has: ${part}`)
+  for (const dropped of [
+    'Do them in order, on this branch, one commit each.',
+    'After finishing a task, start the next one:',
+    'dispatch start <id>',
+    'Stop when finish says a task needs review',
+    'Protocol'
+  ])
+    assert.ok(!b.includes(dropped), `drops what dispatch-work covers: ${dropped}`)
+  assert.ok(b.length < without.length, 'skills sequence brief is shorter than rules-only sequence brief')
+  const noGate = agentBrief({ ...seqInput, reviewGate: null, skills: true })
+  assert.ok(noGate.includes('Sequence: this worktree covers DE-02 → DE-03 → DE-04.\n- DE-03: Seq B'))
+  assert.ok(!noGate.includes('needs review'))
 })
 
 test('a sequence brief names the chain, the review stop and how to start each next task', () => {

@@ -125,6 +125,7 @@ test('run: worktree with the issue and the agent as its first tab, adopt, start,
     `The board's full rules are in ${t.dir}/AGENTS.md.`
   ])
     assert.ok(brief.includes(part), `the brief has: ${part}`)
+  assert.ok(!brief.includes('Dispatch skills:'), 'rules-only brief when skills is omitted')
   const r = answer.run
   assert.deepEqual(
     [r.taskId, r.agent, r.terminal, r.worktree.path, r.worktree.branch, r.workspace, r.externalId, r.tasks, r.issueUrl, r.prompt],
@@ -170,6 +171,52 @@ test('run: --sequence adopts the chain and the brief walks it', async () => {
   const brief = sendOf(orca)
   for (const part of ['DE-03 → DE-04 → DE-05; DE-05 needs review', '- DE-04: Seq B', '- DE-05: Seq C', 'dispatch start <id> --actor claude'])
     assert.ok(brief.includes(part), `the brief has: ${part}`)
+})
+
+test('run: with skills installed, the brief points to dispatch-work and dispatch-plan and drops the protocol they cover', async () => {
+  const t = await setup()
+  const { answer, orca } = await run(t, { skills: true })
+  assert.equal(answer.ok, true, JSON.stringify(answer).slice(0, 400))
+  const brief = sendOf(orca)
+  for (const part of [
+    'Task DE-01: Say hello',
+    `GitHub issue: PabloMoralesEscandon/dispatch-orca#7 (${ISSUE_URL})`,
+    `Worktree: ${t.wtPath}, branch claude-DE-01. Make every change here. Do not push, and do not open a pull request.`,
+    `cd ${t.dir} && ${t.box.dispatch} <command>`,
+    'This worktree is already adopted, and DE-01 is already started and assigned to you (actor "claude").',
+    'Use the dispatch-work skill for this task.',
+    'Use the dispatch-plan skill before planning or creating tasks.',
+    'Change workflow state only with dispatch commands.',
+    'Never read or edit dispatch.json',
+    'Pass --actor claude',
+    `The board's full rules are in ${t.dir}/AGENTS.md.`
+  ])
+    assert.ok(brief.includes(part), `the brief has: ${part}`)
+  for (const dropped of ['Protocol:', 'dispatch commit add', 'dispatch finish'])
+    assert.ok(!brief.includes(dropped), `the brief drops: ${dropped}`)
+})
+
+test('run: --sequence with skills keeps the chain and review gate and points to dispatch-work', async () => {
+  const t = await setup({ task: 'DE-03' })
+  await answerWith(t.dir, 'show', localize(RUN_DISPATCH.show_ready, t.root, [['"DE-01"', '"DE-03"']]))
+  await answerWith(t.dir, 'workspace_adopt', localize(RUN_DISPATCH.adopt_sequence, t.root))
+  await answerWith(t.dir, 'start', localize(RUN_DISPATCH.start_sequence, t.root))
+  const { answer, orca } = await run(t, { sequence: true, skills: true })
+  assert.equal(answer.ok, true, JSON.stringify(answer).slice(0, 300))
+  const brief = sendOf(orca)
+  for (const part of [
+    'Sequence: this worktree covers DE-03 → DE-04 → DE-05; DE-05 needs review.',
+    '- DE-04: Seq B',
+    '- DE-05: Seq C',
+    'Use the dispatch-work skill to work through this sequence.',
+    'Use the dispatch-plan skill before planning or creating tasks.',
+    'Do not push, and do not open a pull request.',
+    'Never read or edit dispatch.json',
+    `The board's full rules are in ${t.dir}/AGENTS.md.`
+  ])
+    assert.ok(brief.includes(part), `the brief has: ${part}`)
+  for (const dropped of ['After finishing a task, start the next one:', 'dispatch start <id>', 'Protocol'])
+    assert.ok(!brief.includes(dropped), `the brief drops: ${dropped}`)
 })
 
 test('check: a task that is not ready is refused before anything is created', async () => {

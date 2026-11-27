@@ -821,7 +821,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const cfg = await config()
     const id = String(input.id)
     const out = await runTask(
-      { dir, repoId: String(input.repoId), id, agent: String(input.agent), sequence: input.sequence === true },
+      { dir, repoId: String(input.repoId), id, agent: String(input.agent), sequence: input.sequence === true, skills: input.skills === true },
       {
         dispatchBin: cfg.dispatchPath,
         orcaBin: resolveOrcaBin(cfg.orcaPath),
