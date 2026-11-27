@@ -10,8 +10,9 @@ import path from 'node:path'
 import * as main from './worker.ts'
 import { HARNESS_ORCA } from './fixtures-harnesses.ts'
 import { RUN_DISPATCH, RUN_ORCA, WORKSPACE_HELP } from './fixtures-run.ts'
+import { SKILLS } from './fixtures-skills.ts'
 import type { RecordedRun } from './fixtures-actions.ts'
-import type { RunAnswer, RunRequest } from './protocol.ts'
+import type { RunAnswer, RunnerSkillsCheck, RunRequest } from './protocol.ts'
 import { runProcess } from './run.ts'
 import { answerWith, orcaAnswerWith, repoRow, sandbox, writeBoard } from './test-stubs.ts'
 
@@ -489,5 +490,109 @@ test('terminal.switch refuses anything but a terminal handle, without running or
     assert.deepEqual([answer.ok, answer.error?.code], [false, 'invalid_action'], String(handle))
   }
   assert.deepEqual(await t.box.orcaCalls(), [])
+  await t.worker.deactivate()
+})
+
+// ------------------------------------------------------------------------------- AG-07 pre-run skills
+
+test('task.skills: checks global skills for the chosen runner (present, missing, board-only, outdated, unsupported)', async () => {
+  const t = await setup()
+  await answerWith(t.dir, 'skills_list', SKILLS.list_global)
+  assert.deepEqual(await t.worker.request('task.skills', { dir: t.dir, agent: 'claude' }), {
+    status: 'present',
+    runner: 'claude',
+    dispatchVersion: '0.1.0'
+  })
+  assert.deepEqual(await t.worker.request('task.skills', { dir: t.dir, agent: 'opencode' }), {
+    status: 'present',
+    runner: 'opencode',
+    dispatchVersion: '0.1.0'
+  })
+  assert.deepEqual(await t.worker.request('task.skills', { dir: t.dir, agent: 'antigravity' }), {
+    status: 'unsupported',
+    runner: 'antigravity',
+    detail: 'This dispatch build does not manage skills for antigravity.'
+  })
+
+  await answerWith(t.dir, 'skills_list', SKILLS.list_claude_global)
+  assert.equal(((await t.worker.request('task.skills', { dir: t.dir, agent: 'claude' })) as RunnerSkillsCheck).status, 'present')
+  const codex = (await t.worker.request('task.skills', { dir: t.dir, agent: 'codex' })) as RunnerSkillsCheck
+  assert.equal(codex.status, 'missing')
+  if (codex.status === 'missing') assert.deepEqual(codex.projectOnly, ['dispatch-board', 'dispatch-plan', 'dispatch-work'])
+
+  await answerWith(t.dir, 'skills_list', SKILLS.list_none)
+  const none = (await t.worker.request('task.skills', { dir: t.dir, agent: 'claude' })) as RunnerSkillsCheck
+  assert.equal(none.status, 'missing')
+  if (none.status === 'missing') {
+    assert.deepEqual(none.projectOnly, [])
+    assert.equal(none.canInstall, undefined)
+  }
+  const opencodeMissing = (await t.worker.request('task.skills', { dir: t.dir, agent: 'opencode' })) as RunnerSkillsCheck
+  assert.equal(opencodeMissing.status, 'missing')
+  if (opencodeMissing.status === 'missing') assert.equal(opencodeMissing.canInstall, false)
+
+  await answerWith(t.dir, 'skills_list', SKILLS.list_outdated_global)
+  const outdated = (await t.worker.request('task.skills', { dir: t.dir, agent: 'claude' })) as RunnerSkillsCheck
+  assert.equal(outdated.status, 'outdated')
+  if (outdated.status === 'outdated') {
+    assert.equal(outdated.dispatchVersion, '0.1.0')
+    assert.deepEqual(outdated.outdated.map((o) => [o.skill, o.installedVersion]), [
+      ['dispatch-board', '0.0.9'],
+      ['dispatch-plan', '0.0.9'],
+      ['dispatch-work', '0.0.9']
+    ])
+  }
+
+  await answerWith(t.dir, 'skills_list', SKILLS.old)
+  assert.equal(((await t.worker.request('task.skills', { dir: t.dir, agent: 'claude' })) as RunnerSkillsCheck).status, 'unsupported')
+
+  const calls = await t.box.dispatchCalls()
+  assert.equal(calls.filter((c) => c === `${t.dir} | skills list --json`).length, 9, 'every pre-run check runs fresh in the board dir')
+  await t.worker.deactivate()
+})
+
+test('task.skills: install or update via setup.skills makes the next check present, and runs the skills brief', async () => {
+  const t = await setup()
+  await answerWith(t.dir, 'skills_list', SKILLS.list_current)
+  const before = (await t.worker.request('task.skills', { dir: t.dir, agent: 'claude' })) as RunnerSkillsCheck
+  assert.equal(before.status, 'missing')
+
+  await answerWith(t.dir, 'skills_install', SKILLS.install_global_board)
+  await answerWith(t.dir, 'skills_list', SKILLS.list_outdated_global)
+  const installed = await t.worker.request('setup.skills', { dir: t.dir, action: 'install', runners: ['claude'] })
+  assert.equal(installed.ok, true)
+
+  const stale = (await t.worker.request('task.skills', { dir: t.dir, agent: 'claude' })) as RunnerSkillsCheck
+  assert.equal(stale.status, 'outdated')
+
+  await answerWith(t.dir, 'skills_update', SKILLS.update_global)
+  await answerWith(t.dir, 'skills_list', SKILLS.list_global)
+  const updated = await t.worker.request('setup.skills', { dir: t.dir, action: 'update', runners: ['claude'] })
+  assert.equal(updated.ok, true)
+
+  const after = (await t.worker.request('task.skills', { dir: t.dir, agent: 'claude' })) as RunnerSkillsCheck
+  assert.equal(after.status, 'present')
+
+  const { answer, orca } = await run(t, { skills: true })
+  assert.equal(answer.ok, true)
+  assert.ok(sendOf(orca).includes('Use the dispatch-work skill for this task.'))
+})
+
+test('task.skills: refuses an invalid agent id or relative board directory without running dispatch', async () => {
+  const t = await setup()
+  const badAgent = (await t.worker.request('task.skills', { dir: t.dir, agent: '--agent' })) as RunnerSkillsCheck
+  assert.equal(badAgent.status, 'error')
+  const badDir = (await t.worker.request('task.skills', { dir: 'relative/board', agent: 'claude' })) as RunnerSkillsCheck
+  assert.equal(badDir.status, 'error')
+  assert.deepEqual(await t.box.dispatchCalls(), [])
+  await t.worker.deactivate()
+})
+
+test('task.skills: reports an error when dispatch skills list fails', async () => {
+  const t = await setup()
+  await answerWith(t.dir, 'skills_list', SKILLS.install_no_board)
+  const failedCheck = (await t.worker.request('task.skills', { dir: t.dir, agent: 'claude' })) as RunnerSkillsCheck
+  assert.equal(failedCheck.status, 'error')
+  if (failedCheck.status === 'error') assert.match(failedCheck.message, /^No dispatch board in this directory/)
   await t.worker.deactivate()
 })

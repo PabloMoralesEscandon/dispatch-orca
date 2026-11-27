@@ -22,6 +22,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { SUPPORTED_SCHEMA, type DispatchError } from './dispatch.ts'
+import type { RunnerSkillsCheck } from './protocol.ts'
 import { expandHome, runProcess } from './run.ts'
 import { isObject, jsonDocument, notRun, type ProbeRun } from './setup-dispatch.ts'
 
@@ -162,19 +163,55 @@ export type RunnerSkills = {
  * newer: any copy Dispatch found there loads.
  */
 export function runnerSkills(c: Extract<SkillsCheck, { status: 'checked' }>): RunnerSkills[] {
-  return SKILL_RUNNERS.map((runner) => {
-    const mine = c.locations.filter((l) => l.runner === runner && l.status !== 'missing')
-    const global = mine.filter((l) => l.scope === 'global')
-    const missing = c.skills.filter((s) => !global.some((l) => l.skill === s))
+  return SKILL_RUNNERS.map((runner) => summarizeRunner(c, runner))
+}
+
+function summarizeRunner<R extends string>(c: Extract<SkillsCheck, { status: 'checked' }>, runner: R): Omit<RunnerSkills, 'runner'> & { runner: R } {
+  const mine = c.locations.filter((l) => l.runner === runner && l.status !== 'missing')
+  const global = mine.filter((l) => l.scope === 'global')
+  const missing = c.skills.filter((s) => !global.some((l) => l.skill === s))
+  return {
+    runner,
+    missing,
+    projectOnly: missing.filter((s) => mine.some((l) => l.skill === s && l.scope === 'project')),
+    outdated: global.filter((l) => l.status === 'outdated'),
+    kept: global.filter((l) => l.status === 'modified' || l.status === 'unmanaged' || l.status === 'newer'),
+    scopes: (['project', 'global'] as const).filter((scope) => mine.some((l) => l.scope === scope))
+  }
+}
+
+/**
+ * Pre-run skills verdict for one runner (AG-07, issue #22): only global copies count, since Run
+ * with agent starts agents in Orca worktrees outside the workflow directory. Missing takes
+ * precedence over outdated because a missing skill will not load at all.
+ */
+export function runnerSkillsCheck(c: SkillsCheck, runner: string): RunnerSkillsCheck {
+  if (c.status === 'unsupported') return { status: 'unsupported', runner, detail: c.detail }
+  if (c.status === 'error') return { status: 'error', runner, message: c.error.message }
+  if (c.skills.length === 0) return { status: 'error', runner, message: 'dispatch skills list reported no bundled skills.' }
+  if (!c.locations.some((l) => l.runner === runner))
+    return { status: 'unsupported', runner, detail: `This dispatch build does not manage skills for ${runner}.` }
+  const r = summarizeRunner(c, runner)
+  const canInstall = isSkillRunner(runner)
+  if (r.missing.length > 0)
     return {
+      status: 'missing',
       runner,
-      missing,
-      projectOnly: missing.filter((s) => mine.some((l) => l.skill === s && l.scope === 'project')),
-      outdated: global.filter((l) => l.status === 'outdated'),
-      kept: global.filter((l) => l.status === 'modified' || l.status === 'unmanaged' || l.status === 'newer'),
-      scopes: (['project', 'global'] as const).filter((scope) => mine.some((l) => l.scope === scope))
+      missing: r.missing,
+      projectOnly: r.projectOnly,
+      allSkills: [...c.skills],
+      dispatchVersion: c.dispatchVersion,
+      ...(canInstall ? {} : { canInstall: false })
     }
-  })
+  if (r.outdated.length > 0)
+    return {
+      status: 'outdated',
+      runner,
+      outdated: r.outdated.map((l) => ({ skill: l.skill, installedVersion: l.installedVersion })),
+      dispatchVersion: c.dispatchVersion,
+      ...(canInstall ? {} : { canInstall: false })
+    }
+  return { status: 'present', runner, dispatchVersion: c.dispatchVersion }
 }
 
 // ----------------------------------------------------------------------------------------- actions

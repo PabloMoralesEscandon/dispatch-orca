@@ -452,6 +452,26 @@ export default defineCheck(withSetup({
       'task.show': () => ({ ok: true, task: RUN_CHAIN, stamp: 'stamp-1' })
     }
   },
+  /** DE-01 ready with codex selected while only claude has global skills (AG-07): inline skills hint. */
+  'run-missing-skills': {
+    events: focused,
+    persisted: { plugin: { screens: { [DIR]: { kind: 'task', id: 'DE-01' } }, runAgents: { [DIR]: 'codex' } } },
+    requests: {
+      ...setupAnswer(recordedReport({ skills: recordedSkills('list_claude_global') })),
+      'board.current': () => bound(RUN_BOARD),
+      'task.show': () => ({ ok: true, task: RUN_READY, stamp: 'stamp-1' })
+    }
+  },
+  /** DE-01 ready while global skills are older than dispatch (AG-07): inline outdated hint. */
+  'run-outdated-skills': {
+    events: focused,
+    persisted: inspectorOn('DE-01'),
+    requests: {
+      ...setupAnswer(recordedReport({ skills: recordedSkills('list_outdated_global') })),
+      'board.current': () => bound(RUN_BOARD),
+      'task.show': () => ({ ok: true, task: RUN_READY, stamp: 'stamp-1' })
+    }
+  },
   /** Workspaces tab (WS-01, WS-02, WS-04): Dispatch workspaces paired with Orca worktrees, dirty/clean/missing states, Open buttons, Prune done and other worktrees. */
   workspaces: {
     events: focused,

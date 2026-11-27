@@ -397,6 +397,41 @@ export type SetupCheckView = {
 /** What a failed check turns off in the panel; each with the reason shown next to it. */
 export type SetupGate = 'actions' | 'run' | 'issues'
 
+/**
+ * Pre-run Dispatch skills verdict for one runner (AG-07, issue #22): whether the runner's global
+ * skill copies (the only ones loaded in Orca worktrees) are ready for the short skills brief.
+ * - `present`: every bundled skill has a global copy that is current, modified, unmanaged or newer.
+ * - `missing`: at least one bundled skill has no global copy (`projectOnly` lists the subset found
+ *   in the board only, which agents in worktrees do not load).
+ * - `outdated`: every bundled skill has a global copy (so the runner loads them), and at least one
+ *   was installed by an older dispatch build.
+ * - `unsupported`: this dispatch build has no `skills` command (Dispatch#22), or does not manage
+ *   skills for this runner.
+ * - `error`: `dispatch skills list --json` failed or printed unexpected output.
+ */
+export type RunnerSkillsCheck =
+  | { status: 'present'; runner: string; dispatchVersion: string | null }
+  | {
+      status: 'missing'
+      runner: string
+      missing: string[]
+      projectOnly: string[]
+      allSkills: string[]
+      dispatchVersion: string | null
+      /** False when Dispatch lists this runner but `setup.skills` does not install for it directly. */
+      canInstall?: boolean
+    }
+  | {
+      status: 'outdated'
+      runner: string
+      outdated: { skill: string; installedVersion: string | null }[]
+      dispatchVersion: string | null
+      /** False when Dispatch lists this runner but `setup.skills` does not update for it directly. */
+      canInstall?: boolean
+    }
+  | { status: 'unsupported'; runner: string; detail: string }
+  | { status: 'error'; runner: string; message: string }
+
 export type SetupReport = {
   /** Unix ms of the oldest check in the report (results are cached until settings change or Refresh). */
   checkedAt: number
@@ -407,6 +442,8 @@ export type SetupReport = {
   checks: SetupCheckView[]
   /** Only gates that are closed are present. */
   blocked: Partial<Record<SetupGate, string>>
+  /** Per-runner skills status from `dispatch skills list --json` (AG-07); omitted when dispatch was not found. */
+  runnerSkills?: Record<string, RunnerSkillsCheck>
 }
 
 /** What Install skills or Update skills did (ST-05). `warnings`: copies Dispatch kept (edited, unstamped, newer). */
@@ -604,6 +641,12 @@ declare module 'orca' {
      * undoes what was done and says what it undid.
      */
     'task.run': { input: RunRequest; output: RunAnswer }
+    /**
+     * Pre-run skills check for one runner before `task.run` (AG-07, issue #22): runs
+     * `dispatch skills list --json` in `dir` and reports whether `agent`'s global skills are
+     * present, missing (including board-only), outdated, unsupported or failed.
+     */
+    'task.skills': { input: { dir: string; agent: string }; output: RunnerSkillsCheck }
     /**
      * The harnesses "Run with agent" can launch for the Orca repo `repoId`:
      * `orca agent installed --worktree <the repo's worktree> --json`, or claude and codex with the

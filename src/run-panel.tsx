@@ -1,18 +1,37 @@
 // "Run with agent" in the inspector (DO-07, ADR 0010): pick an agent and press Run. The picker
 // offers the harnesses the worker's `agents.installed` lists for the repo (AG-09), by display name,
-// preselecting this board's last choice, else Orca's default; the id goes to the worker. The
-// worker does the rest (`task.run`): an Orca worktree with the task's issue and the agent as its
-// first tab, `dispatch workspace adopt` and `start` as the agent, then the brief sent to the agent. While it runs the panel
-// says which step it is on; afterwards it shows where the agent works, or what failed and what the
-// run undid. A run whose brief Orca did not confirm is kept and says so, with its terminal (AG-10).
+// preselecting this board's last choice, else Orca's default; the id goes to the worker. Before
+// launching, the panel checks the chosen runner's global Dispatch skills (`task.skills`, AG-07):
+// present skills launch right away with the short skills brief (`skills: true`); missing or
+// outdated skills pause to offer installing/updating them (or the CLI command when Setup cannot
+// install that runner directly) or launching anyway with a warning; runners Dispatch does not
+// manage skills for launch with the rules-only brief and a warning. The worker then does the rest
+// (`task.run`): an Orca worktree with the task's issue and the agent as its first tab, `dispatch
+// workspace adopt` and `start` as the agent, then the brief sent to the agent. While it runs the
+// panel says which step it is on; afterwards it shows where the agent works, or what failed and
+// what the run undid. A run whose brief Orca did not confirm is kept and says so, with its
+// terminal (AG-10).
 import { atom, Badge, Button, Callout, Checkbox, Code, plugin, read, Row, Select, set, Stack, Text } from 'orca'
 import { actionErrorTitle, requestError } from './actions.ts'
 import { acting, applied, isActing, scopeKey } from './acting.ts'
 import { forgetLiveAgentProgress } from './agent-progress-panel.tsx'
 import { FALLBACK_HARNESSES, pickHarness } from './harnesses.ts'
-import type { AgentRun, BoardData, Harness, HarnessList, RollbackStep, RunAnswer, RunError, RunStep, TaskDetail, TerminalSwitchAnswer } from './protocol.ts'
-import { runWorktreeName } from './run-plan.ts'
-import { BlockedNote, blockedReason } from './setup-panel.tsx'
+import type {
+  AgentRun,
+  BoardData,
+  Harness,
+  HarnessList,
+  RollbackStep,
+  RunAnswer,
+  RunError,
+  RunnerSkillsCheck,
+  RunStep,
+  SkillsAnswer,
+  TaskDetail,
+  TerminalSwitchAnswer
+} from './protocol.ts'
+import { preRunSkillsDecision, runSkillsHint, runWorktreeName } from './run-plan.ts'
+import { BlockedNote, blockedReason, checkSetup, runnerSkillsStatus } from './setup-panel.tsx'
 
 /** The agent id last picked per board directory; kept across runs. */
 export const runAgents = atom<Record<string, string>>('runAgents', {}, { persist: 'plugin' })
@@ -27,8 +46,24 @@ const harnessSeq = new Map<string, number>()
 const runSequence = atom<Record<string, boolean>>('runSequence', {})
 /** The step the running `task.run` is on, from the worker's `run.progress`. */
 const runProgress = atom<{ dir: string; id: string; step: RunStep; agent?: string } | null>('runProgress', null)
+/** Set while the pre-run `task.skills` check is in flight before launching or prompting. */
+const preRunChecking = atom<{ dir: string; id: string; agent: string } | null>('preRunChecking', null)
+/** Open when the pre-run check found missing or outdated skills for the chosen runner (AG-07). */
+type PreRunPrompt = {
+  dir: string
+  repoId: string
+  id: string
+  agent: string
+  check: Extract<RunnerSkillsCheck, { status: 'missing' | 'outdated' }>
+  busy: 'install' | 'update' | null
+  error: string | null
+  warnings: string[]
+}
+const preRunPrompt = atom<PreRunPrompt | null>('preRunPrompt', null)
 /** `settled: false`: the worker never answered, so what the run did is unknown. */
-type RunOutcome = { ok: true; run: AgentRun } | { ok: false; error: RunError; rollback: RollbackStep[]; settled: boolean }
+type RunOutcome =
+  | { ok: true; run: AgentRun; warning?: string | null; warnings?: string[] }
+  | { ok: false; error: RunError; rollback: RollbackStep[]; settled: boolean }
 /** The last run's outcome per `<dir>\n<id>`; this panel run only. */
 const runOutcomes = atom<Record<string, RunOutcome>>('runOutcomes', {})
 /** Why the last "Open terminal" failed, per `<dir>\n<id>`; cleared with the outcome it belongs to. */
@@ -95,10 +130,28 @@ export function runnable(task: Pick<TaskDetail, 'state' | 'assignedTo' | 'worksp
   return task.state === 'ready' && !task.assignedTo && !task.workspace
 }
 
-export async function runWithAgent(dir: string, repoId: string, id: string, agent: string, sequence: boolean): Promise<void> {
-  if (isActing()) return
+async function checkSkillsForRun(dir: string, agent: string): Promise<RunnerSkillsCheck> {
+  try {
+    return await plugin.request('task.skills', { dir, agent }, { timeoutMs: 30_000 })
+  } catch (e) {
+    return { status: 'error', runner: agent, message: requestError(e).message }
+  }
+}
+
+type LaunchOpts = {
+  dir: string
+  repoId: string
+  id: string
+  agent: string
+  sequence: boolean
+  skills: boolean
+  warning?: string | null
+  warnings?: string[]
+}
+
+/** Runs `task.run` and records its outcome. Caller must already hold `acting`. */
+async function finishLaunch({ dir, repoId, id, agent, sequence, skills, warning = null, warnings = [] }: LaunchOpts): Promise<void> {
   const k = scopeKey(dir, id)
-  set(acting, scopeKey(dir, `run:${id}`))
   clearSwitchError(dir, id)
   set(runProgress, { dir, id, step: 'check', agent })
   set(runAgents, { ...read(runAgents), [dir]: agent })
@@ -106,7 +159,11 @@ export async function runWithAgent(dir: string, repoId: string, id: string, agen
   let settled = true
   try {
     // Orca's longest wait; the worker's own step timeouts end a run (rolled back) before it.
-    answer = await plugin.request('task.run', { dir, repoId, id, agent, ...(sequence ? { sequence: true } : {}) }, { timeoutMs: 120_000 })
+    answer = await plugin.request(
+      'task.run',
+      { dir, repoId, id, agent, ...(sequence ? { sequence: true } : {}), ...(skills ? { skills: true } : {}) },
+      { timeoutMs: 120_000 }
+    )
   } catch (e) {
     const step = read(runProgress)?.step ?? 'check'
     const err = requestError(e)
@@ -121,8 +178,112 @@ export async function runWithAgent(dir: string, repoId: string, id: string, agen
   set(acting, null)
   set(runProgress, null)
   if (answer.ok) forgetLiveAgentProgress(dir, id)
-  set(runOutcomes, { ...read(runOutcomes), [k]: answer.ok ? { ok: true, run: answer.run } : { ok: false, error: answer.error, rollback: answer.rollback, settled } })
+  set(runOutcomes, {
+    ...read(runOutcomes),
+    [k]: answer.ok
+      ? { ok: true, run: answer.run, ...(warning ? { warning } : {}), ...(warnings.length > 0 ? { warnings } : {}) }
+      : { ok: false, error: answer.error, rollback: answer.rollback, settled }
+  })
   applied(answer.board)
+}
+
+export async function runWithAgent(dir: string, repoId: string, id: string, agent: string, sequence: boolean): Promise<void> {
+  if (isActing()) return
+  set(acting, scopeKey(dir, `run:${id}`))
+  set(preRunPrompt, null)
+  set(preRunChecking, { dir, id, agent })
+  let check: RunnerSkillsCheck
+  try {
+    check = await checkSkillsForRun(dir, agent)
+  } finally {
+    set(preRunChecking, null)
+  }
+  const setupStatus = runnerSkillsStatus(dir, agent)?.status
+  if (setupStatus && check.status !== 'error' && setupStatus !== check.status) void checkSetup(dir, { always: true, repoId })
+  const decision = preRunSkillsDecision(check, id)
+  if (decision.kind === 'prompt' && (check.status === 'missing' || check.status === 'outdated')) {
+    set(acting, null)
+    set(preRunPrompt, { dir, repoId, id, agent, check, busy: null, error: null, warnings: [] })
+    return
+  }
+  const skills = decision.kind === 'launch' ? decision.skills : false
+  const warning = decision.kind === 'launch' ? decision.warning : null
+  await finishLaunch({ dir, repoId, id, agent, sequence, skills, warning })
+}
+
+async function fixSkillsAndRun(prompt: PreRunPrompt, sequence: boolean): Promise<void> {
+  if (isActing()) return
+  const decision = preRunSkillsDecision(prompt.check, prompt.id)
+  if (decision.kind !== 'prompt' || !decision.canInstall) return
+  const { dir, repoId, id, agent } = prompt
+  const action = decision.action
+  set(acting, scopeKey(dir, `run:${id}`))
+  set(preRunPrompt, { ...prompt, busy: action, error: null, warnings: [] })
+  let answer: SkillsAnswer
+  try {
+    answer = await plugin.request('setup.skills', { dir, action, runners: [agent] }, { timeoutMs: 120_000 })
+  } catch (e) {
+    set(acting, null)
+    set(preRunPrompt, { ...prompt, busy: null, error: `Could not ${action} skills: ${requestError(e).message}`, warnings: [] })
+    return
+  }
+  if (!answer.ok) {
+    set(acting, null)
+    set(preRunPrompt, { ...prompt, busy: null, error: answer.message, warnings: answer.warnings })
+    return
+  }
+  const recheck = await checkSkillsForRun(dir, agent)
+  void checkSetup(dir, { always: true, repoId })
+  if (recheck.status === 'present') {
+    set(preRunPrompt, null)
+    await finishLaunch({ dir, repoId, id, agent, sequence, skills: true, warnings: answer.warnings })
+    return
+  }
+  if (recheck.status === 'missing' || recheck.status === 'outdated') {
+    set(acting, null)
+    const stillSame = recheck.status === prompt.check.status
+    set(preRunPrompt, {
+      ...prompt,
+      check: recheck,
+      busy: null,
+      error: stillSame
+        ? action === 'install'
+          ? `Dispatch skills are still missing globally for ${agent} after installation.`
+          : `Global Dispatch skills for ${agent} are still outdated after update.`
+        : null,
+      warnings: answer.warnings
+    })
+    return
+  }
+  set(preRunPrompt, null)
+  const next = preRunSkillsDecision(recheck, id)
+  await finishLaunch({
+    dir,
+    repoId,
+    id,
+    agent,
+    sequence,
+    skills: next.kind === 'launch' ? next.skills : false,
+    warning: next.kind === 'launch' ? next.warning : null,
+    warnings: answer.warnings
+  })
+}
+
+async function launchAnyway(prompt: PreRunPrompt, sequence: boolean): Promise<void> {
+  if (isActing()) return
+  const decision = preRunSkillsDecision(prompt.check, prompt.id)
+  if (decision.kind !== 'prompt') return
+  set(acting, scopeKey(prompt.dir, `run:${prompt.id}`))
+  set(preRunPrompt, null)
+  await finishLaunch({
+    dir: prompt.dir,
+    repoId: prompt.repoId,
+    id: prompt.id,
+    agent: prompt.agent,
+    sequence,
+    skills: decision.anywaySkills,
+    warning: decision.anywayWarning
+  })
 }
 
 function dismiss(dir: string, id: string): void {
@@ -138,35 +299,75 @@ function clearSwitchError(dir: string, id: string): void {
   set(switchErrors, errors)
 }
 
-/** The inspector's "Run with an agent" block: the form on a runnable task, then the outcome. */
+/** The inspector's "Run with an agent" block: the form on a runnable task, pre-run check, then the outcome. */
 export function RunSection({ board, task, repoId }: { board: BoardData; task: TaskDetail; repoId: string | null }) {
   const dir = board.dir
   const k = scopeKey(dir, task.id)
+  const list = repoId ? offered(repoId) : null
+  const choice = list?.harnesses ? pickHarness(list.harnesses, read(runAgents)[dir]) : null
+  // A sequence is a chain of no-review tasks; offer it where there is a chain to cover.
+  const canChain = !task.requiresReview && task.dependents.length > 0
+  const sequence = canChain && read(runSequence)[k] === true
   const progress = read(runProgress)
   const mine = progress && progress.dir === dir && progress.id === task.id ? progress : null
+  const checking = read(preRunChecking)
+  const checkingMine = checking && checking.dir === dir && checking.id === task.id ? checking : null
+  const p = read(preRunPrompt)
+  const promptMine = choice && p && p.dir === dir && p.id === task.id && p.agent === choice.id ? p : null
   const outcome = read(runOutcomes)[k]
   const offer = runnable(task) && repoId !== null && !mine
-  if (!offer && !mine && !outcome) return null
+  if (!offer && !mine && !checkingMine && !outcome) return null
   return (
     <Stack gap="xs">
-      {offer ? <RunForm dir={dir} task={task} repoId={repoId as string} /> : null}
+      {offer && list ? (
+        <RunForm
+          dir={dir}
+          task={task}
+          repoId={repoId as string}
+          offeredList={list}
+          choice={choice}
+          canChain={canChain}
+          sequence={sequence}
+          showSkillsHint={!promptMine && !checkingMine}
+        />
+      ) : null}
+      {checkingMine && !mine ? (
+        <Callout tone="accent" title={`Checking skills for ${agentName(repoId, checkingMine.agent)}`}>
+          <Text size="sm">{`Checking Dispatch skills for ${agentName(repoId, checkingMine.agent)}…`}</Text>
+        </Callout>
+      ) : null}
+      {offer && promptMine && !checkingMine ? <PreRunSkillsPrompt prompt={promptMine} sequence={sequence} /> : null}
       {mine ? (
         <Callout tone="accent" title={`Running ${task.id} with ${agentName(repoId, mine.agent ?? '')}`}>
           <Text size="sm">{`${STEP_LABELS[mine.step]}…`}</Text>
         </Callout>
       ) : null}
-      {outcome && !mine ? <RunOutcomeNote dir={dir} id={task.id} outcome={outcome} /> : null}
+      {outcome && !mine && !checkingMine && !promptMine ? <RunOutcomeNote dir={dir} id={task.id} outcome={outcome} /> : null}
     </Stack>
   )
 }
 
-function RunForm({ dir, task, repoId }: { dir: string; task: TaskDetail; repoId: string }) {
+function RunForm({
+  dir,
+  task,
+  repoId,
+  offeredList,
+  choice,
+  canChain,
+  sequence,
+  showSkillsHint
+}: {
+  dir: string
+  task: TaskDetail
+  repoId: string
+  offeredList: { harnesses: Harness[] | null; note: string | null; tone: 'warning' | null }
+  choice: Harness | null
+  canChain: boolean
+  sequence: boolean
+  showSkillsHint: boolean
+}) {
   const k = scopeKey(dir, task.id)
-  const { harnesses, note, tone } = offered(repoId)
-  const choice = harnesses ? pickHarness(harnesses, read(runAgents)[dir]) : null
-  // A sequence is a chain of no-review tasks; offer it where there is a chain to cover.
-  const canChain = !task.requiresReview && task.dependents.length > 0
-  const sequence = canChain && read(runSequence)[k] === true
+  const { harnesses, note, tone } = offeredList
   const heading = (
     <Text size="sm" weight="semibold">
       Run with an agent
@@ -195,6 +396,8 @@ function RunForm({ dir, task, repoId }: { dir: string; task: TaskDetail; repoId:
     )
   const agent = choice.id
   const name = runWorktreeName(agent, task.id)
+  const runBlocked = blockedReason('run')
+  const hint = showSkillsHint && !runBlocked ? runSkillsHint(runnerSkillsStatus(dir, agent)) : null
   return (
     <Stack gap="xs">
       {heading}
@@ -203,13 +406,17 @@ function RunForm({ dir, task, repoId }: { dir: string; task: TaskDetail; repoId:
           label="Agent"
           labelHidden
           value={agent}
+          disabled={isActing()}
           options={harnesses.map((h) => ({ value: h.id, label: h.name }))}
-          onChange={(value) => set(runAgents, { ...read(runAgents), [dir]: value })}
+          onChange={(value) => {
+            set(runAgents, { ...read(runAgents), [dir]: value })
+            if (read(preRunPrompt)) set(preRunPrompt, null)
+          }}
         />
         <Button
           size="sm"
           icon="play"
-          disabled={isActing() || blockedReason('run') !== null}
+          disabled={isActing() || runBlocked !== null}
           tooltip={`orca worktree create … --name ${name} --agent ${agent} --surface terminal; dispatch workspace adopt ${task.id} --actor ${agent}${sequence ? ' --sequence' : ''} --external orca:<worktree>; dispatch start ${task.id} --actor ${agent}; orca terminal send --text <brief> --enter --wait-submit`}
           onPress={() => runWithAgent(dir, repoId, task.id, agent, sequence)}
         >
@@ -218,11 +425,17 @@ function RunForm({ dir, task, repoId }: { dir: string; task: TaskDetail; repoId:
       </Row>
       {noteLine}
       {blockedReason('actions') ? null : <BlockedNote gate="run" />}
+      {hint ? (
+        <Text size="xs" tone="warning">
+          {hint}
+        </Text>
+      ) : null}
       {canChain ? (
         <Checkbox
           label="Whole sequence"
           description="One worktree for this task and the no-review tasks after it, up to the first that needs review (--sequence)."
           checked={sequence}
+          disabled={isActing()}
           onChange={(checked) => set(runSequence, { ...read(runSequence), [k]: checked })}
         />
       ) : null}
@@ -230,6 +443,62 @@ function RunForm({ dir, task, repoId }: { dir: string; task: TaskDetail; repoId:
         {`Creates the worktree ${name}${task.issue ? ` linked to the issue` : ''} with ${choice.name} in its first tab, records it in Dispatch, starts ${task.id} as ${agent} and then hands ${choice.name} a brief: commit on the branch, do not push, finish with dispatch finish.`}
       </Text>
     </Stack>
+  )
+}
+
+function PreRunSkillsPrompt({ prompt, sequence }: { prompt: PreRunPrompt; sequence: boolean }) {
+  const decision = preRunSkillsDecision(prompt.check, prompt.id)
+  if (decision.kind !== 'prompt') return null
+  const busy = prompt.busy !== null || isActing()
+  return (
+    <Callout tone="warning" title={decision.title}>
+      <Stack gap="xs">
+        <Text size="sm">{decision.message}</Text>
+        <Text size="xs" muted>
+          {decision.consequence}
+        </Text>
+        {!decision.canInstall ? (
+          <Stack gap="xs">
+            <Text size="xs" muted>
+              {decision.action === 'install'
+                ? 'Install them in a terminal, then press Run again:'
+                : 'Update them in a terminal, then press Run again:'}
+            </Text>
+            <Code block>{decision.command}</Code>
+          </Stack>
+        ) : null}
+        {prompt.error ? (
+          <Text size="xs" tone="danger">
+            {prompt.error}
+          </Text>
+        ) : null}
+        {prompt.warnings.map((w) => (
+          <Text key={w} size="xs" tone="warning">
+            {w}
+          </Text>
+        ))}
+        <Row gap="xs" wrap>
+          {decision.canInstall ? (
+            <Button
+              size="xs"
+              variant="solid"
+              icon={decision.action === 'install' ? 'download' : 'refresh'}
+              disabled={busy}
+              tooltip={decision.fixTooltip}
+              onPress={() => fixSkillsAndRun(prompt, sequence)}
+            >
+              {prompt.busy ? `${decision.fixLabel}…` : decision.fixLabel}
+            </Button>
+          ) : null}
+          <Button size="xs" variant="outline" disabled={busy} onPress={() => launchAnyway(prompt, sequence)}>
+            {decision.anywayLabel}
+          </Button>
+          <Button size="xs" variant="ghost" disabled={busy} onPress={() => set(preRunPrompt, null)}>
+            Cancel
+          </Button>
+        </Row>
+      </Stack>
+    </Callout>
   )
 }
 
@@ -254,10 +523,12 @@ function RunOutcomeNote({ dir, id, outcome }: { dir: string; id: string; outcome
     const r = outcome.run
     // Any outcome short of a started turn: the agent runs, but may not have the brief (AG-10).
     const confirmed = r.prompt.confirmed
+    const warning = outcome.warning ?? null
+    const warnings = outcome.warnings ?? []
     const switchError = read(switchErrors)[scopeKey(dir, id)]
     return (
       <Callout
-        tone={confirmed ? 'success' : 'warning'}
+        tone={!confirmed || warning ? 'warning' : 'success'}
         title={confirmed ? `${r.agent} is working on ${r.taskId}` : "Brief not confirmed: check the agent's terminal"}
       >
         <Stack gap="xs">
@@ -266,6 +537,16 @@ function RunOutcomeNote({ dir, id, outcome }: { dir: string; id: string; outcome
               ? `${r.agent} took the brief in terminal ${r.terminal}.`
               : `${r.agent} is running on ${r.taskId} in terminal ${r.terminal}, but Orca did not confirm it got the brief (prompt outcome: ${r.prompt.outcome ?? 'none'}). The run is kept: open the terminal to see whether ${r.agent} has the brief.`}
           </Text>
+          {warning ? (
+            <Text size="xs" tone="warning">
+              {warning}
+            </Text>
+          ) : null}
+          {warnings.map((w) => (
+            <Text key={w} size="xs" tone="warning">
+              {w}
+            </Text>
+          ))}
           <Text size="xs">
             Worktree <Code>{r.worktree.name || r.worktree.path}</Code> on branch <Code>{r.worktree.branch}</Code>
           </Text>

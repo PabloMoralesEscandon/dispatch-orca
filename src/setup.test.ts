@@ -304,6 +304,16 @@ test('missing orca skips harnesses without running the harness runner', async ()
   assert.equal(calls.some((c) => c.startsWith('harnesses')), false)
 })
 
+test('cacheSkills seeds the skills check so the next report reuses it without listing again', async () => {
+  const { calls, checker } = counting()
+  await checker.report(cfg, '/b1')
+  calls.length = 0
+  checker.cacheSkills(cfg.dispatchPath, '/b1', recordedSkills('list_outdated_global'))
+  const r = await checker.report(cfg, '/b1')
+  assert.deepEqual(calls, [], 'cached skills reused')
+  assert.equal(r.runnerSkills?.claude.status, 'outdated')
+})
+
 test('force and clear run every check again; a changed setting runs its own check', async () => {
   const { calls, checker } = counting()
   await checker.report(cfg, '/b1', false, 'r1')

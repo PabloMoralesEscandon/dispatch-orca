@@ -60,7 +60,7 @@ import {
   type DispatchError,
   type DispatchResult
 } from './dispatch.ts'
-import { HarnessCache, harnessListFrom, repoWorktreeSelector } from './harnesses.ts'
+import { HarnessCache, harnessListFrom, isHarnessId, repoWorktreeSelector } from './harnesses.ts'
 import { resolveOrcaBin, runOrca, type OrcaError } from './orca-cli.ts'
 import type {
   ActionAnswer,
@@ -75,6 +75,7 @@ import type {
   PruneItemOutcome,
   RepoSummary,
   RunAnswer,
+  RunnerSkillsCheck,
   RunRequest,
   SendBackAnswer,
   SkillsAnswer,
@@ -109,7 +110,7 @@ import {
 } from './status-bar.ts'
 import { BoardWatchers, boardStamp } from './watch.ts'
 import { defaultRunners, SetupChecker } from './setup.ts'
-import { isSkillRunner, runSkillsAction } from './setup-skills.ts'
+import { checkSkills, isSkillRunner, runnerSkillsCheck, runSkillsAction } from './setup-skills.ts'
 import { parseBriefSend } from './run-plan.ts'
 import {
   boardTaskIndex,
@@ -209,6 +210,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   let statusSeq = 0
   let statusBusyTimer: ReturnType<typeof setTimeout> | null = null
   let suppressSettingsSync = false
+  let skillsGen = 0
   const harnesses = new HarnessCache()
   const setup = new SetupChecker(
     defaultRunners(setupTesting.ghBin, process.execPath, (orcaPath, repoId) =>
@@ -220,6 +222,29 @@ export default function activate(orca: OrcaWorkerApi): void {
   /** Safe workspace pruning runs one at a time so concurrent requests never race on the same worktrees. */
   let pruneQueue: Promise<unknown> = Promise.resolve()
 
+  /**
+   * Pre-run skills check for one runner before `task.run` (AG-07, issue #22). Waits for any
+   * in-flight `setup.skills` install/update first, runs `dispatch skills list --json` fresh, and
+   * updates Setup's skills cache so the Setup section stays in sync without listing twice.
+   */
+  async function checkRunSkills(
+    input: { dir?: unknown; agent?: unknown } | undefined,
+    signal?: AbortSignal
+  ): Promise<RunnerSkillsCheck> {
+    const agent = typeof input?.agent === 'string' ? input.agent.trim() : ''
+    if (!isHarnessId(agent))
+      return { status: 'error', runner: agent, message: `Not a valid agent id: ${agent || String(input?.agent)}.` }
+    const dir = boardDir(input?.dir)
+    if (!dir) return { status: 'error', runner: agent, message: `Not a board directory: ${String(input?.dir)}` }
+    await skillsQueue
+    if (signal?.aborted) return { status: 'error', runner: agent, message: 'Cancelled.' }
+    const gen = skillsGen
+    const cfg = await config()
+    const checked = await checkSkills({ bin: cfg.dispatchPath, dir, signal })
+    if (gen === skillsGen && checked.status !== 'error') setup.cacheSkills(cfg.dispatchPath, dir, checked)
+    return runnerSkillsCheck(checked, agent)
+  }
+
   async function skillsAction(input: { dir?: unknown; action?: unknown; runners?: unknown } | undefined): Promise<SkillsAnswer> {
     const action = input?.action
     if (action !== 'install' && action !== 'update') return { ok: false, message: `Unknown skills action: ${String(action)}.`, warnings: [] }
@@ -228,6 +253,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (runners.length === 0) return { ok: false, message: 'No runner to install skills for.', warnings: [] }
     const cfg = await config()
     const dir = boardDir(input?.dir)
+    skillsGen++
     const run = skillsQueue.then(() => runSkillsAction({ bin: cfg.dispatchPath, dir, action, runners }))
     skillsQueue = run.catch(() => {})
     try {
@@ -235,6 +261,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       orca.log(`skills ${action} (${runners.join(', ')}) in ${dir ?? 'global'}: ${answer.message}`)
       return answer
     } finally {
+      skillsGen++
       setup.clearSkills()
     }
   }
@@ -1795,6 +1822,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('task.show', async ({ dir, id }, { signal }) => json(await show(dir, id, signal)))
   // No signal: a run that has begun finishes or rolls back, even if the panel stops waiting.
   orca.panels.handle('task.run', async (input) => json(await runWithAgent(input)))
+  orca.panels.handle('task.skills', async (input, { signal }) => json(await checkRunSkills(input, signal)))
   orca.panels.handle('terminal.switch', async (input, { signal }) => json(await switchTerminal(input, signal)))
   orca.panels.handle('agent.progress', async (input) => json(await readProgress(input?.dir)))
   orca.panels.handle('agent.sendBack', async (input, { signal }) => json(await sendBack(input, signal)))
@@ -1840,6 +1868,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       await syncStatusForContext(next)
     }),
     orca.settings.onDidChange(() => {
+      skillsGen++
       repoCache = null
       pluginKeyCache = null
       resolved.clear()

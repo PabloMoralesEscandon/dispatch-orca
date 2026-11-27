@@ -191,10 +191,28 @@ agent starts each next one, as Dispatch's own protocol says.
 
 **In the panel** (`src/run-panel.tsx`):
 - The inspector of a ready, unassigned task with no workspace shows "Run with an agent". It has an
-  agent picker (remembered) and Run, whose tooltip lists the commands.
+  agent picker (remembered) and Run, whose tooltip lists the commands. When Setup already found the
+  chosen runner's global Dispatch skills missing, outdated or unsupported, an inline warning note
+  says so under the controls.
+- Pressing Run first checks the chosen runner's global Dispatch skills (`task.skills`, AG-07,
+  running `dispatch skills list --json` fresh and updating Setup's skills cache):
+  - **Present** (all bundled skills have a global copy that is current, modified, unmanaged or
+    newer): launches immediately with `skills: true` (the short skills brief).
+  - **Missing** (no global copy, or installed in the board only where worktrees cannot load it):
+    pauses with a warning callout offering **Install skills and run** (`setup.skills` with
+    `--global --runner <agent>`, then re-checks and launches with `skills: true` once present) or
+    **Run without skills** (launches with the self-contained rules-only brief and shows a warning
+    on the run outcome).
+  - **Outdated** (global copies older than the `dispatch` binary): pauses with a warning callout
+    offering **Update skills and run** (`setup.skills` `update` for `<agent>`, then re-checks and
+    launches with `skills: true`) or **Run anyway** (launches with `skills: true` and an outdated
+    warning on the run outcome, since the runner still loads those global copies).
+  - **Unsupported or check error**: launches immediately with the rules-only brief and shows a
+    warning on the run outcome, so an older `dispatch` or failed check never blocks running.
 - While the request runs, the step the worker posts (`run.progress`) is shown, and no second run
   can start.
-- Afterwards the inspector shows where the agent works (worktree, branch, terminal, chain).
+- Afterwards the inspector shows where the agent works (worktree, branch, terminal, chain), plus
+  any skills warning from the launch.
   Otherwise it shows the error with the step and command that failed, and each rollback step
   marked "undone" or "left".
 - If the worker never answered, the panel says the run may still be going.

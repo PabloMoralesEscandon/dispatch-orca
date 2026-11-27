@@ -1,7 +1,7 @@
 // The pure parts of "Run with agent" (DO-07, ADR 0010): the worktree's name, the `--external` id
 // Dispatch stores, the brief the agent gets, and reading what the orca CLI printed. No Node imports, so the panel and the tests use the same rules as the worker.
 import { issueRef } from './actions.ts'
-import type { IssueLink } from './protocol.ts'
+import type { IssueLink, RunnerSkillsCheck } from './protocol.ts'
 
 /**
  * `claude-DE-01`: the Orca worktree (and, by Orca's default, branch) name for a task's run. `agent`
@@ -198,4 +198,137 @@ function str(v: unknown): string | null {
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+// ------------------------------------------------------------------------------- pre-run skills
+
+/**
+ * What the panel does after checking the chosen runner's Dispatch skills before `task.run`
+ * (AG-07, issue #22): either launch right away (with `skills: true` when present, or rules-only
+ * with a warning when Dispatch has no `skills` command or the check failed), or pause to offer
+ * installing/updating skills vs launching anyway with a warning.
+ */
+export type PreRunSkillsDecision =
+  | { kind: 'launch'; skills: boolean; warning: string | null }
+  | {
+      kind: 'prompt'
+      action: 'install' | 'update'
+      /** False when `setup.skills` cannot install/update this runner directly: show `command` instead. */
+      canInstall: boolean
+      command: string
+      title: string
+      message: string
+      consequence: string
+      fixLabel: string
+      fixTooltip: string
+      anywayLabel: string
+      anywaySkills: boolean
+      anywayWarning: string
+    }
+
+export function preRunSkillsDecision(check: RunnerSkillsCheck, taskId: string): PreRunSkillsDecision {
+  if (check.status === 'present') return { kind: 'launch', skills: true, warning: null }
+  if (check.status === 'unsupported')
+    return { kind: 'launch', skills: false, warning: `Launched with the rules-only brief: ${check.detail}` }
+  if (check.status === 'error')
+    return {
+      kind: 'launch',
+      skills: false,
+      warning: `Launched with the rules-only brief: could not check Dispatch skills (${check.message}).`
+    }
+  if (check.status === 'missing') {
+    const { phrase, plural, boardOnly, someBoardOnly } = missingPhrase(check)
+    const command = `dispatch skills install --global --runner ${check.runner}`
+    const message = boardOnly
+      ? `${upperFirst(phrase)} for ${check.runner} ${plural ? 'are' : 'is'} installed in the board only; agents started in Orca worktrees outside it won’t see ${plural ? 'them' : 'it'}.`
+      : someBoardOnly
+        ? `${upperFirst(phrase)} ${plural ? 'are' : 'is'} not installed globally for ${check.runner} (${formatList(check.projectOnly)} ${check.projectOnly.length > 1 ? 'are' : 'is'} in the board only, which worktrees won’t see).`
+        : `${upperFirst(phrase)} ${plural ? 'are' : 'is'} not installed globally for ${check.runner}.`
+    return {
+      kind: 'prompt',
+      action: 'install',
+      canInstall: check.canInstall !== false,
+      command,
+      title: boardOnly
+        ? `Dispatch skills for ${check.runner} are in the board only`
+        : `Dispatch skills are missing for ${check.runner}`,
+      message,
+      consequence:
+        'Launching without them uses the rules-only brief (AGENTS.md and the basic protocol) instead of the dispatch-work and dispatch-plan skills.',
+      fixLabel: 'Install skills and run',
+      fixTooltip: `Runs ${command}, then runs ${taskId} with ${check.runner}. Copies you edited are left alone.`,
+      anywayLabel: 'Run without skills',
+      anywaySkills: false,
+      anywayWarning: boardOnly
+        ? `Launched with the rules-only brief: ${phrase} for ${check.runner} ${plural ? 'were' : 'was'} in the board only, not installed globally.`
+        : `Launched with the rules-only brief: ${phrase} ${plural ? 'were' : 'was'} not installed globally for ${check.runner}.`
+    }
+  }
+  const skillNames = formatList(check.outdated.map((o) => o.skill))
+  const versions = [...new Set(check.outdated.map((o) => o.installedVersion ?? 'an unknown build'))]
+  const plural = check.outdated.length > 1
+  const currentVer = check.dispatchVersion ? ` ${check.dispatchVersion}` : ''
+  const command = `dispatch skills update --runner ${check.runner}`
+  return {
+    kind: 'prompt',
+    action: 'update',
+    canInstall: check.canInstall !== false,
+    command,
+    title: `Dispatch skills for ${check.runner} are outdated`,
+    message: `The global ${skillNames} for ${check.runner} ${plural ? 'are' : 'is'} older than dispatch${currentVer} (installed by ${formatList(versions)}).`,
+    consequence: 'Agents still load the older skills, which may describe commands this dispatch build has changed.',
+    fixLabel: 'Update skills and run',
+    fixTooltip: `Runs ${command}, then runs ${taskId} with ${check.runner}. Copies you edited are left alone.`,
+    anywayLabel: 'Run anyway',
+    anywaySkills: true,
+    anywayWarning: `Launched with outdated Dispatch skills for ${check.runner} (installed by ${formatList(versions)}; dispatch${currentVer ? ` is${currentVer}` : ' is newer'}).`
+  }
+}
+
+/** A one-line note under the Run button when Setup already knows the chosen runner's skills need attention. */
+export function runSkillsHint(check: RunnerSkillsCheck | null): string | null {
+  if (!check || check.status === 'present' || check.status === 'error') return null
+  if (check.status === 'unsupported') return `${check.detail} ${check.runner} will launch with the rules-only brief.`
+  if (check.status === 'missing') {
+    const { phrase, plural, boardOnly } = missingPhrase(check)
+    const next =
+      check.canInstall === false
+        ? 'Run will show the install command or let you launch with the rules-only brief.'
+        : boardOnly
+          ? `Run will offer to install ${plural ? 'them' : 'it'} globally or launch with the rules-only brief.`
+          : `Run will offer to install ${plural ? 'them' : 'it'} or launch with the rules-only brief.`
+    return boardOnly
+      ? `${upperFirst(phrase)} for ${check.runner} ${plural ? 'are' : 'is'} in the board only; worktrees won’t see ${plural ? 'them' : 'it'}. ${next}`
+      : `${upperFirst(phrase)} ${plural ? 'are' : 'is'} not installed globally for ${check.runner}. ${next}`
+  }
+  const versions = [...new Set(check.outdated.map((o) => o.installedVersion ?? 'an unknown build'))]
+  const currentVer = check.dispatchVersion ? ` ${check.dispatchVersion}` : ''
+  const next =
+    check.canInstall === false
+      ? 'Run will show the update command or let you launch anyway.'
+      : 'Run will offer to update them or launch anyway.'
+  return `Global Dispatch skills for ${check.runner} are older than dispatch${currentVer} (installed by ${formatList(versions)}). ${next}`
+}
+
+function missingPhrase(check: Extract<RunnerSkillsCheck, { status: 'missing' }>): {
+  phrase: string
+  plural: boolean
+  boardOnly: boolean
+  someBoardOnly: boolean
+} {
+  const allMissing = check.allSkills.length > 0 && check.missing.length === check.allSkills.length
+  const plural = allMissing || check.missing.length > 1
+  const phrase = allMissing ? 'the Dispatch skills' : `the ${formatList(check.missing)} ${plural ? 'skills' : 'skill'}`
+  const boardOnly = check.missing.length > 0 && check.projectOnly.length === check.missing.length
+  return { phrase, plural, boardOnly, someBoardOnly: check.projectOnly.length > 0 && !boardOnly }
+}
+
+function formatList(items: readonly string[]): string {
+  const unique = [...new Set(items)]
+  if (unique.length <= 1) return unique[0] ?? ''
+  return `${unique.slice(0, -1).join(', ')} and ${unique[unique.length - 1]}`
+}
+
+function upperFirst(t: string): string {
+  return t ? `${t[0].toUpperCase()}${t.slice(1)}` : t
 }

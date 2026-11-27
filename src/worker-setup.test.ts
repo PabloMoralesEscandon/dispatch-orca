@@ -275,3 +275,31 @@ test('harnesses: old Orca and failed command warn in setup.check; missing orca s
   assert.deepEqual(await harnessCalls(box), [])
   await missingOrcaWorker.deactivate()
 })
+
+// ------------------------------------------------------------------------------- AG-07 pre-run skills
+
+test('task.skills refreshes Setup’s skills cache on checked results, without caching transient errors', async () => {
+  const { box, board, worker } = await world('master')
+  const initial = (await worker.request('setup.check', { dir: board })) as SetupReport
+  assert.equal(initial.runnerSkills?.claude.status, 'present')
+  assert.equal((await skillsCalls(box)).length, 1)
+
+  // Skills became outdated outside the panel: task.skills sees it fresh and updates Setup's cache.
+  await answerWith(board, 'skills_list', SKILLS.list_outdated_global)
+  const preRun = await worker.request('task.skills', { dir: board, agent: 'claude' })
+  assert.equal(preRun.status, 'outdated')
+  assert.equal((await skillsCalls(box)).length, 2)
+
+  const after = (await worker.request('setup.check', { dir: board })) as SetupReport
+  assert.equal(after.runnerSkills?.claude.status, 'outdated')
+  assert.equal((await skillsCalls(box)).length, 2, 'setup.check reused the fresh skills check without listing again')
+
+  // A transient error from task.skills does not overwrite Setup's cached skills result.
+  await answerWith(board, 'skills_list', SKILLS.install_no_board)
+  const errored = await worker.request('task.skills', { dir: board, agent: 'claude' })
+  assert.equal(errored.status, 'error')
+  const stillCached = (await worker.request('setup.check', { dir: board })) as SetupReport
+  assert.equal(stillCached.runnerSkills?.claude.status, 'outdated')
+  assert.equal((await skillsCalls(box)).length, 3)
+  await worker.deactivate()
+})
