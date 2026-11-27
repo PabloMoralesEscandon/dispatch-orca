@@ -70,7 +70,13 @@ export function selectTab(v: BoundView, value: string): void {
  */
 export async function refresh({ reuse = false, retried = false, forceSetup = false }: { reuse?: boolean; retried?: boolean; forceSetup?: boolean } = {}): Promise<void> {
   const controller = new AbortController()
-  const asked = source({ reuse, signal: controller.signal })
+  let asked: Promise<BoardView> | undefined
+  try {
+    asked = source({ reuse, signal: controller.signal })
+  } catch (e) {
+    // A request that throws before it is sent fails like one the worker refused.
+    asked = Promise.reject(e)
+  }
   if (asked === undefined) return
   const mine = ++seq
   inflight?.abort()
