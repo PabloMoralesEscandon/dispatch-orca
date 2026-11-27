@@ -77,6 +77,7 @@ import type {
   ViewError,
   WorkspaceContext,
   WorkspaceEntry,
+  WorkspaceOpenAnswer,
   WorkspacesAnswer,
   WorktreeStatus
 } from './protocol.ts'
@@ -103,7 +104,8 @@ import {
   parseDispatchWorkspace,
   parseOrcaWorktree,
   parsePorcelainStatus,
-  sortWorkspaceEntries
+  sortWorkspaceEntries,
+  workspaceOpenError
 } from './workspaces.ts'
 
 export { HEALTH_CHECK_INTERVAL_MS, PROGRESS_KEY, STALL_THRESHOLD_MS }
@@ -810,6 +812,33 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
+  /** Shows an Orca worktree workspace in Orca using host `workspace.open` (WS-02, DO-09). */
+  async function openWorkspace(input: unknown, signal?: AbortSignal): Promise<WorkspaceOpenAnswer> {
+    const raw = typeof input === 'object' && input !== null ? (input as { workspaceId?: unknown }).workspaceId : undefined
+    if (typeof raw !== 'string' || raw.trim() === '' || raw.includes('\0'))
+      return { ok: false, error: { code: 'invalid_action', message: 'No Orca workspace id was given.' } }
+    const workspaceId = raw
+    if (signal?.aborted) return { ok: false, error: workspaceOpenError('cancelled', '', workspaceId) }
+    if (!orca.host.has('workspace.open')) {
+      orca.log(`workspace.open ${workspaceId}: unsupported on this Orca host`)
+      return {
+        ok: false,
+        error: workspaceOpenError('unknown_method', 'workspace.open is not available on this Orca host.', workspaceId)
+      }
+    }
+    try {
+      await orca.host.call('workspace.open', { workspaceId }, signal ? { signal } : undefined)
+      return { ok: true }
+    } catch (e) {
+      if (signal?.aborted) return { ok: false, error: workspaceOpenError('cancelled', '', workspaceId) }
+      const err = e as { code?: unknown; message?: unknown }
+      const code = typeof err?.code === 'string' && err.code !== '' ? err.code : 'action_failed'
+      const message = typeof err?.message === 'string' ? err.message.trim() : ''
+      orca.log(`workspace.open ${workspaceId}: ${code}${message ? ` (${message})` : ''}`)
+      return { ok: false, error: workspaceOpenError(code, message, workspaceId) }
+    }
+  }
+
   /**
    * Runs a ready task with an agent (ADR 0010). The board is read again either way, since a run
    * that failed late has rolled back changes of its own; other panels hear it through `board.changed`.
@@ -1295,6 +1324,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
   orca.panels.handle('agents.installed', async (input) => json(await installedHarnesses(input)))
   orca.panels.handle('workspaces.list', async ({ dir, repoId }, { signal }) => json(await listWorkspaces(dir, repoId, signal)))
+  orca.panels.handle('workspaces.open', async (input, { signal }) => json(await openWorkspace(input, signal)))
 
   const subscriptions: Disposable[] = [
     orca.events.on('agent.status.changed', (event) => enqueueEvent(() => onAgentStatus(event))),

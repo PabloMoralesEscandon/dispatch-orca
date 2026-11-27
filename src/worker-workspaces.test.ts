@@ -1,13 +1,14 @@
-// Worker tests for `workspaces.list` (WS-01, DO-09): runs src/worker.ts against stub `dispatch`
-// and `orca` binaries with real temporary git repositories so filesystem existence and
-// `git status --porcelain` cleanliness are tested end-to-end without touching any real board.
-import { assert, mockHost, mountWorker, test } from 'orca/testing'
+// Worker tests for `workspaces.list` and `workspaces.open` (WS-01, WS-02, DO-09): runs src/worker.ts
+// against stub `dispatch` and `orca` binaries with real temporary git repositories so filesystem
+// existence, `git status --porcelain` cleanliness and host `workspace.open` calls are tested
+// end-to-end without touching any real board.
+import { assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
 import { symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import * as main from './worker.ts'
 import type { RecordedRun } from './fixtures-actions.ts'
 import { ORCA_WORKTREES_MIXED, WORKSPACE_LIST_RUNS, WS_REPO_ID } from './fixtures-workspaces.ts'
-import type { WorkspacesAnswer } from './protocol.ts'
+import type { WorkspaceOpenAnswer, WorkspacesAnswer } from './protocol.ts'
 import { runProcess } from './run.ts'
 import { answerWith, orcaAnswerWith, sandbox, writeBoard } from './test-stubs.ts'
 
@@ -245,4 +246,74 @@ test('workspaces.list reports invalid inputs, old Dispatch builds and Orca failu
   assert.equal(!orcaFail.ok && orcaFail.error.detail, 'repo_not_found')
 
   await worker.deactivate()
+})
+
+test('workspaces.open calls host workspace.open with the workspaceId and maps errors cleanly', async () => {
+  const workspaceId = `${WS_REPO_ID}::/work/workspaces/repo/antigravity-DE-01`
+  const host = mockHost({
+    results: {
+      'workspace.open': { opened: true }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+
+  const ok = (await worker.request('workspaces.open', { workspaceId })) as WorkspaceOpenAnswer
+  assert.deepEqual(ok, { ok: true })
+  assert.deepEqual(host.callsOf('workspace.open'), [{ workspaceId }])
+  assert.deepEqual(worker.refusals, [], 'manifest grants workspace:write for workspace.open')
+
+  // Invalid inputs are refused before calling host workspace.open.
+  const blank = (await worker.request('workspaces.open', { workspaceId: '   ' })) as WorkspaceOpenAnswer
+  assert.equal(!blank.ok && blank.error.code, 'invalid_action')
+  const nul = (await worker.request('workspaces.open', { workspaceId: 'a\0b' })) as WorkspaceOpenAnswer
+  assert.equal(!nul.ok && nul.error.code, 'invalid_action')
+  const missingInput = (await worker.request('workspaces.open', {} as { workspaceId: string })) as WorkspaceOpenAnswer
+  assert.equal(!missingInput.ok && missingInput.error.code, 'invalid_action')
+  assert.equal(host.callsOf('workspace.open').length, 1)
+
+  // Deleted/stale workspace maps selector_not_found to workspace_not_found.
+  host.respond('workspace.open', () => {
+    throw hostError('action_failed', 'selector_not_found: workspace no longer exists')
+  })
+  const missing = (await worker.request('workspaces.open', { workspaceId })) as WorkspaceOpenAnswer
+  assert.equal(!missing.ok && missing.error.code, 'workspace_not_found')
+  assert.match(!missing.ok ? missing.error.message : '', /no longer has this workspace/i)
+  assert.equal(!missing.ok && missing.error.detail, 'selector_not_found: workspace no longer exists')
+
+  // Unavailable desktop window preserves unavailable error.
+  host.respond('workspace.open', () => {
+    throw hostError('unavailable', 'Desktop window is not active')
+  })
+  const unavailable = (await worker.request('workspaces.open', { workspaceId })) as WorkspaceOpenAnswer
+  assert.equal(!unavailable.ok && unavailable.error.code, 'unavailable')
+  assert.equal(!unavailable.ok && unavailable.error.message, 'Desktop window is not active')
+
+  // Unsupported method and consent refusal map cleanly.
+  host.respond('workspace.open', () => {
+    throw hostError('unknown_method', 'Method not available')
+  })
+  const unsupported = (await worker.request('workspaces.open', { workspaceId })) as WorkspaceOpenAnswer
+  assert.equal(!unsupported.ok && unsupported.error.code, 'workspace_open_unsupported')
+
+  host.respond('workspace.open', () => {
+    throw hostError('consent_required', 'Plugin approval required')
+  })
+  const consent = (await worker.request('workspaces.open', { workspaceId })) as WorkspaceOpenAnswer
+  assert.equal(!consent.ok && consent.error.code, 'consent_required')
+  assert.match(!consent.ok ? consent.error.message : '', /workspace:write/)
+
+  await worker.deactivate()
+
+  // Without workspace:write capability granted, host refuses with capability_denied and worker explains approval.
+  const deniedHost = mockHost({
+    capabilities: ['settings:own', 'storage:own', 'workspace:read', 'agent:read']
+  })
+  const deniedWorker = await mountWorker(main, { host: deniedHost })
+  const denied = (await deniedWorker.request('workspaces.open', { workspaceId })) as WorkspaceOpenAnswer
+  assert.equal(!denied.ok && denied.error.code, 'capability_denied')
+  assert.match(!denied.ok ? denied.error.message : '', /workspace:write/)
+  assert.equal(deniedWorker.refusals.length, 1)
+  assert.equal(deniedWorker.refusals[0].method, 'workspace.open')
+  assert.equal(deniedWorker.refusals[0].code, 'capability_denied')
+  await deniedWorker.deactivate()
 })

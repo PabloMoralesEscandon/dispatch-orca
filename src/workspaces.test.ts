@@ -5,11 +5,13 @@ import { ORCA_WORKTREES_MIXED, WORKSPACE_LIST_MIXED, WS_REPO_ID } from './fixtur
 import type { DispatchWorkspace, OrcaWorktree, WorkspaceEntry } from './protocol.ts'
 import {
   externalWorktreeSelector,
+  openWorkspaceTooltip,
   pairWorkspaces,
   parseDispatchWorkspace,
   parseOrcaWorktree,
   parsePorcelainStatus,
   sortWorkspaceEntries,
+  workspaceOpenError,
   workspaceSummary
 } from './workspaces.ts'
 
@@ -222,4 +224,54 @@ test('workspaceSummary counts paired, dirty, clean, missing, notInOrca and other
     clean: 1,
     otherWorktrees: 1
   })
+})
+
+test('openWorkspaceTooltip names the worktree and remote host when applicable', () => {
+  assert.equal(
+    openWorkspaceTooltip({ displayName: 'antigravity-DE-01', branch: 'antigravity-DE-01', path: '/w/1', hostId: 'local' }),
+    'Open antigravity-DE-01 in Orca (workspace.open)'
+  )
+  assert.equal(
+    openWorkspaceTooltip({ displayName: '', branch: 'hotfix', path: '/w/2', hostId: 'local' }),
+    'Open hotfix in Orca (workspace.open)'
+  )
+  assert.equal(
+    openWorkspaceTooltip({ displayName: '', branch: null, path: '/w/3', hostId: 'ssh:devbox' }),
+    'Open /w/3 on ssh:devbox in Orca (workspace.open)'
+  )
+})
+
+test('workspaceOpenError maps Orca host errors to clear ViewErrors', () => {
+  const denied = workspaceOpenError('capability_denied', 'workspace:write is required', 'r::/w')
+  assert.equal(denied.code, 'capability_denied')
+  assert.match(denied.message, /workspace:write/)
+  assert.equal(denied.detail, 'workspace:write is required')
+  assert.equal(denied.command, 'workspace.open')
+
+  const consent = workspaceOpenError('consent_required', '', 'r::/w')
+  assert.equal(consent.code, 'consent_required')
+  assert.equal(consent.detail, undefined)
+
+  const unsupported = workspaceOpenError('unknown_method', 'Unknown method: workspace.open', 'r::/w')
+  assert.equal(unsupported.code, 'workspace_open_unsupported')
+  assert.equal(unsupported.detail, 'Unknown method: workspace.open')
+
+  const missing = workspaceOpenError('action_failed', 'selector_not_found: r::/gone', 'r::/gone')
+  assert.equal(missing.code, 'workspace_not_found')
+  assert.match(missing.message, /no longer has this workspace/i)
+  assert.equal(missing.detail, 'selector_not_found: r::/gone')
+
+  const otherNotFound = workspaceOpenError('action_failed', 'Desktop window not found', 'r::/w')
+  assert.equal(otherNotFound.code, 'action_failed', 'unrelated "not found" error is not misclassified as workspace_not_found')
+  assert.equal(otherNotFound.message, 'Desktop window not found')
+
+  const unavailable = workspaceOpenError('unavailable', '', 'r::/w')
+  assert.equal(unavailable.code, 'unavailable')
+  assert.match(unavailable.message, /desktop window/i)
+
+  const cancelled = workspaceOpenError('cancelled', 'aborted', 'r::/w')
+  assert.deepEqual(cancelled, { code: 'cancelled', message: 'Cancelled.', command: 'workspace.open' })
+
+  const fallback = workspaceOpenError('', '', 'r::/w')
+  assert.deepEqual(fallback, { code: 'action_failed', message: 'Could not open workspace r::/w.', command: 'workspace.open' })
 })
