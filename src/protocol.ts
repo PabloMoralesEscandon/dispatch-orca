@@ -464,10 +464,20 @@ export type WorkspaceEntry = {
   status: WorktreeStatus
 }
 
+/** Plugin-recorded run provenance for an unmatched Orca worktree (used to detect deleted tasks). */
+export type TrackedWorktreeRun = {
+  taskId: string
+  /** Sequence task ids when launched with `--sequence`, else `[taskId]`. */
+  tasks: string[]
+  agent: string
+}
+
 /** One non-main Orca worktree of this repo that has no matching Dispatch workspace record. */
 export type UnmatchedWorktree = {
   worktree: OrcaWorktree
   status: WorktreeStatus
+  /** The plugin-launched run that created this worktree on this board, if any (WS-03). */
+  trackedRun?: TrackedWorktreeRun | null
 }
 
 export type WorkspacesData = {

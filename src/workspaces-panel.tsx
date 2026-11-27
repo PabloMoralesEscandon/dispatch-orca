@@ -1,11 +1,22 @@
-// The Workspaces tab (WS-01, WS-02, DO-09): lists Dispatch workspaces next to their Orca worktrees,
-// showing branch, task state, whether the worktree is dirty, whether it still exists, and an Open
-// button backed by Orca's host `workspace.open`.
+// The Workspaces tab (WS-01, WS-02, WS-03, DO-09): lists Dispatch workspaces next to their Orca
+// worktrees, showing branch, task state, whether the worktree is dirty, whether it still exists,
+// an Open button backed by Orca's host `workspace.open`, and orphan flags for Dispatch records
+// with no matching worktree and worktrees whose task is gone.
 import { atom, Badge, Box, Button, Callout, Code, Collapsible, EmptyState, Link, plugin, read, Row, set, Skeleton, Stack, Text } from 'orca'
 import { requestError } from './actions.ts'
 import { openTask, StateBadge } from './inspector.tsx'
 import type { BoardData, OrcaWorktree, RepoSummary, UnmatchedWorktree, ViewError, WorkspaceEntry, WorkspacesData, WorktreeStatus } from './protocol.ts'
-import { openWorkspaceTooltip, workspaceSummary } from './workspaces.ts'
+import {
+  boardTaskIndex,
+  openWorkspaceTooltip,
+  orphanSummarySentence,
+  unmatchedWorktreeOrphan,
+  workspaceOrphan,
+  workspaceSummary,
+  type WorkspaceOrphan,
+  type WorkspacesSummary,
+  type WorktreeOrphan
+} from './workspaces.ts'
 
 /** Cap drawn rows so a board with hundreds of workspaces stays inside Orca's render limits. */
 export const MAX_WORKSPACES = 200
@@ -210,7 +221,8 @@ export function WorkspacesView({ board, repo }: { board: BoardData; repo: RepoSu
 
   const data = mine.data
   if (!data) return <Skeleton lines={4} label="Loading workspaces" />
-  const summary = workspaceSummary(data)
+  const boardIndex = boardTaskIndex(board)
+  const summary = workspaceSummary(data, boardIndex)
   const empty = data.entries.length === 0 && data.otherWorktrees.length === 0
 
   if (empty) {
@@ -227,12 +239,27 @@ export function WorkspacesView({ board, repo }: { board: BoardData; repo: RepoSu
     )
   }
 
+  const annotatedEntries = data.entries.map((entry) => ({
+    entry,
+    orphan: workspaceOrphan(entry, { orcaTruncated: data.orcaTruncated, board: boardIndex })
+  }))
+  const orphanWorktrees: { item: UnmatchedWorktree; orphan: WorktreeOrphan }[] = []
+  const regularOtherWorktrees: UnmatchedWorktree[] = []
+  for (const item of data.otherWorktrees) {
+    const orphan = unmatchedWorktreeOrphan(item, boardIndex)
+    if (orphan) orphanWorktrees.push({ item, orphan })
+    else regularOtherWorktrees.push(item)
+  }
+
   let budget = MAX_WORKSPACES
-  const shownEntries = data.entries.slice(0, budget)
+  const shownEntries = annotatedEntries.slice(0, budget)
   budget -= shownEntries.length
-  const shownOther = data.otherWorktrees.slice(0, Math.max(0, budget))
+  const shownOrphanWorktrees = orphanWorktrees.slice(0, Math.max(0, budget))
+  budget -= shownOrphanWorktrees.length
+  const shownOther = regularOtherWorktrees.slice(0, Math.max(0, budget))
   const totalItems = data.entries.length + data.otherWorktrees.length
-  const shownItems = shownEntries.length + shownOther.length
+  const shownItems = shownEntries.length + shownOrphanWorktrees.length + shownOther.length
+  const orphanTone: 'danger' | 'warning' = summary.dangerOrphans > 0 ? 'danger' : 'warning'
 
   return (
     <Stack gap="md">
@@ -252,18 +279,20 @@ export function WorkspacesView({ board, repo }: { board: BoardData; repo: RepoSu
           {summary.dirty > 0 ? <Badge tone="warning">{`${summary.dirty} dirty`}</Badge> : null}
           {summary.missing > 0 ? <Badge tone="danger">{`${summary.missing} missing`}</Badge> : null}
           {summary.notInOrca > 0 ? <Badge tone="warning">{`${summary.notInOrca} not in Orca`}</Badge> : null}
-          {summary.otherWorktrees > 0 ? <Badge tone="neutral">{`${summary.otherWorktrees} other`}</Badge> : null}
+          {summary.orphans > 0 ? <Badge tone={orphanTone}>{plural(summary.orphans, 'orphan')}</Badge> : null}
+          {regularOtherWorktrees.length > 0 ? <Badge tone="neutral">{`${regularOtherWorktrees.length} other`}</Badge> : null}
         </Row>
       </Stack>
 
       {data.orcaTruncated ? <TruncatedNote /> : null}
+      {summary.orphans > 0 ? <OrphansBanner summary={summary} /> : null}
 
       {myOpenError ? <OpenErrorCallout board={board} repo={repo} err={myOpenError} /> : null}
 
       {shownEntries.length > 0 ? (
         <Stack gap="xs">
-          {shownEntries.map((entry) => (
-            <WorkspaceRow key={entry.workspace.id} board={board} entry={entry} />
+          {shownEntries.map(({ entry, orphan }) => (
+            <WorkspaceRow key={entry.workspace.id} board={board} entry={entry} orphan={orphan} />
           ))}
         </Stack>
       ) : (
@@ -272,11 +301,21 @@ export function WorkspacesView({ board, repo }: { board: BoardData; repo: RepoSu
         </Text>
       )}
 
+      {shownOrphanWorktrees.length > 0 ? (
+        <Collapsible title={`Orphaned worktrees (${orphanWorktrees.length})`} defaultOpen>
+          <Stack gap="xs">
+            {shownOrphanWorktrees.map(({ item, orphan }) => (
+              <OtherWorktreeRow key={item.worktree.id} dir={board.dir} item={item} orphan={orphan} />
+            ))}
+          </Stack>
+        </Collapsible>
+      ) : null}
+
       {shownOther.length > 0 ? (
-        <Collapsible title={`Other Orca worktrees (${data.otherWorktrees.length})`} defaultOpen>
+        <Collapsible title={`Other Orca worktrees (${regularOtherWorktrees.length})`} defaultOpen>
           <Stack gap="xs">
             {shownOther.map((item) => (
-              <OtherWorktreeRow key={item.worktree.id} dir={board.dir} item={item} />
+              <OtherWorktreeRow key={item.worktree.id} dir={board.dir} item={item} orphan={null} />
             ))}
           </Stack>
         </Collapsible>
@@ -333,6 +372,15 @@ function OpenErrorCallout({
   )
 }
 
+function OrphansBanner({ summary }: { summary: WorkspacesSummary }) {
+  const tone: 'danger' | 'warning' = summary.dangerOrphans > 0 ? 'danger' : 'warning'
+  return (
+    <Callout tone={tone} title={`${plural(summary.orphans, 'orphan')} found`}>
+      <Text size="sm">{orphanSummarySentence(summary)}</Text>
+    </Callout>
+  )
+}
+
 function TruncatedNote() {
   return (
     <Callout tone="warning" title="Orca returned a partial worktree list">
@@ -378,13 +426,14 @@ function OpenWorkspaceButton({ dir, worktree, rowKey }: { dir: string; worktree:
   )
 }
 
-function WorkspaceRow({ board, entry }: { board: BoardData; entry: WorkspaceEntry }) {
+function WorkspaceRow({ board, entry, orphan }: { board: BoardData; entry: WorkspaceEntry; orphan: WorkspaceOrphan | null }) {
   const { workspace: ws, worktree, status } = entry
   const boardTask = board.tasks.find((t) => t.id === ws.taskId) ?? null
   const taskState = ws.taskState ?? boardTask?.state ?? null
   const branchMismatch = Boolean(worktree && ws.branch && worktree.branch !== ws.branch)
+  const showUnknownTaskBadge = !taskState && !(orphan && orphan.reasons.includes('task-gone'))
   return (
-    <Box border radius="sm" paddingX="sm" paddingY="xs">
+    <Box border={orphan ? orphan.tone : true} radius="sm" paddingX="sm" paddingY="xs">
       <Stack gap="xs">
         <Row gap="xs" align="center" justify="between">
           <Row gap="xs" align="center" wrap>
@@ -400,7 +449,8 @@ function WorkspaceRow({ board, entry }: { board: BoardData; entry: WorkspaceEntr
           {worktree ? <OpenWorkspaceButton dir={board.dir} worktree={worktree} rowKey={`ws:${ws.id}`} /> : null}
         </Row>
         <Row gap="xs" align="center" wrap>
-          {taskState ? <StateBadge state={taskState} /> : <Badge tone="warning">task unknown</Badge>}
+          {taskState ? <StateBadge state={taskState} /> : showUnknownTaskBadge ? <Badge tone="warning">task unknown</Badge> : null}
+          {orphan ? <Badge tone={orphan.tone}>{orphan.badge}</Badge> : null}
           <ExistenceBadge hasWorktree={worktree !== null} hostId={worktree?.hostId ?? null} status={status} />
           <DirtyBadge status={status} />
           {ws.actor ? (
@@ -429,6 +479,11 @@ function WorkspaceRow({ board, entry }: { board: BoardData; entry: WorkspaceEntr
             </Text>
           ) : null}
         </Row>
+        {orphan ? (
+          <Text size="xs" tone={orphan.tone}>
+            {orphan.message}
+          </Text>
+        ) : null}
         {ws.sequenceTasks.length > 1 ? (
           <Text size="xs" muted>
             {`Sequence: ${ws.sequenceTasks.join(' → ')}`}
@@ -444,10 +499,10 @@ function WorkspaceRow({ board, entry }: { board: BoardData; entry: WorkspaceEntr
   )
 }
 
-function OtherWorktreeRow({ dir, item }: { dir: string; item: UnmatchedWorktree }) {
+function OtherWorktreeRow({ dir, item, orphan }: { dir: string; item: UnmatchedWorktree; orphan: WorktreeOrphan | null }) {
   const { worktree: wt, status } = item
   return (
-    <Box border radius="sm" paddingX="sm" paddingY="xs">
+    <Box border={orphan ? orphan.tone : true} radius="sm" paddingX="sm" paddingY="xs">
       <Stack gap="xs">
         <Row gap="xs" align="center" justify="between">
           <Row gap="xs" align="center" wrap>
@@ -459,11 +514,17 @@ function OtherWorktreeRow({ dir, item }: { dir: string; item: UnmatchedWorktree 
           <OpenWorkspaceButton dir={dir} worktree={wt} rowKey={`wt:${wt.id}`} />
         </Row>
         <Row gap="xs" align="center" wrap>
+          {orphan ? <Badge tone={orphan.tone}>{orphan.badge}</Badge> : null}
           <Badge tone="neutral">no Dispatch workspace</Badge>
           <ExistenceBadge hasWorktree hostId={wt.hostId} status={status} />
           <DirtyBadge status={status} />
           {wt.isArchived ? <Badge tone="neutral">archived</Badge> : null}
         </Row>
+        {orphan ? (
+          <Text size="xs" tone={orphan.tone}>
+            {orphan.message}
+          </Text>
+        ) : null}
         <Text size="xs" muted truncate>
           {wt.path}
         </Text>
