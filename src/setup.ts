@@ -233,7 +233,13 @@ function skillsView(c: SkillsCheck | null, dispatch: DispatchBinaryCheck, dir: s
         { kind: 'skills', action: 'install', runners: missing.map((r) => r.runner), global, label: global ? 'Install skills globally' : 'Install skills' },
         global ? { kind: 'command', command: 'dispatch skills install --global' } : { kind: 'command', command: 'dispatch skills install', cwd: dir ?? undefined }
       ],
-      ...(global ? { note: 'No board is bound, so they go in your user skills folders. Bind a board to install them next to its AGENTS.md instead.' } : {})
+      ...(global
+        ? {
+            note: dir
+              ? 'This board has no dispatch.json yet, so they go in your user skills folders. Create the board to install them next to its AGENTS.md instead.'
+              : 'No board is bound, so they go in your user skills folders. Bind a board to install them next to its AGENTS.md instead.'
+          }
+        : {})
     })
   }
   const outdated = runners.filter((r) => r.outdated.length > 0)

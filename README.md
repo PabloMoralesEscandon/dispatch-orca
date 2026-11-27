@@ -223,8 +223,8 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/dispatch.ts` | Runs `dispatch` with `--json` and an explicit cwd; parsed JSON or a typed error. |
 | `src/setup-dispatch.ts` | Setup check of the dispatch binary: where it is, its version, and probes for JSON reads and mutations, `workspace adopt` and issue links. |
 | `src/setup-doctor.ts` | Setup check of board health: the warnings of `dispatch doctor --json` (the text report on older builds), plus a missing CLAUDE.md. |
-| `src/orca-cli.ts` | Runs `orca … --json`; resolves the binary from the app bundle. |
 | `src/setup-skills.ts` | Setup check of the Dispatch skills (`dispatch skills list --json`) per runner, and Install skills / Update skills (`dispatch skills install` / `update --json`). |
+| `src/orca-cli.ts` | Runs `orca … --json`; resolves the binary from the app bundle. |
 | `src/setup-cli.ts` | Setup check of the orca CLI (setting, bundled or PATH; its version) and gh (installed, logged in; which issue features need it). |
 | `src/setup.ts` | The Setup report: each check's cause and fix, which actions a missing feature turns off, and the worker's cache of the checks. |
 | `src/setup-panel.tsx` | The panel's Setup section, its fix buttons, and the reasons the inspector shows next to actions Setup turned off. |

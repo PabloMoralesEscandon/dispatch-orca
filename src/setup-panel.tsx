@@ -279,7 +279,7 @@ async function applySetting(key: string, value: string): Promise<void> {
 }
 
 /** Runs Install or Update skills in the worker, shows what it did, then checks the skills again. */
-export async function runSkills(action: 'install' | 'update', runners: string[], dir: string | null): Promise<void> {
+async function runSkills(action: 'install' | 'update', runners: string[], dir: string | null): Promise<void> {
   if (read(skillsBusy)) return
   set(fixError, null)
   set(skillsNotice, null)

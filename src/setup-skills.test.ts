@@ -178,3 +178,13 @@ test('doctor’s skill warnings move to the skills check; they stay when it coul
   const unlisted = recordedReport({ doctor, skills: { status: 'error', error: { code: 'failed', command: 'dispatch skills list --json', message: 'boom' } } })
   assert.equal((unlisted.checks.find((c) => c.id === 'board') as SetupCheckView).status, 'warn')
 })
+
+test('a bound directory with no dispatch.json yet: global install, and the note says to create the board', () => {
+  const s = skills(recordedReport({ skills: (() => {
+    const bare = checked(recordedSkills('list_no_board'))
+    return { ...bare, locations: bare.locations.map((l) => ({ ...l, status: 'missing' as const, installedVersion: null })) }
+  })() }))
+  assert.equal(buttons(s)[0].global, true)
+  assert.match(s.problems[0].note ?? '', /^This board has no dispatch\.json yet/)
+  assert.ok(s.details.includes('The board has no dispatch.json yet: only global skills were checked.'))
+})
