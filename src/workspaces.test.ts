@@ -789,5 +789,6 @@ test('prune tooltip, skipped summary, outcome summary and error titles cover eve
 
   assert.equal(pruneErrorTitle('json_unsupported'), 'This dispatch cannot prune workspaces from the panel')
   assert.equal(pruneErrorTitle('busy'), 'Board is busy')
+  assert.equal(pruneErrorTitle('board_mismatch'), 'Board is for another repo')
   assert.equal(pruneErrorTitle('other'), 'Could not prune workspaces')
 })

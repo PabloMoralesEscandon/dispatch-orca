@@ -914,6 +914,8 @@ export function pruneErrorTitle(code: string): string {
       return 'orca CLI not found'
     case 'busy':
       return 'Board is busy'
+    case 'board_mismatch':
+      return 'Board is for another repo'
     default:
       return 'Could not prune workspaces'
   }

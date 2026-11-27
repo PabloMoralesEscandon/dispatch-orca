@@ -811,8 +811,8 @@ test('Prune done disables cleanly when none are prunable or actions are blocked,
   }
   const emptyAfter: WorkspacesData = { ...singleData, entries: [], stamp: 'stamp-2' }
 
-  let mode: 'skip' | 'error' | 'empty' = 'skip'
-  await mountBoard(() => ({ ok: true, data: singleData }), {
+  let mode: 'skip' | 'mixed-fail' | 'error' | 'empty' = 'skip'
+  const counts = await mountBoard(() => ({ ok: true, data: singleData }), {
     persisted: { boardTab: 'workspaces' },
     pruneAnswer: () => {
       if (mode === 'skip') {
@@ -831,6 +831,41 @@ test('Prune done disables cleanly when none are prunable or actions are blocked,
                 status: 'skipped',
                 code: 'dirty-worktree',
                 reason: 'Worktree has uncommitted changes (1 change).'
+              }
+            ],
+            workspaces: singleData,
+            board: null
+          }
+        }
+      }
+      if (mode === 'mixed-fail') {
+        return {
+          ok: true,
+          result: {
+            dir: DIR,
+            repoId: WS_REPO_ID,
+            items: [
+              {
+                workspaceId: 'DE-01',
+                taskId: 'DE-01',
+                label: 'claude-DE-01',
+                path: '/work/wt/claude-DE-01',
+                branch: 'claude-DE-01',
+                status: 'pruned',
+                reason: null,
+                code: null,
+                warning: 'Orca session cleanup reported a warning.'
+              },
+              {
+                workspaceId: 'DE-02',
+                taskId: 'DE-02',
+                label: 'claude-DE-02',
+                path: '/work/wt/claude-DE-02',
+                branch: 'claude-DE-02',
+                status: 'failed',
+                code: 'runtime_error',
+                reason: 'Failed to delete worktree',
+                command: 'orca worktree rm --worktree id:r::/w --json'
               }
             ],
             workspaces: singleData,
@@ -871,12 +906,26 @@ test('Prune done disables cleanly when none are prunable or actions are blocked,
   assert.ok(shows('Skipped 1 workspace'))
   assert.ok(shows('Worktree has uncommitted changes (1 change).'))
 
-  // Rejected request shows error callout.
+  // Mixed warning + per-item failure shows both noteworthy rows and the failing command/code.
+  mode = 'mixed-fail'
+  await view?.press({ type: 'Button', text: 'Prune done (1)' })
+  await view?.press({ type: 'Button', text: 'Prune 1 workspace' })
+  assert.ok(shows('Pruned 1 workspace, 1 failure'))
+  assert.ok(shows('Orca session cleanup reported a warning.'))
+  assert.ok(shows('Failed to delete worktree'))
+  assert.ok(shows('orca worktree rm --worktree id:r::/w --json · runtime_error'))
+
+  // Rejected timeout request explains background work and offers Refresh workspaces.
   mode = 'error'
   await view?.press({ type: 'Button', text: 'Prune done (1)' })
   await view?.press({ type: 'Button', text: 'Prune 1 workspace' })
   assert.ok(shows('Could not prune workspaces'))
-  assert.ok(shows('Worker timed out while pruning'))
+  assert.ok(showsPart('Worker timed out while pruning'))
+  assert.ok(showsPart('refresh Workspaces'))
+  const wsBefore = counts.wsCalls()
+  await view?.press({ type: 'Button', text: 'Refresh workspaces' })
+  assert.equal(counts.wsCalls(), wsBefore + 1, 'Refresh workspaces button in prune error callout reloads workspaces')
+  assert.equal(shows('Could not prune workspaces'), false)
 
   // Pruning the last workspace still renders Pruned callout alongside EmptyState.
   mode = 'empty'

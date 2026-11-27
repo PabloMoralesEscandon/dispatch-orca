@@ -820,5 +820,77 @@ test('workspaces.prune rejects invalid inputs and reports top-level CLI errors c
     assert.equal(alreadyRemoved.result.items[0]?.status, 'pruned')
   }
 
+  // Board/repo mismatch: refuses to prune without calling orca worktree rm or dispatch workspace remove.
+  const otherRepo = await box.dir('other-repo')
+  await initGitRepo(otherRepo)
+  await box.orcaAnswers({
+    worktrees: [
+      { id: `${WS_REPO_ID}::${otherRepo}`, repoId: WS_REPO_ID, hostId: 'local', path: otherRepo, branch: 'refs/heads/main', displayName: 'main', isMainWorktree: true }
+    ]
+  })
+  const mismatch = (await worker.request('workspaces.prune', { dir, repoId: WS_REPO_ID, workspaceIds: ['DE-01'] })) as WorkspacesPruneAnswer
+  assert.equal(!mismatch.ok && mismatch.error.code, 'board_mismatch')
+
+  // Shared worktree + truncated Orca list: both are safely skipped without deleting anything.
+  const wtShared = await box.dir('wt', 'shared-wt')
+  const wtUnmatched = await box.dir('wt', 'dispatch-DE-03')
+  await initGitRepo(wtShared)
+  await initGitRepo(wtUnmatched)
+  await writeBoard(dir, repo, {
+    list: listEnvelope(repo, [
+      { id: 'DE-01', state: 'done' },
+      { id: 'DE-02', state: 'doing' },
+      { id: 'DE-03', state: 'done' }
+    ]),
+    status: statusEnvelope(repo, 3, 2)
+  })
+  await answerWith(dir, 'workspace_list', {
+    code: 0,
+    stderr: '',
+    stdout: JSON.stringify({
+      schema_version: 1,
+      command: 'workspace list',
+      board: { name: 'Dispatch', repo_path: repo },
+      summary: { total: 3, returned: 3, active: 3, removed: 0 },
+      workspaces: [
+        { id: 'DE-01', task_id: 'DE-01', task_state: 'done', actor: 'claude', path: wtShared, branch: 'shared', state: 'active', adopted: true, external_id: `orca:${WS_REPO_ID}::${wtShared}` },
+        { id: 'DE-02', task_id: 'DE-02', task_state: 'doing', actor: 'codex', path: wtShared, branch: 'shared', state: 'active', adopted: true, external_id: `orca:${WS_REPO_ID}::${wtShared}` },
+        { id: 'DE-03', task_id: 'DE-03', task_state: 'done', actor: 'claude', path: wtUnmatched, branch: 'agent/claude/DE-03', state: 'active', adopted: false, external_id: null }
+      ]
+    })
+  })
+  await orcaAnswerWith(box, 'worktree_list', {
+    code: 0,
+    stderr: '',
+    stdout: JSON.stringify({
+      id: 'stub',
+      ok: true,
+      result: {
+        truncated: true,
+        worktrees: [
+          { id: `${WS_REPO_ID}::${repo}`, repoId: WS_REPO_ID, hostId: 'local', path: repo, branch: 'refs/heads/main', displayName: 'main', isMainWorktree: true },
+          { id: `${WS_REPO_ID}::${wtShared}`, repoId: WS_REPO_ID, hostId: 'local', path: wtShared, branch: 'refs/heads/shared', displayName: 'shared', isMainWorktree: false }
+        ]
+      }
+    })
+  })
+  const callsBefore = (await box.dispatchCalls()).filter((c) => c.includes('workspace remove')).length
+  const orcaBefore = (await box.orcaCalls()).filter((c) => c.startsWith('worktree rm ')).length
+  const safeSkipped = (await worker.request('workspaces.prune', {
+    dir,
+    repoId: WS_REPO_ID,
+    workspaceIds: ['DE-01', 'DE-03']
+  })) as WorkspacesPruneAnswer
+  assert.equal(safeSkipped.ok, true)
+  if (safeSkipped.ok) {
+    const byId = new Map(safeSkipped.result.items.map((i) => [i.workspaceId, i]))
+    assert.equal(byId.get('DE-01')?.status, 'skipped')
+    assert.equal(byId.get('DE-01')?.code, 'shared-worktree')
+    assert.equal(byId.get('DE-03')?.status, 'skipped')
+    assert.equal(byId.get('DE-03')?.code, 'not-in-orca')
+  }
+  assert.equal((await box.dispatchCalls()).filter((c) => c.includes('workspace remove')).length, callsBefore)
+  assert.equal((await box.orcaCalls()).filter((c) => c.startsWith('worktree rm ')).length, orcaBefore)
+
   await worker.deactivate()
 })

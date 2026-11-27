@@ -153,7 +153,8 @@ function openPruneConfirm(dir: string, repoId: string, plan: PrunePlan): void {
     blockedReason('actions') !== null
   )
     return
-  if (read(pruneOutcome)?.dir === dir) set(pruneOutcome, null)
+  const prevOutcome = read(pruneOutcome)
+  if (prevOutcome && prevOutcome.dir === dir && prevOutcome.repoId === repoId) set(pruneOutcome, null)
   set(confirmingPrune, {
     dir,
     repoId,
@@ -200,7 +201,14 @@ async function confirmPrune(board: BoardData, confirm: PruneConfirmation): Promi
       { timeoutMs: PRUNE_TIMEOUT_MS }
     )
   } catch (e) {
-    answer = { ok: false, error: requestError(e) }
+    const err = requestError(e)
+    answer = {
+      ok: false,
+      error:
+        err.code === 'timeout'
+          ? { ...err, message: `${err.message} Pruning may still be finishing in the worker: refresh Workspaces to check the latest state.` }
+          : err
+    }
   }
   if (mine !== pruneSeq) return
   set(pruningWorkspaces, null)
@@ -268,8 +276,11 @@ export async function loadWorkspaces(
   const keep = before && before.dir === dir && before.repoId === repoId ? before.data : null
   if (!background) {
     if (read(openError)?.dir === dir) set(openError, null)
-    if (read(pruneOutcome)?.dir === dir) set(pruneOutcome, null)
-    if (read(confirmingPrune)?.dir === dir && read(pruningWorkspaces) === null) set(confirmingPrune, null)
+    const prevOutcome = read(pruneOutcome)
+    if (prevOutcome && prevOutcome.dir === dir && prevOutcome.repoId === repoId) set(pruneOutcome, null)
+    const prevConfirm = read(confirmingPrune)
+    if (prevConfirm && prevConfirm.dir === dir && prevConfirm.repoId === repoId && read(pruningWorkspaces) === null)
+      set(confirmingPrune, null)
   }
   set(state, { dir, repoId, stamp, status: 'loading', data: keep, error: null })
   try {
@@ -284,6 +295,10 @@ export async function loadWorkspaces(
         }, BUSY_RETRY_MS)
       }
       return
+    }
+    if (answer.ok && answer.data.entries.length === 0 && read(pruningWorkspaces) === null) {
+      const prevConfirm = read(confirmingPrune)
+      if (prevConfirm && prevConfirm.dir === dir && prevConfirm.repoId === repoId) set(confirmingPrune, null)
     }
     set(
       state,
@@ -386,7 +401,7 @@ export function WorkspacesView({ board, repo }: { board: BoardData; repo: RepoSu
     return (
       <Stack gap="md">
         {data.orcaTruncated ? <TruncatedNote /> : null}
-        {myOutcome ? <PruneOutcomeCallout outcome={myOutcome} /> : null}
+        {myOutcome ? <PruneOutcomeCallout board={board} repo={repo} outcome={myOutcome} /> : null}
         {myOpenError ? <OpenErrorCallout board={board} repo={repo} err={myOpenError} /> : null}
         <EmptyState
           icon="branch"
@@ -465,7 +480,7 @@ export function WorkspacesView({ board, repo }: { board: BoardData; repo: RepoSu
       </Stack>
 
       {myConfirm ? <PruneConfirmCallout board={board} confirm={myConfirm} isPruning={isPruningHere} busy={isPruning || read(openingWorkspace) !== null || isActing() || actionsBlocked !== null} /> : null}
-      {myOutcome ? <PruneOutcomeCallout outcome={myOutcome} /> : null}
+      {myOutcome ? <PruneOutcomeCallout board={board} repo={repo} outcome={myOutcome} /> : null}
       {data.orcaTruncated ? <TruncatedNote /> : null}
       {summary.orphans > 0 ? <OrphansBanner summary={summary} /> : null}
 
@@ -576,7 +591,15 @@ function PruneConfirmCallout({
   )
 }
 
-function PruneOutcomeCallout({ outcome }: { outcome: PruneOutcomeState }) {
+function PruneOutcomeCallout({
+  board,
+  repo,
+  outcome
+}: {
+  board: BoardData
+  repo: RepoSummary
+  outcome: PruneOutcomeState
+}) {
   if (!outcome.ok) {
     const err = outcome.error
     return (
@@ -589,7 +612,18 @@ function PruneOutcomeCallout({ outcome }: { outcome: PruneOutcomeState }) {
               {`${err.command} · ${err.code}`}
             </Text>
           ) : null}
-          <Row justify="end">
+          <Row justify="end" gap="xs">
+            <Button
+              variant="outline"
+              size="xs"
+              icon="refresh"
+              onPress={() => {
+                set(pruneOutcome, null)
+                void loadWorkspaces(board.dir, repo.id, board.stamp)
+              }}
+            >
+              Refresh workspaces
+            </Button>
             <Button variant="ghost" size="xs" onPress={() => set(pruneOutcome, null)}>
               Dismiss
             </Button>

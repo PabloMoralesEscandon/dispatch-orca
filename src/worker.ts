@@ -971,6 +971,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       .filter((t): t is NonNullable<ReturnType<typeof parseTask>> => t !== null)
     const freshBoardIndex = boardTaskIndex({ tasks: parsedTasks, groups: [] })
     const boardRepoPath = path.resolve(dir, listRes.value.board.repo_path)
+    const repoMainWorktree = repoWorktrees.find((w) => w.isMainWorktree) ?? null
     const mainPaths = [boardRepoPath, ...repoWorktrees.filter((w) => w.isMainWorktree).map((w) => w.path)]
 
     const normalize = await canonicalNormalizer([
@@ -979,6 +980,15 @@ export default function activate(orca: OrcaWorkerApi): void {
       ...repoWorktrees.map((w) => w.path),
       ...mainPaths
     ])
+    if (repoMainWorktree && normalize(repoMainWorktree.path) !== normalize(boardRepoPath)) {
+      return {
+        ok: false,
+        error: {
+          code: 'board_mismatch',
+          message: `The board records ${boardRepoPath}, not ${repoMainWorktree.path}: refusing to prune workspaces for a mismatched repo.`
+        }
+      }
+    }
     const mainNorms = new Set(mainPaths.map((p) => normalize(p)).filter(Boolean))
     const { pairs } = pairWorkspaces(dispatchWorkspaces, repoWorktrees, normalize)
 
