@@ -311,4 +311,74 @@ test('a dispatch error is explained, with the command that failed', async () => 
   await view.emit('workspace.changed', ctx('issue-1'))
   assert.ok(shows('dispatch is not installed'))
   assert.ok(shows('dispatch list all --json'))
+  assert.equal(view.find({ type: 'Button', text: 'Open board' }), null, 'no Open board button on an error view')
+})
+
+test('Open board button sends board.openEditor, disables while in flight, and shows dismissible errors', async () => {
+  const opened: string[] = []
+  let finishOpen: (() => void) | null = null
+  let mode: 'pending' | 'fail' | 'reject' = 'pending'
+  const host = mockHost({
+    requests: {
+      'board.current': ({ context }) =>
+        context?.displayName === 'issue-1'
+          ? bound(DISPATCH, MIXED, 'Dispatch')
+          : bound(HERALD, recordedBoard(LIST_DONE, STATUS_DONE, '/Users/me/orca/herald'), 'Herald'),
+      'board.openEditor': ({ dir }) => {
+        opened.push(dir)
+        if (mode === 'pending') {
+          return new Promise((resolve) => {
+            finishOpen = () => resolve({ ok: true, file: `${dir}/board.dispatch`, created: true })
+          })
+        }
+        if (mode === 'fail') {
+          return {
+            ok: false,
+            error: {
+              code: 'orca_failed',
+              message: 'Desktop window is not available.',
+              command: `orca plugin open local.dispatch-orca --editor ${dir}/board.dispatch --json`,
+              detail: 'renderer_unavailable'
+            }
+          }
+        }
+        throw new Error('worker crashed')
+      }
+    }
+  })
+  view = await mount(panel, { host })
+  await view.emit('workspace.changed', ctx('issue-1'))
+
+  const openBtn = view.find({ type: 'Button', text: 'Open board' })
+  assert.ok(openBtn, 'bound board in the sidebar offers Open board')
+  assert.equal(openBtn.disabled, false)
+
+  // In-flight request shows Opening board… and disables the button.
+  const pressing = view.press(openBtn)
+  await new Promise((r) => setTimeout(r, 0))
+  const busyBtn = view.find({ type: 'Button', text: 'Opening board…' })
+  assert.ok(busyBtn && busyBtn.disabled, 'button shows Opening board… and is disabled while in flight')
+  finishOpen!()
+  await pressing
+  assert.deepEqual(opened, ['/Users/me/boards/dispatch'])
+  assert.equal(view.find({ type: 'Button', text: 'Open board' })?.disabled, false)
+
+  // Worker error shows an inline danger callout that dismisses cleanly.
+  mode = 'fail'
+  await view.press({ type: 'Button', text: 'Open board' })
+  assert.ok(shows('Could not open the board'))
+  assert.ok(shows('Desktop window is not available.'))
+  assert.ok(shows('renderer_unavailable'))
+  await view.press({ type: 'Button', text: 'Dismiss' })
+  assert.equal(shows('Desktop window is not available.'), false)
+
+  // Rejected request shows an error callout, and switching to another workspace clears it.
+  mode = 'reject'
+  await view.press({ type: 'Button', text: 'Open board' })
+  assert.ok(shows('worker crashed'))
+  await view.emit('workspace.changed', ctx('main'))
+  assert.equal(shows('worker crashed'), false, 'switching boards clears the earlier Open board error')
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  assert.deepEqual(view.refusals, [])
 })

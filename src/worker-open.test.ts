@@ -1,13 +1,15 @@
-// `board.open` (ADR 0012): the board a board file names, read with stub `dispatch` and `orca`
-// (src/test-stubs.ts). It finds the repo by the path dispatch.json records, says how Boards relates
-// to the directory, and never creates, binds or writes anything.
+// `board.open`, `board.openEditor` and the `open-board` command (ADR 0012, MV-02, MV-03):
+// reading the board a board file names, creating `<dir>/board.dispatch` when missing and opening
+// it in Orca's main-area custom editor from the panel or the command palette.
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { existsSync } from 'node:fs'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import * as main from './worker.ts'
-import type { BoardView } from './protocol.ts'
-import { repoRow, sandbox, writeBoard, type Sandbox } from './test-stubs.ts'
+import { BOARD_EDITOR_ID, LAUNCHER_FILENAME, OPEN_BOARD_COMMAND_ID, parseLauncher } from './launcher.ts'
+import type { BoardOpenEditorAnswer, BoardView, WorkspaceContext } from './protocol.ts'
+import { orcaAnswerWith, repoRow, sandbox, worktreeRow, writeBoard, type Sandbox } from './test-stubs.ts'
 
 const REPO_ID = '88c0852c-e7da-487b-a48d-214731e97176'
 const SLUG = 'PabloMoralesEscandon/Dispatch'
@@ -133,5 +135,282 @@ test('a board whose repo Orca does not list is an error, not a guess', async () 
   assert.equal(v.error.code, 'unknown_repo')
   assert.equal(v.dir, board)
   assert.ok(v.error.message.includes(elsewhere))
+  await worker.deactivate()
+})
+
+function okOrca(result: unknown) {
+  return { code: 0, stdout: JSON.stringify({ ok: true, result }), stderr: '' }
+}
+
+function failOrca(code: string, message: string) {
+  return { code: 1, stdout: JSON.stringify({ ok: false, error: { code, message } }), stderr: '' }
+}
+
+const pluginRow = (pluginKey: string, status = 'running', customEditors: { id: string }[] = [{ id: BOARD_EDITOR_ID }]) => ({
+  pluginKey,
+  status,
+  panels: [{ id: 'dispatch-orca' }],
+  customEditors
+})
+
+const ctx = (displayName: string, branch = displayName): WorkspaceContext => ({
+  displayName,
+  branch,
+  terminals: []
+})
+
+const openEditor = async (worker: { request(name: string, input: unknown): Promise<unknown> }, dir: string) =>
+  (await worker.request('board.openEditor', { dir })) as BoardOpenEditorAnswer
+
+test('board.openEditor creates board.dispatch when missing, opens it in the editor, and preserves an existing file', async () => {
+  const box = await sandbox()
+  const repo = await world(box)
+  const board = path.join(box.root, 'boards', 'dispatch')
+  await writeBoard(board, repo)
+  const dispatchBefore = await readFile(path.join(board, 'dispatch.json'), 'utf8')
+  await orcaAnswerWith(box, 'plugin_list', okOrca({ plugins: [pluginRow('local.dispatch-orca')] }))
+  await orcaAnswerWith(box, 'plugin_open', okOrca({ pluginKey: 'local.dispatch-orca', kind: 'editor', editorId: BOARD_EDITOR_ID }))
+  const { worker } = await boot(box, `${SLUG} = ${board}`)
+
+  // First press creates board.dispatch (trailing slash normalized) and opens it.
+  const first = await openEditor(worker, `${board}/`)
+  const launcherFile = path.join(board, LAUNCHER_FILENAME)
+  assert.deepEqual(first, { ok: true, file: launcherFile, created: true })
+  const raw = await readFile(launcherFile, 'utf8')
+  const parsed = parseLauncher(raw)
+  assert.deepEqual(parsed, { ok: true, dir: board, rest: {} })
+  assert.equal(await readFile(path.join(board, 'dispatch.json'), 'utf8'), dispatchBefore, 'never touches dispatch.json')
+  assert.deepEqual(await box.orcaCalls(), [
+    'plugin list --json',
+    `plugin open local.dispatch-orca --editor ${launcherFile} --json`
+  ])
+
+  // Round-trip: the generated launcher file opens cleanly via board.open.
+  assert.equal(parsed.ok, true)
+  if (parsed.ok) {
+    const opened = await open(worker, parsed.dir)
+    assert.equal(opened.state, 'bound')
+    if (opened.state === 'bound') assert.equal(opened.board.dir, board)
+  }
+
+  // Second press leaves an existing board.dispatch untouched and reuses the cached plugin key.
+  const custom = `{\n  "board": "${board}",\n  "note": "keep-me"\n}\n`
+  await writeFile(launcherFile, custom)
+  const callsBefore = (await box.orcaCalls()).length
+  const second = await openEditor(worker, board)
+  assert.deepEqual(second, { ok: true, file: launcherFile, created: false })
+  assert.equal(await readFile(launcherFile, 'utf8'), custom, 'existing launcher file is not overwritten')
+  assert.deepEqual((await box.orcaCalls()).slice(callsBefore), [
+    `plugin open local.dispatch-orca --editor ${launcherFile} --json`
+  ])
+  assert.deepEqual(worker.refusals, [])
+  await worker.deactivate()
+})
+
+test('board.openEditor refuses missing directories, directories without dispatch.json, invalid paths and directory collisions', async () => {
+  const box = await sandbox()
+  const repo = await world(box)
+  const { worker } = await boot(box)
+
+  const missing = path.join(box.root, 'no-such-board')
+  const missRes = await openEditor(worker, missing)
+  assert.equal(missRes.ok, false)
+  if (!missRes.ok) assert.equal(missRes.error.code, 'missing_dir')
+  assert.ok(!existsSync(missing), 'missing directory is never created')
+
+  const empty = await box.dir('empty-dir')
+  const noBoard = await openEditor(worker, empty)
+  assert.equal(noBoard.ok, false)
+  if (!noBoard.ok) assert.equal(noBoard.error.code, 'no_board')
+  assert.ok(!existsSync(path.join(empty, LAUNCHER_FILENAME)), 'no launcher file created without dispatch.json')
+
+  for (const bad of ['relative/path', '', '   ']) {
+    const res = await openEditor(worker, bad)
+    assert.equal(res.ok, false)
+    if (!res.ok) assert.equal(res.error.code, 'invalid_dir')
+  }
+  const missingInput = (await worker.request('board.openEditor', undefined as never)) as BoardOpenEditorAnswer
+  assert.equal(missingInput.ok, false)
+  if (!missingInput.ok) assert.equal(missingInput.error.code, 'invalid_dir')
+
+  // Existing directory named board.dispatch cannot be opened as a file.
+  const collision = path.join(box.root, 'boards', 'collision')
+  await writeBoard(collision, repo)
+  await mkdir(path.join(collision, LAUNCHER_FILENAME))
+  const colRes = await openEditor(worker, collision)
+  assert.equal(colRes.ok, false)
+  if (!colRes.ok) assert.equal(colRes.error.code, 'launcher_failed')
+
+  assert.deepEqual(await box.orcaCalls(), [], 'orca CLI is never run on invalid board directories')
+  await worker.deactivate()
+})
+
+test('board.openEditor retries a stale cached plugin key and reports missing editor plugin or orca failures', async () => {
+  const box = await sandbox()
+  const repo = await world(box)
+  const board = path.join(box.root, 'boards', 'dispatch')
+  await writeBoard(board, repo)
+  const launcherFile = path.join(board, LAUNCHER_FILENAME)
+  await orcaAnswerWith(
+    box,
+    'plugin_list',
+    okOrca({
+      plugins: [
+        pluginRow('PabloMoralesEscandon.dispatch-orca', 'running', []),
+        pluginRow('local.dispatch-orca', 'idle', [{ id: BOARD_EDITOR_ID }])
+      ]
+    })
+  )
+  await orcaAnswerWith(box, 'plugin_open', okOrca({ pluginKey: 'local.dispatch-orca', kind: 'editor' }))
+  const { worker } = await boot(box)
+
+  // Picks local.dispatch-orca (has board editor), skipping the running copy without customEditors.
+  const first = await openEditor(worker, board)
+  assert.deepEqual(first, { ok: true, file: launcherFile, created: true })
+  assert.deepEqual(await box.orcaCalls(), [
+    'plugin list --json',
+    `plugin open local.dispatch-orca --editor ${launcherFile} --json`
+  ])
+
+  // Cached key goes stale -> re-lists and retries with the new key.
+  await orcaAnswerWith(
+    box,
+    'plugin_list',
+    okOrca({ plugins: [pluginRow('PabloMoralesEscandon.dispatch-orca', 'running', [{ id: BOARD_EDITOR_ID }])] })
+  )
+  await orcaAnswerWith(box, 'plugin_open', failOrca('plugin_not_found', 'Plugin local.dispatch-orca not found'))
+  const staleRes = await openEditor(worker, board)
+  assert.equal(staleRes.ok, false)
+  if (!staleRes.ok) {
+    assert.equal(staleRes.error.code, 'orca_failed')
+    assert.equal(staleRes.error.detail, 'plugin_not_found')
+  }
+  assert.deepEqual((await box.orcaCalls()).slice(2), [
+    `plugin open local.dispatch-orca --editor ${launcherFile} --json`,
+    'plugin list --json',
+    `plugin open PabloMoralesEscandon.dispatch-orca --editor ${launcherFile} --json`
+  ])
+
+  // No plugin with the board editor -> plugin_not_found.
+  await orcaAnswerWith(box, 'plugin_list', okOrca({ plugins: [pluginRow('local.dispatch-orca', 'running', [])] }))
+  const missingPlugin = await openEditor(worker, board)
+  assert.equal(missingPlugin.ok, false)
+  if (!missingPlugin.ok) assert.equal(missingPlugin.error.code, 'plugin_not_found')
+
+  // Headless server refusal surfaces clearly.
+  await orcaAnswerWith(box, 'plugin_list', okOrca({ plugins: [pluginRow('local.dispatch-orca')] }))
+  await orcaAnswerWith(box, 'plugin_open', failOrca('renderer_unavailable', 'Desktop window is not available.'))
+  const headless = await openEditor(worker, board)
+  assert.equal(headless.ok, false)
+  if (!headless.ok) {
+    assert.equal(headless.error.code, 'orca_failed')
+    assert.equal(headless.error.detail, 'renderer_unavailable')
+    assert.match(headless.error.message, /Desktop window/)
+  }
+  await worker.deactivate()
+})
+
+test('palette command open-board creates board.dispatch when missing and opens the focused workspace board', async () => {
+  const box = await sandbox()
+  const repo = await box.dir('work', 'Dispatch', 'Dispatch')
+  const wt = await box.dir('workspaces', 'Dispatch', 'issue-1')
+  const board = path.join(box.root, 'boards', 'dispatch')
+  await writeBoard(board, repo)
+  await box.orcaAnswers({
+    repos: [repoRow(REPO_ID, repo, SLUG)],
+    worktrees: [worktreeRow(REPO_ID, repo, 'main', 'main', true), worktreeRow(REPO_ID, wt, 'issue-1', 'issue-1')]
+  })
+  await orcaAnswerWith(box, 'plugin_list', okOrca({ plugins: [pluginRow('local.dispatch-orca')] }))
+  await orcaAnswerWith(box, 'plugin_open', okOrca({ pluginKey: 'local.dispatch-orca', kind: 'editor' }))
+
+  const host = mockHost({
+    settings: { boards: `${SLUG} = ${board}`, dispatchPath: box.dispatch, orcaPath: box.orca },
+    results: { 'workspace.readContext': ctx('issue-1') }
+  })
+  const worker = await mountWorker(main, { host })
+
+  const res = await worker.command(OPEN_BOARD_COMMAND_ID)
+  assert.equal(res, undefined)
+  const launcherFile = path.join(board, LAUNCHER_FILENAME)
+  assert.ok(existsSync(launcherFile), 'palette command created board.dispatch')
+  assert.deepEqual(parseLauncher(await readFile(launcherFile, 'utf8')), { ok: true, dir: board, rest: {} })
+  assert.deepEqual(await box.dispatchCalls(), [], 'bound board needs no dispatch read before opening the editor')
+  assert.ok(
+    (await box.orcaCalls()).includes(`plugin open local.dispatch-orca --editor ${launcherFile} --json`),
+    'opened the launcher file in the board editor'
+  )
+  assert.deepEqual(worker.refusals, [])
+  await worker.deactivate()
+})
+
+test('palette command open-board works on auto-detected parent boards and board folder workspaces, and rejects unbound or unfocused workspaces', async () => {
+  const box = await sandbox()
+  const repoA = await box.dir('work', 'Alpha', 'Alpha')
+  const repoB = await box.dir('work', 'Beta', 'Beta')
+  const parentBoard = path.dirname(repoA)
+  await writeBoard(parentBoard, repoA)
+  const folderBoard = path.join(box.root, 'boards', 'standalone')
+  await writeBoard(folderBoard, repoA)
+  await box.orcaAnswers({
+    repos: [repoRow(REPO_ID, repoA, SLUG), repoRow('beta-id', repoB, 'owner/Beta')],
+    worktrees: [
+      worktreeRow(REPO_ID, repoA, 'alpha-wt', 'alpha-wt', false),
+      worktreeRow('beta-id', repoB, 'beta-wt', 'beta-wt', false),
+      worktreeRow(REPO_ID, repoA, 'main', 'main', true),
+      worktreeRow('beta-id', repoB, 'main', 'main', true)
+    ]
+  })
+  await orcaAnswerWith(box, 'plugin_list', okOrca({ plugins: [pluginRow('local.dispatch-orca')] }))
+  await orcaAnswerWith(box, 'plugin_open', okOrca({ pluginKey: 'local.dispatch-orca', kind: 'editor' }))
+
+  const host = mockHost({
+    settings: { boards: '', dispatchPath: box.dispatch, orcaPath: box.orca },
+    results: {
+      'workspace.list': {
+        workspaces: [
+          { id: 'folder:standalone', kind: 'folder', name: 'standalone', path: folderBoard, branch: null, hostId: 'local' },
+          { id: 'folder:remote', kind: 'folder', name: 'remote-board', path: folderBoard, branch: null, hostId: 'ssh:devbox' }
+        ],
+        truncated: false
+      }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+
+  // No workspace focused -> rejects cleanly.
+  await worker.emit('workspace.changed', { context: null })
+  await assert.rejects(() => worker.command(OPEN_BOARD_COMMAND_ID), /No workspace is focused/)
+
+  // Auto-detected parent board opens and creates its board.dispatch.
+  await worker.emit('workspace.changed', { context: ctx('alpha-wt') })
+  await worker.command(OPEN_BOARD_COMMAND_ID)
+  assert.ok(existsSync(path.join(parentBoard, LAUNCHER_FILENAME)))
+
+  // A parent board belonging to a different repo (repoA, not repoB) is ignored and repoB stays unbound.
+  await writeBoard(path.dirname(repoB), repoA)
+  await worker.emit('workspace.changed', { context: ctx('beta-wt') })
+  await assert.rejects(() => worker.command(OPEN_BOARD_COMMAND_ID), /No Dispatch board is bound for owner\/Beta/)
+  assert.ok(!existsSync(path.join(path.dirname(repoB), LAUNCHER_FILENAME)), 'never creates launcher for another repo board')
+
+  // Ambiguous worktree rejects with guidance to open a terminal.
+  await worker.emit('workspace.changed', { context: ctx('main') })
+  await assert.rejects(() => worker.command(OPEN_BOARD_COMMAND_ID), /matching worktrees/)
+
+  // Folder workspace holding dispatch.json (e.g. opened earlier by Open board) re-opens its board.dispatch.
+  await worker.emit('workspace.changed', { context: { displayName: 'standalone', branch: '', terminals: [] } })
+  await worker.command(OPEN_BOARD_COMMAND_ID)
+  const folderLauncher = path.join(folderBoard, LAUNCHER_FILENAME)
+  assert.ok(existsSync(folderLauncher))
+  assert.ok((await box.orcaCalls()).includes(`plugin open local.dispatch-orca --editor ${folderLauncher} --json`))
+
+  // Remote folder workspace is never probed on the local filesystem.
+  await worker.emit('workspace.changed', { context: { displayName: 'remote-board', branch: '', terminals: [] } })
+  await assert.rejects(() => worker.command(OPEN_BOARD_COMMAND_ID), /not a worktree of a repo Orca knows/)
+
+  // Unknown non-board workspace rejects cleanly.
+  await worker.emit('workspace.changed', { context: ctx('somewhere-else') })
+  await assert.rejects(() => worker.command(OPEN_BOARD_COMMAND_ID), /not a worktree of a repo Orca knows/)
+
+  assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
 })

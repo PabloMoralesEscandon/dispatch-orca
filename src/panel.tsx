@@ -11,7 +11,8 @@ import { atom, Button, Callout, Code, EmptyState, Heading, Input, KeyValue, on, 
 import { requestError } from './actions.ts'
 import { claimView, connectBoard, setBoardSource, setupDir, setupRepoId, view, refresh } from './board-session.tsx'
 import { Board, BoardError, errorTitle, Problems, RefreshButton } from './board-view.tsx'
-import type { BoardView, WorkspaceContext } from './protocol.ts'
+import { LAUNCHER_FILENAME, openBoardErrorTitle } from './launcher.ts'
+import type { BoardView, ViewError, WorkspaceContext } from './protocol.ts'
 import { checkSetup, SetupSection } from './setup-panel.tsx'
 
 export { checkStamp, WATCH_INTERVAL_MS } from './board-session.tsx'
@@ -24,6 +25,13 @@ const drafts = atom<Record<string, string>>('dirDrafts', {}, { persist: 'plugin'
 const creating = atom(false)
 /** Why the last Create board failed; shown in the form so the person can fix the directory. */
 const createError = atom<{ code: string; message: string; detail?: string } | null>(null)
+/** Board directory currently running `board.openEditor`, or null; unkeyed so a reload starts idle. */
+const openingBoard = atom<string | null>(null)
+/** Why the last Open board press failed, scoped to its board directory; this run only. */
+const openBoardError = atom<{ dir: string; error: ViewError } | null>(null)
+
+let openBoardSeq = 0
+let openBoardInflight: AbortController | null = null
 
 /**
  * The sidebar's board is the focused workspace's: `board.current` finds its repo and the board
@@ -32,8 +40,35 @@ const createError = atom<{ code: string; message: string; detail?: string } | nu
 function currentBoard({ reuse, signal }: { reuse: boolean; signal: AbortSignal }): Promise<BoardView> | undefined {
   const ctx = read(context)
   if (ctx === undefined) return undefined
-  if (!reuse) set(createError, null)
+  if (!reuse) {
+    set(createError, null)
+    set(openBoardError, null)
+  }
   return plugin.request('board.current', { context: ctx, ...(reuse ? { reuse: true } : {}) }, { signal })
+}
+
+/** Creates `<dir>/board.dispatch` when missing and opens it in Orca's main-area board editor (MV-03). */
+async function openBoardInMain(dir: string): Promise<void> {
+  if (read(openingBoard) !== null) return
+  const mine = ++openBoardSeq
+  openBoardInflight?.abort()
+  const controller = new AbortController()
+  openBoardInflight = controller
+  set(openingBoard, dir)
+  set(openBoardError, null)
+  try {
+    const answer = await plugin.request('board.openEditor', { dir }, { signal: controller.signal, timeoutMs: 30_000 })
+    if (mine !== openBoardSeq) return
+    if (!answer.ok && answer.error.code !== 'cancelled') set(openBoardError, { dir, error: answer.error })
+  } catch (e) {
+    if (mine !== openBoardSeq || controller.signal.aborted) return
+    set(openBoardError, { dir, error: requestError(e) })
+  } finally {
+    if (mine === openBoardSeq) {
+      openBoardInflight = null
+      set(openingBoard, null)
+    }
+  }
 }
 
 async function createBoard(repoId: string, dir: string): Promise<void> {
@@ -71,7 +106,14 @@ export function setup(ctx: PanelContext): void {
       // Terminal changes only matter while the repo is unknown: a terminal can tell it.
       if (sameWorkspace(previous, next) && current !== null && current.state !== 'no-repo') return
       void refresh()
-    })
+    }),
+    {
+      dispose: () => {
+        openBoardSeq++
+        openBoardInflight?.abort()
+        openBoardInflight = null
+      }
+    }
   )
   connectBoard(ctx)
 }
@@ -104,8 +146,49 @@ function Body({ v }: { v: BoardView }) {
         </Stack>
       )
 
-    case 'bound':
-      return <Board v={v} />
+    case 'bound': {
+      const dir = v.board.dir
+      const opening = read(openingBoard)
+      const failed = read(openBoardError)
+      const shownError = failed && failed.dir === dir ? failed.error : null
+      return (
+        <Board
+          v={v}
+          headerAction={
+            <Button
+              size="xs"
+              variant="outline"
+              icon="open-external"
+              tooltip={`Open the board in the main area (creates ${LAUNCHER_FILENAME} if missing)`}
+              disabled={opening !== null}
+              onPress={() => openBoardInMain(dir)}
+            >
+              {opening === dir ? 'Opening board…' : 'Open board'}
+            </Button>
+          }
+          banner={
+            shownError ? (
+              <Callout tone="danger" title={openBoardErrorTitle(shownError.code)}>
+                <Stack gap="xs">
+                  <Text size="sm">{shownError.message}</Text>
+                  {shownError.detail ? <Code block>{shownError.detail}</Code> : null}
+                  {shownError.command ? (
+                    <Text muted size="xs">
+                      {`${shownError.command} · ${shownError.code}`}
+                    </Text>
+                  ) : null}
+                  <Row justify="end">
+                    <Button variant="ghost" size="xs" onPress={() => set(openBoardError, null)}>
+                      Dismiss
+                    </Button>
+                  </Row>
+                </Stack>
+              </Callout>
+            ) : null
+          }
+        />
+      )
+    }
 
     case 'unbound': {
       const repoId = v.repo.id

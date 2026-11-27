@@ -139,3 +139,48 @@ test('findPluginKey picks the live Dispatch Orca plugin, preferring running over
     null
   )
 })
+
+test('findPluginKey with editorId requires a live plugin that contributes that custom editor', () => {
+  assert.equal(
+    findPluginKey(
+      [
+        { pluginKey: 'PabloMoralesEscandon.dispatch-orca', status: 'running', panels: [{ id: 'dispatch-orca' }], customEditors: [] },
+        {
+          pluginKey: 'local.dispatch-orca',
+          status: 'idle',
+          panels: [{ id: 'dispatch-orca' }],
+          customEditors: [{ id: 'board' }]
+        }
+      ],
+      { editorId: 'board' }
+    ),
+    'local.dispatch-orca',
+    'skips a plugin whose customEditors list omits the board editor'
+  )
+  assert.equal(
+    findPluginKey(
+      [
+        { pluginKey: 'PabloMoralesEscandon.dispatch-orca', status: 'idle', panels: [{ id: 'dispatch-orca' }], customEditors: [{ id: 'board' }] },
+        { pluginKey: 'local.dispatch-orca', status: 'running', panels: [{ id: 'dispatch-orca' }], customEditors: [{ id: 'board' }] }
+      ],
+      { editorId: 'board' }
+    ),
+    'local.dispatch-orca',
+    'prefers running over idle among plugins with the board editor'
+  )
+  assert.equal(
+    findPluginKey(
+      [{ pluginKey: 'local.dispatch-orca', status: 'running', panels: [{ id: 'dispatch-orca' }], customEditors: [] }],
+      { editorId: 'board' }
+    ),
+    null
+  )
+  assert.equal(
+    findPluginKey(
+      [{ pluginKey: 'local.dispatch-orca', status: 'running', panels: [{ id: 'dispatch-orca' }] }],
+      { editorId: 'board' }
+    ),
+    'local.dispatch-orca',
+    'falls back when customEditors is omitted by an older host'
+  )
+})

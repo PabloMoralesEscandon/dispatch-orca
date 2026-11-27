@@ -45,6 +45,7 @@ test('a surface with its own source draws the shared board and re-reads it on a 
   )
   await view.settled()
   assert.ok(view.find({ text: 'Dispatch', type: 'Heading' }))
+  assert.equal(view.find({ type: 'Button', text: 'Open board' }), null, 'non-sidebar surfaces do not show Open board')
   assert.deepEqual(ids(), ['DE-01', 'DE-02', 'DE-04', 'DO-01', 'DO-02'])
   await view.post('board.changed', { reason: 'disk', dir: '/somewhere/else' })
   assert.deepEqual(asked, [false], 'another board changing is ignored')

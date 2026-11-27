@@ -542,6 +542,11 @@ export type WorkspacesAnswer = { ok: true; data: WorkspacesData } | { ok: false;
 /** `workspaces.open { workspaceId }`: Orca showed the workspace (`workspace.open`), or why it could not. */
 export type WorkspaceOpenAnswer = { ok: true } | { ok: false; error: ViewError }
 
+/** `board.openEditor { dir }`: creates `<dir>/board.dispatch` when missing and opens it in the main area (MV-03). */
+export type BoardOpenEditorAnswer =
+  | { ok: true; file: string; created: boolean }
+  | { ok: false; error: ViewError }
+
 /** `workspaces.prune`: safely remove confirmed clean worktrees whose tasks are done (WS-04, DO-09). */
 export type WorkspacesPruneRequest = {
   dir: string
@@ -628,6 +633,11 @@ declare module 'orca' {
      * found by the path dispatch.json records. Never creates or binds anything.
      */
     'board.open': { input: { dir: string }; output: BoardView }
+    /**
+     * Creates `<dir>/board.dispatch` when missing (never overwriting an existing file and never
+     * touching `dispatch.json`) and opens it in Orca's main area (`orca plugin open --editor`).
+     */
+    'board.openEditor': { input: { dir: string }; output: BoardOpenEditorAnswer }
     /** Runs `dispatch init <repo path>` in `dir`, binds it in Boards and answers the new view. */
     'board.create': { input: { repoId: string; dir: string }; output: BoardView }
     /** Runs one action on the board in `dir` and answers its result and the fresh board. */
