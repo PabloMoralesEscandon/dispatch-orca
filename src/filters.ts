@@ -99,14 +99,24 @@ export function filterCounts(board: BoardData, filters: Filters, attentionIds?: 
 
 export type GroupSection = { group: GroupView; tasks: TaskView[] }
 
+/** The tasks that match all active filters (state, group, actor, search), in board order. */
+export function matchingTasks(board: BoardData, filters: Filters, attentionIds?: ReadonlySet<string>): TaskView[] {
+  const f = effectiveFilters(board, filters)
+  return secondary(board, f).filter((t) => matchesState(t, f.state, attentionIds))
+}
+
+/** The ids of tasks that match all active filters (state, group, actor, search). */
+export function matchingTaskIds(board: BoardData, filters: Filters, attentionIds?: ReadonlySet<string>): Set<string> {
+  return new Set(matchingTasks(board, filters, attentionIds).map((t) => t.id))
+}
+
 /**
  * The visible tasks grouped in board group order, tasks in board order inside each group (the
  * TUI's render order). Groups with nothing visible are left out. A task whose group the board
  * does not list goes in a trailing "Ungrouped" section.
  */
 export function visibleSections(board: BoardData, filters: Filters, attentionIds?: ReadonlySet<string>): GroupSection[] {
-  const f = effectiveFilters(board, filters)
-  const visible = secondary(board, f).filter((t) => matchesState(t, f.state, attentionIds))
+  const visible = matchingTasks(board, filters, attentionIds)
   const known = new Set(board.groups.map((g) => g.id))
   const sections: GroupSection[] = board.groups
     .map((group) => ({ group, tasks: visible.filter((t) => t.group === group.id) }))

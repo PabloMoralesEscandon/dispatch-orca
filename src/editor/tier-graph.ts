@@ -299,8 +299,10 @@ function summaryText(layout: GraphLayout, highlight: GraphHighlight | null, matc
     plural(layout.nodes.length, 'task'),
     plural(layout.edges.length, 'dependency', 'dependencies')
   ]
-  if (matchedIds !== undefined && matchedIds.size < layout.nodes.length) {
-    parts.push(`${matchedIds.size} matching`)
+  if (matchedIds !== undefined) {
+    let matched = 0
+    for (const node of layout.nodes) if (matchedIds.has(node.id)) matched++
+    if (matched < layout.nodes.length) parts.push(`${matched} matching`)
   }
   return parts.join(' · ')
 }
@@ -351,7 +353,15 @@ export function TierGraph(props: TierGraphProps): OElement {
     ...warnings,
     dom('div', { class: 'tg-bar' }, [
       dom('span', { class: 'tg-summary' }, summaryText(layout, highlight, matchedIds)),
-      dom('span', { class: 'tg-hint' }, highlight ? 'Highlighting dependencies and dependents' : 'Hover a task to highlight dependencies')
+      dom(
+        'span',
+        { class: 'tg-hint' },
+        highlight
+          ? 'Highlighting dependencies and dependents'
+          : onSelectTask
+            ? 'Hover to highlight dependencies · Click a task to inspect'
+            : 'Hover a task to highlight dependencies'
+      )
     ]),
     dom(
       'div',

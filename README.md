@@ -224,7 +224,11 @@ directory you choose and binds it. Data comes from `dispatch list all --json` an
 
 **The board in the main area** ([ADR 0012](docs/adr/0012-board-editor.md)): a file with the
 `.dispatch` extension opens in Orca's editor tab as the **Dispatch board** editor, with the same
-board, filters, inspector, actions, Workspaces tab and Setup as the sidebar, and room to read them.
+board, filters, inspector, actions, Workspaces tab and Setup as the sidebar, plus a **List / Graph**
+switch in the Tasks tab (the sidebar stays a list). The Graph view lays tasks out in tier columns
+left to right with SVG dependency lines, state colours, cycle and unknown-dependency warnings, and
+hover/focus highlighting; clicking any node opens the same task inspector as the list, and filters
+and search dim non-matching tasks instead of hiding them so tiers stay stable.
 The file only names the board's workflow directory (absolute, or starting with `~`):
 
 ```json
@@ -258,9 +262,9 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | File | |
 |---|---|
 | `src/panel.tsx` | The components panel: follows the focused workspace; the no-repo and Create board states. |
-| `src/board-view.tsx` | A bound board as every surface draws it: counts, filters, groups, task rows, the inspector in place, the Workspaces tab, and the error view. |
+| `src/board-view.tsx` | A bound board as every surface draws it: counts, filters, groups, task rows, optional List/Graph switch (used by the main-area editor; sidebar stays a list), the inspector in place, the Workspaces tab, and the error view. |
 | `src/board-session.tsx` | The board a surface shows and how it stays current: re-reads on `board.changed`, the watch re-arm, action answers. Each surface sets how it asks for its board. |
-| `src/editor/index.html`, `src/editor/main.tsx` | The board editor for `.dispatch` files: the board file's directory → `board.open`, the board-file states, drawn by the shared board modules. |
+| `src/editor/index.html`, `src/editor/main.tsx` | The board editor for `.dispatch` files: the board file's directory → `board.open`, the board-file states, drawn by the shared board modules with the List/Graph switch wired to `TierGraph`. |
 | `src/editor/runtime.ts`, `src/editor/editor.css` | The `orca` module inside the editor frame: atoms, the worker bridge and Orca's components drawn as DOM, so the shared modules run there unchanged. |
 | `src/editor/tier-graph.ts` | The tier graph view inside the editor frame: tier columns, SVG dependency lines, state colours, cycle and unknown-dependency warnings, and hover highlighting. |
 | `src/editor/launcher-doc.ts` | The board file as the editor syncs it with Orca (`orca.document.session`), and its one edit. |

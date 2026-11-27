@@ -8,6 +8,8 @@ import {
   effectiveFilters,
   filterCounts,
   issueLabel,
+  matchingTaskIds,
+  matchingTasks,
   visibleSections,
   type Filters
 } from './filters.ts'
@@ -76,4 +78,19 @@ test('agent-derived attention ids join the attention filter and its count withou
       ['DO', ['DO-01', 'DO-02']]
     ]
   )
+})
+
+test('matchingTasks and matchingTaskIds return the filtered tasks across state, group, actor, search and attention', () => {
+  assert.deepEqual(
+    matchingTasks(MIXED, f({})).map((t) => t.id),
+    ['DE-01', 'DE-02', 'DE-04', 'DO-01', 'DO-02'],
+    'default not-done omits done task DE-03'
+  )
+  assert.deepEqual([...matchingTaskIds(MIXED, f({ state: 'all' }))], ['DE-01', 'DE-02', 'DE-03', 'DE-04', 'DO-01', 'DO-02'])
+  assert.deepEqual([...matchingTaskIds(MIXED, f({ state: 'done' }))], ['DE-03'])
+  assert.deepEqual([...matchingTaskIds(MIXED, f({ group: 'DO', actor: 'claude' }))], ['DO-01'])
+  assert.deepEqual([...matchingTaskIds(MIXED, f({ state: 'all', search: '#12' }))], ['DO-01'])
+  assert.deepEqual([...matchingTaskIds(MIXED, f({ state: 'all', search: 'zzz' }))], [])
+  assert.deepEqual([...matchingTaskIds(MIXED, f({ group: 'MISSING', actor: 'nobody' }))], ['DE-01', 'DE-02', 'DE-04', 'DO-01', 'DO-02'])
+  assert.deepEqual([...matchingTaskIds(MIXED, f({ state: 'attention' }), new Set(['DO-01']))], ['DE-01', 'DE-04', 'DO-01', 'DO-02'])
 })

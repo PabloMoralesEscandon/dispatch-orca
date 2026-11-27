@@ -1,6 +1,7 @@
 // Tier graph rendering, hover/focus/selection highlighting, warnings and DOM/SVG patching
 // (src/editor/tier-graph.ts). Runs in Node via src/editor/runtime.ts (`render` and `patchChildren`).
 import { afterEach, assert, test } from 'orca/testing'
+import { DEFAULT_FILTERS, matchingTaskIds, type Filters } from '../filters.ts'
 import { LIST_MIXED, recordedBoard, STATUS_MIXED } from '../fixtures.ts'
 import { LIST_RICH, STATUS_RICH } from '../fixtures-actions.ts'
 import type { BoardData, GroupView, TaskView } from '../protocol.ts'
@@ -422,4 +423,112 @@ test('small recorded boards and a large 55-task board patch cleanly into DOM wit
   )
   assert.ok(hasDomClass(targetEl, 'is-active'))
   assert.ok(hasDomClass(afterPaths[afterPaths.length - 1], 'is-highlighted'))
+})
+
+test('filters and search via matchingTaskIds dim nodes without shifting tiers, and clicking a node + resetGraphInteraction works cleanly', () => {
+  const rec = recordedBoard(LIST_MIXED, STATUS_MIXED, '/boards/mixed')
+  const coords = (tree: VChild[]) =>
+    findAll(tree, (n) => hasClass(n, 'tg-node')).map((n) => [n.attrs['data-task-id'], n.attrs.style])
+
+  const allTree = drawGraph({ board: rec, matchedIds: matchingTaskIds(rec, { ...DEFAULT_FILTERS, state: 'all' }) })
+  const baseCoords = coords(allTree)
+  assert.equal(findAll(allTree, (n) => hasClass(n, 'is-filtered-out')).length, 0)
+  assert.equal(textOf(allTree).includes('matching'), false)
+
+  // Each filter narrows matchedIds while every node stays at its exact tier coordinates.
+  const cases: { name: string; filters: Filters; attention?: ReadonlySet<string>; wantMatched: string[] }[] = [
+    { name: 'not-done', filters: DEFAULT_FILTERS, wantMatched: ['DE-01', 'DE-02', 'DE-04', 'DO-01', 'DO-02'] },
+    { name: 'group', filters: { ...DEFAULT_FILTERS, state: 'all', group: 'DO' }, wantMatched: ['DO-01', 'DO-02'] },
+    { name: 'actor', filters: { ...DEFAULT_FILTERS, state: 'all', actor: 'claude' }, wantMatched: ['DE-03', 'DO-01'] },
+    { name: 'search', filters: { ...DEFAULT_FILTERS, state: 'all', search: '#12' }, wantMatched: ['DO-01'] },
+    { name: 'attention+agent', filters: { ...DEFAULT_FILTERS, state: 'attention' }, attention: new Set(['DO-01']), wantMatched: ['DE-01', 'DE-04', 'DO-01', 'DO-02'] },
+    { name: 'zero-match', filters: { ...DEFAULT_FILTERS, state: 'all', search: 'zzz' }, wantMatched: [] }
+  ]
+
+  for (const c of cases) {
+    const matched = matchingTaskIds(rec, c.filters, c.attention)
+    const tree = drawGraph({ board: rec, matchedIds: matched, onSelectTask: () => undefined })
+    assert.deepEqual(coords(tree), baseCoords, `${c.name}: tier coordinates never move`)
+    const nodes = findAll(tree, (n) => hasClass(n, 'tg-node'))
+    const bright = nodes.filter((n) => !hasClass(n, 'is-filtered-out')).map((n) => n.attrs['data-task-id']).sort()
+    assert.deepEqual(bright, [...c.wantMatched].sort(), `${c.name}: matching nodes stay undimmed`)
+    assert.ok(textOf(findAll(tree, (n) => hasClass(n, 'tg-summary'))).includes(`${c.wantMatched.length} matching`), `${c.name}: summary reports matching count`)
+  }
+
+  // Hint notes click-to-inspect when onSelectTask is wired; clicking a dimmed node fires onSelectTask,
+  // and resetGraphInteraction clears hover/focus so returning from the inspector leaves no stuck highlight.
+  const opened: string[] = []
+  const matchedNotDone = matchingTaskIds(rec, DEFAULT_FILTERS)
+  const props: TierGraphProps = {
+    board: rec,
+    matchedIds: matchedNotDone,
+    onSelectTask: (id) => {
+      resetGraphInteraction()
+      opened.push(id)
+    }
+  }
+  let tree = drawGraph(props)
+  assert.ok(textOf(findAll(tree, (n) => hasClass(n, 'tg-hint'))).includes('Click a task to inspect'))
+  const de03 = findAll(tree, (n) => n.attrs['data-task-id'] === 'DE-03')[0]
+  assert.ok(hasClass(de03, 'is-filtered-out'), 'done task DE-03 is dimmed under default not-done')
+  de03.on.mouseenter(fakeEvent())
+  de03.on.focus(fakeEvent())
+  tree = drawGraph(props)
+  assert.ok(hasClass(findAll(tree, (n) => n.attrs['data-task-id'] === 'DE-03')[0], 'is-active'))
+
+  // Clicking opens inspector and resets interaction; next render back on the graph has no stuck active/muted node.
+  findAll(tree, (n) => n.attrs['data-task-id'] === 'DE-03')[0].on.click(fakeEvent())
+  assert.deepEqual(opened, ['DE-03'])
+  const afterBack = drawGraph(props)
+  assert.equal(findAll(afterBack, (n) => hasClass(n, 'is-active')).length, 0)
+  assert.equal(findAll(afterBack, (n) => hasClass(n, 'is-muted')).length, 0)
+
+  // Extra unknown ids in matchedIds do not inflate the matched count in summaryText.
+  const inflated = new Set(['DE-01', 'GHOST-99', 'GHOST-100', 'GHOST-101', 'GHOST-102', 'GHOST-103'])
+  const inflatedTree = drawGraph({ board: rec, matchedIds: inflated })
+  assert.ok(textOf(findAll(inflatedTree, (n) => hasClass(n, 'tg-summary'))).includes('1 matching'))
+})
+
+test('large 55-task board dims non-matching tasks with matchingTaskIds while keeping all 55 nodes in fixed tiers', () => {
+  const groups = [
+    { id: 'AA', name: 'Alpha', prefix: 'AA', description: '' },
+    { id: 'BB', name: 'Beta', prefix: 'BB', description: '' },
+    { id: 'CC', name: 'Gamma', prefix: 'CC', description: '' }
+  ]
+  const tasks: TaskView[] = []
+  const byTier: string[][] = Array.from({ length: 5 }, () => [])
+  for (let tier = 0; tier < 5; tier++) {
+    for (let i = 0; i < 11; i++) {
+      const g = groups[(tier + i) % groups.length].id
+      const id = `${g}-${String(tier * 11 + i + 1).padStart(2, '0')}`
+      const deps = tier === 0 ? [] : [byTier[tier - 1][i], byTier[tier - 1][(i + 3) % 11]]
+      tasks.push(task(id, { group: g, state: tier === 0 ? 'done' : tier === 1 ? 'doing' : 'blocked', dependsOn: deps }))
+      byTier[tier].push(id)
+    }
+  }
+  const fullBoard: BoardData = {
+    dir: '/boards/large-filter',
+    name: 'Large',
+    repoPath: '/repo',
+    groups,
+    tasks,
+    counts: { proposed: 0, ready: 0, blocked: 33, doing: 11, review: 0, done: 11, paused: 0 },
+    total: 55,
+    warnings: [],
+    stamp: 's1'
+  }
+
+  const unfiltered = drawGraph({ board: fullBoard })
+  const matched = matchingTaskIds(fullBoard, { ...DEFAULT_FILTERS, group: 'AA' })
+  const filtered = drawGraph({ board: fullBoard, matchedIds: matched })
+
+  const coordsOf = (tree: VChild[]) =>
+    findAll(tree, (n) => hasClass(n, 'tg-node')).map((n) => [n.attrs['data-task-id'], n.attrs.style])
+  assert.deepEqual(coordsOf(filtered), coordsOf(unfiltered), 'all 55 nodes stay in their exact tier coordinates')
+
+  const nodes = findAll(filtered, (n) => hasClass(n, 'tg-node'))
+  assert.equal(nodes.length, 55)
+  const undimmed = nodes.filter((n) => !hasClass(n, 'is-filtered-out'))
+  assert.equal(undimmed.length, matched.size)
+  assert.ok(undimmed.every((n) => n.attrs['data-task-id'].startsWith('AA-') && n.attrs['data-state'] !== 'done'))
 })
