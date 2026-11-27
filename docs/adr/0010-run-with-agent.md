@@ -4,7 +4,9 @@
 - **Date:** 2026-11-17
 - **Decides:** issue #7 (DO-07)
 - **Amended:** 2026-11-25 by AG-10 (a brief Orca does not confirm keeps the run); 2026-11-26 by
-  AG-12, issue #36 (the agent is the worktree's first tab; the brief is sent after `start`)
+  AG-12, issue #36 (the agent is the worktree's first tab; the brief is sent after `start`);
+  2026-11-27 by AG-08, AG-09 and AG-11, issue #23 (harnesses come from `orca agent installed`;
+  verified live end-to-end with `antigravity` on Orca 1.4.278)
 
 ## Context
 
@@ -93,6 +95,38 @@ removed afterwards; the output is in `src/fixtures-run.ts`):
   - with a `dispatch` wrapper that refused `start`: closed the agent's terminal, removed the
     workspace record and the worktree and its branch, and left the task `ready`.
 
+**Orca, checked for AG-11 on 2026-11-27** (Orca 1.4.278 and Dispatch 0.1.0, throwaway worktrees of
+this repo on a scratch board, all worktrees and branches removed afterwards; the output is in
+`src/fixtures-run.ts`):
+- `orca agent installed --worktree id:<repo>::<path> --json` listed `antigravity` ("Antigravity")
+  alongside `claude`, `claude-agent-teams`, `codex` and `cursor` (recorded in
+  `src/fixtures-harnesses.ts`).
+- `orca worktree create … --name antigravity-PR-01 --no-parent --agent antigravity --surface
+  terminal --json` answered in ~1.1 s with `createdWithAgent: "antigravity"`,
+  `result.launch.outcome: { kind: "terminal", handle, paneKey }`, and Antigravity as the worktree's
+  single tab (`terminal list`: 1 terminal). With Orca's `gitUsername` set, the branch came back as
+  `refs/heads/PabloMoralesEscandon/antigravity-PR-01`, which `parseCreatedWorktree` strips to
+  `PabloMoralesEscandon/antigravity-PR-01` and passes into the brief.
+- `orca terminal send --terminal <handle> --text <brief> --enter --wait-submit 25 --json` answered
+  in ~1.9 s with `accepted: true`, `provider: "antigravity"`, `observation: "supported"`,
+  `stages: ["input_accepted", "turn_started"]`, and `submit: { pastedAt, enteredAt }`: confirmed
+  with no harness-specific handling.
+- `orca terminal show` reported `connected: true`, `writable: true`, `agentIdentity: "antigravity"`
+  and `title: "Terminal 1"` (health checks and stale-handle re-attachment match `agentIdentity`,
+  not `title`).
+- Dispatch 0.1.0 manages skills only for `claude`, `codex` and `opencode`, so the pre-run skills
+  check (`AG-07`) launches `antigravity` with the self-contained rules-only brief (`skills: false`).
+  Running `runTask` end-to-end on a scratch board bound to this repo: Antigravity read the task
+  with `dispatch show`, created and committed `hello.txt` on its prefixed branch, recorded the
+  commit with `dispatch commit add --actor antigravity`, and finished with `dispatch finish --actor
+  antigravity` (`state: done`, 1 commit) in ~50 s.
+- `orca terminal close` on the Antigravity terminal answered `ptyKilled: true` (`terminal show`
+  then reported `connected: false`, `orphaned: true`, `exitCause: { kind: "operator_close" }`).
+- With a `dispatch` wrapper that refused `start`, `runTask` closed the Antigravity terminal,
+  removed the workspace record, removed the clean worktree and its branch, and left the task
+  `ready`.
+- No separate harness-specific handling or new ADR is needed for Antigravity.
+
 ## Decision
 
 **One request, `task.run { dir, repoId, id, agent, sequence?, skills? }`, runs the whole flow in the
@@ -101,7 +135,9 @@ has been undone. Nothing keeps running in the background after the answer, so a 
 can never leave a half-done run.
 
 1. **Check, before anything is created.** The checks run in this order:
-   - the id and the agent (`claude` or `codex`);
+   - the id and the agent (must be a valid harness id offered by `orca agent installed` for the
+     repo, or `claude` / `codex` when falling back on Orca < 1.4.263 or a listing failure, AG-08 /
+     AG-09);
    - `dispatch show <id>`: the task must be `ready`, unassigned and without a workspace;
    - `dispatch workspace --help` must list `workspace adopt`, or the answer is
      `adopt_unsupported` ("Update Dispatch …");
@@ -221,10 +257,11 @@ agent starts each next one, as Dispatch's own protocol says.
 
 - One click gives a worktree linked to the issue that opens on its agent (no empty Terminal 1), an
   agent that got its brief only once the task was `doing` under its name. This was verified live
-  with claude on a scratch board, for DO-07 and again for AG-12.
+  with `claude` on a scratch board (DO-07 and AG-12) and end-to-end through `dispatch finish` with
+  `antigravity` on Orca 1.4.278 (AG-11).
   The rollback was also verified live on the real Dispatch and Orca, for a failed start and for
-  a failed launch of a sequence (DO-07), and for a failed start with the agent as the first tab
-  (AG-12).
+  a failed launch of a sequence (DO-07), for a failed start with `claude` as the first tab
+  (AG-12), and for a failed start with `antigravity` as the first tab (AG-11).
 - An agent whose first screen is a dialog (codex's update prompt) holds the brief unsubmitted. The
   run is kept as not confirmed and the panel sends the person to the terminal. The run cannot
   answer the dialog itself: that is the person's choice.
@@ -235,8 +272,10 @@ agent starts each next one, as Dispatch's own protocol says.
 - A slow repo setup can exceed 75 s and fail the run. If that happens in practice, revisit: pass
   `--setup skip` and run setup separately, or split the request so the worker reports its result
   through storage.
-- The agent list is fixed (claude, codex). Revisit when Orca exposes the agent kinds it can
-  launch.
-- Recorded output in `src/fixtures-run.ts` pins Dispatch's and Orca's shapes, including a real
-  `worktree create --agent` and real `terminal send` answers. The stub `orca` replays it per
-  command.
+- Harnesses are discovered per repo via `orca agent installed` (AG-08 / AG-09, falling back to
+  `claude` and `codex` on Orca older than 1.4.263 or when listing fails), and verified end-to-end
+  with `antigravity` without harness-specific workarounds (AG-11).
+- Recorded output in `src/fixtures-run.ts` pins Dispatch's and Orca's shapes, including real
+  `worktree create --agent`, `terminal send`, `terminal show`, `terminal close` and finished
+  `dispatch show` answers for both `claude` (Orca 1.4.256) and `antigravity` (Orca 1.4.278). The
+  stub `orca` replays them per command.

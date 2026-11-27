@@ -221,6 +221,23 @@ test('recorded orca terminal send output: only a started turn confirms the brief
   assert.deepEqual(parseBriefSend(null), { stage: null, observation: null, confirmed: false })
 })
 
+test('recorded Orca 1.4.278 antigravity launch and brief send confirm turn_started and preserve prefixed branch (AG-11)', () => {
+  const created = result('worktree_create_antigravity')
+  assert.deepEqual(parseCreatedWorktree(created), {
+    id: `${REPO}::/work/workspaces/repo/antigravity-DE-01`,
+    path: '/work/workspaces/repo/antigravity-DE-01',
+    branch: 'PabloMoralesEscandon/antigravity-DE-01',
+    name: 'antigravity-DE-01',
+    identityKey: 'wt2:local:99332c43-af37-4e94-b38a-2ced621f4623'
+  })
+  assert.deepEqual(parseCreatedAgent(created), { kind: 'terminal', handle: 'term_7523f9ad-13e0-4cf7-9966-080b9a63e86a' })
+  assert.deepEqual(parseBriefSend(result('terminal_send_antigravity')), {
+    stage: BRIEF_TURN_STARTED,
+    observation: 'supported',
+    confirmed: true
+  })
+})
+
 test('preRunSkillsDecision: present launches with skills; missing and outdated prompt; unsupported and error fall back to rules-only with warning', () => {
   assert.deepEqual(preRunSkillsDecision({ status: 'present', runner: 'claude', dispatchVersion: '0.1.0' }, 'DE-01'), {
     kind: 'launch',

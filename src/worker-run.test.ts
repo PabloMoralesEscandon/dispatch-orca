@@ -294,6 +294,92 @@ test('run: any installed harness is accepted; its id names the worktree and is t
   assert.ok(sendOf(orca).includes('You are antigravity'))
 })
 
+test('run: recorded Orca 1.4.278 antigravity launch confirms turn_started, preserves prefixed branch and uses rules-only brief (AG-11)', async () => {
+  const t = await setup()
+  const agWtPath = await t.box.dir('workspaces', 'repo', 'antigravity-DE-01')
+  const git = await runProcess('git', ['init', '-q'], { cwd: agWtPath, timeoutMs: 15_000 })
+  assert.equal(git.kind === 'exit' && git.code, 0, 'git init the antigravity stand-in worktree')
+  const agWtId = `${REPO_ID}::${agWtPath}`
+  const agTerm = 'term_7523f9ad-13e0-4cf7-9966-080b9a63e86a'
+  await answerWith(t.dir, 'workspace_adopt', localize(RUN_DISPATCH.adopt, t.root, [['claude-DE-01', 'antigravity-DE-01'], ['"claude"', '"antigravity"']]))
+  await answerWith(t.dir, 'start', localize(RUN_DISPATCH.start, t.root, [['claude-DE-01', 'antigravity-DE-01'], ['"claude"', '"antigravity"']]))
+  await orcaAnswerWith(t.box, 'worktree_create', localize(RUN_ORCA.worktree_create_antigravity, t.root))
+  await orcaAnswerWith(t.box, 'reference_add', localize(RUN_ORCA.reference_add, t.root, [['claude-DE-01', 'antigravity-DE-01']]))
+  await orcaAnswerWith(t.box, 'terminal_send', localize(RUN_ORCA.terminal_send_antigravity, t.root))
+  await orcaAnswerWith(t.box, 'terminal_close', localize(RUN_ORCA.terminal_close_antigravity, t.root))
+  await orcaAnswerWith(t.box, 'terminal_show', localize(RUN_ORCA.terminal_show_antigravity, t.root))
+  await orcaAnswerWith(t.box, 'worktree_rm', localize(RUN_ORCA.worktree_rm, t.root, [['claude-DE-01', 'antigravity-DE-01']]))
+
+  const { answer, dispatch, orca, steps, storage } = await run(t, { agent: 'antigravity' })
+  assert.equal(answer.ok, true, JSON.stringify(answer).slice(0, 400))
+  if (!answer.ok) return
+  assert.deepEqual(orca.slice(0, 4), [
+    'repo list --json',
+    `agent installed --worktree id:${REPO_ID}::${t.repo} --json`,
+    `worktree create --repo id:${REPO_ID} --name antigravity-DE-01 --no-parent --issue 7 --agent antigravity --surface terminal --json`,
+    `reference add ${ISSUE_URL} --worktree id:${agWtId} --json`
+  ])
+  const brief = sendOf(orca)
+  assert.ok(brief.startsWith(`terminal send --terminal ${agTerm} --text You are antigravity`), brief.slice(0, 200))
+  assert.ok(brief.endsWith(' --enter --wait-submit 25 --json'), brief.slice(-80))
+  for (const part of [
+    `Worktree: ${agWtPath}, branch PabloMoralesEscandon/antigravity-DE-01`,
+    'Commit on branch PabloMoralesEscandon/antigravity-DE-01. Do not push, and do not open a pull request.',
+    'dispatch commit add DE-01 <sha> --actor antigravity',
+    'dispatch finish DE-01 --actor antigravity',
+    'Pass --actor antigravity on every dispatch command that changes something.'
+  ])
+    assert.ok(brief.includes(part), `antigravity brief has: ${part}`)
+  assert.ok(!brief.includes('Dispatch skills:'), 'rules-only brief when Dispatch does not manage skills for antigravity')
+  assert.deepEqual(dispatch.slice(0, 4), [
+    'show DE-01 --json',
+    'workspace --help',
+    `workspace adopt DE-01 --actor antigravity --path ${agWtPath} --external orca:${agWtId} --json`,
+    'start DE-01 --actor antigravity --json'
+  ])
+  assert.deepEqual(steps, ['check', 'worktree', 'reference', 'adopt', 'start', 'brief'])
+  assert.deepEqual(
+    [answer.run.agent, answer.run.terminal, answer.run.worktree, answer.run.prompt],
+    [
+      'antigravity',
+      agTerm,
+      { id: agWtId, path: agWtPath, branch: 'PabloMoralesEscandon/antigravity-DE-01', name: 'antigravity-DE-01' },
+      { delivery: 'supported', outcome: 'turn_started', confirmed: true }
+    ]
+  )
+  const runs = storage.runs as Record<string, { agent: string; terminal: string }>
+  assert.deepEqual([runs[`${t.dir}\nDE-01`]?.agent, runs[`${t.dir}\nDE-01`]?.terminal], ['antigravity', agTerm])
+})
+
+test('run: rollback on a recorded antigravity start failure closes the terminal, unadopts and removes the clean worktree (AG-11)', async () => {
+  const t = await setup()
+  const agWtPath = await t.box.dir('workspaces', 'repo', 'antigravity-DE-01')
+  const git = await runProcess('git', ['init', '-q'], { cwd: agWtPath, timeoutMs: 15_000 })
+  assert.equal(git.kind === 'exit' && git.code, 0)
+  const agWtId = `${REPO_ID}::${agWtPath}`
+  const agTerm = 'term_7523f9ad-13e0-4cf7-9966-080b9a63e86a'
+  await answerWith(t.dir, 'workspace_adopt', localize(RUN_DISPATCH.adopt, t.root, [['claude-DE-01', 'antigravity-DE-01'], ['"claude"', '"antigravity"']]))
+  await answerWith(t.dir, 'start', localize(RUN_DISPATCH.start_owner_mismatch, t.root))
+  await orcaAnswerWith(t.box, 'worktree_create', localize(RUN_ORCA.worktree_create_antigravity, t.root))
+  await orcaAnswerWith(t.box, 'reference_add', localize(RUN_ORCA.reference_add, t.root, [['claude-DE-01', 'antigravity-DE-01']]))
+  await orcaAnswerWith(t.box, 'terminal_close', localize(RUN_ORCA.terminal_close_antigravity, t.root))
+  await orcaAnswerWith(t.box, 'terminal_show', localize(RUN_ORCA.terminal_show_antigravity_closed, t.root))
+  await orcaAnswerWith(t.box, 'worktree_rm', localize(RUN_ORCA.worktree_rm, t.root, [['claude-DE-01', 'antigravity-DE-01']]))
+
+  const { answer, orca } = await run(t, { agent: 'antigravity' })
+  const f = failed(answer)
+  assert.deepEqual([f.error.step, f.error.code], ['start', 'workspace_owner_mismatch'])
+  assert.deepEqual(
+    f.rollback.map((s) => [s.step, s.ok, s.command]),
+    [
+      ['close-terminal', true, `orca terminal close --terminal ${agTerm} --json`],
+      ['unadopt', true, 'dispatch workspace remove DE-01 --json'],
+      ['remove-worktree', true, `orca worktree rm --worktree id:${agWtId} --delete-branch --json`]
+    ]
+  )
+  assert.ok(!orca.some((c) => c.startsWith('terminal send')), 'no brief sent after start failure')
+})
+
 test('run: the list the panel was offered is what a run accepts, until Refresh lists again (AG-09)', async () => {
   const t = await setup()
   await t.worker.request('agents.installed', { repoId: REPO_ID })

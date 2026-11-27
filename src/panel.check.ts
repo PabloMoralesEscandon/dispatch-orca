@@ -11,7 +11,7 @@ import { LIST_RICH, RECORDED, SHOW_RICH, STATUS_RICH } from './fixtures-actions.
 import { LIST_DONE, LIST_EMPTY, LIST_MIXED, recordedBoard, STATUS_DONE, STATUS_EMPTY, STATUS_MIXED } from './fixtures.ts'
 import { LIST_ISSUE, RECORDED_ISSUES, SHOW_ISSUE, STATUS_ISSUE } from './fixtures-issues.ts'
 import { recordedHarnessList } from './fixtures-harnesses.ts'
-import { RUN_DISPATCH } from './fixtures-run.ts'
+import { RUN_DISPATCH, RUN_ORCA } from './fixtures-run.ts'
 import { DISPATCH_MISSING, recordedDispatch, recordedDoctor, recordedGh, recordedHarnesses, recordedReport, recordedSkills } from './fixtures-setup-report.ts'
 import { ORCA_WORKTREES_MIXED, WORKSPACE_LIST_MIXED, WS_REPO_ID } from './fixtures-workspaces.ts'
 import type { AgentProgress, BoardData, BoardView, DispatchWorkspace, OrcaWorktree, SetupReport, TaskDetail, WorkspacesData } from './protocol.ts'
@@ -51,6 +51,21 @@ const runDoc = (name: string) => JSON.parse(RUN_DISPATCH[name].stdout) as { task
 const RUN_BOARD = recordedBoard(runDoc('list_all'), runDoc('status'), DIR)
 const RUN_READY = parseTaskDetail(runDoc('show_ready').tasks[0]) as TaskDetail
 const RUN_CHAIN = { ...(parseTaskDetail(runDoc('list_all').tasks.find((t) => t.id === 'DE-03')) as TaskDetail), state: 'ready', assignedTo: null, startedBy: null, workspace: null }
+/** Recorded Antigravity run (AG-11, Orca 1.4.278 and Dispatch 0.1.0): live terminal handle and finished task. */
+const ANTIGRAVITY_TERMINAL = (JSON.parse(RUN_ORCA.terminal_show_antigravity.stdout) as { result: { terminal: { handle: string; title: string; lastOutputAt: number } } }).result.terminal
+const RUN_ANTIGRAVITY_DONE = parseTaskDetail(runDoc('show_antigravity_done').tasks[0]) as TaskDetail
+const RUN_ANTIGRAVITY_DOING: TaskDetail = {
+  ...RUN_ANTIGRAVITY_DONE,
+  state: 'doing',
+  storedState: 'doing',
+  assignedTo: 'antigravity',
+  completedBy: null,
+  completedAt: null,
+  commitRefs: [],
+  commits: 0,
+  history: RUN_ANTIGRAVITY_DONE.history.slice(0, 5),
+  historyTotal: 5
+}
 
 /** Recorded workspaces paired with Orca worktrees for the Workspaces tab check scenario (WS-01). */
 const WS_DATA: WorkspacesData = (() => {
@@ -431,6 +446,41 @@ export default defineCheck(withSetup({
     requests: {
       'board.current': () => bound(RUN_BOARD),
       'task.show': () => ({ ok: true, task: RUN_READY, stamp: 'stamp-1' })
+    }
+  },
+  /** DE-01 running with Antigravity (AG-11, recorded Orca 1.4.278 output): doing, prefixed branch, working progress and Open terminal. */
+  'run-antigravity': {
+    events: focused,
+    persisted: inspectorOn('DE-01'),
+    storage: {
+      [PROGRESS_KEY]: {
+        [runStorageKey(DIR, 'DE-01')]: progressRecord({
+          taskId: 'DE-01',
+          agent: 'antigravity',
+          worktreePath: '/work/workspaces/repo/antigravity-DE-01',
+          terminal: ANTIGRAVITY_TERMINAL.handle,
+          hint: 'working',
+          state: 'working',
+          mainAgentState: 'working',
+          title: ANTIGRAVITY_TERMINAL.title,
+          stateStartedAt: ANTIGRAVITY_TERMINAL.lastOutputAt - 1_000,
+          receivedAt: ANTIGRAVITY_TERMINAL.lastOutputAt,
+          updatedAt: ANTIGRAVITY_TERMINAL.lastOutputAt
+        })
+      } as never
+    },
+    requests: {
+      'board.current': () => bound(RUN_BOARD),
+      'task.show': () => ({ ok: true, task: RUN_ANTIGRAVITY_DOING, stamp: 'stamp-1' })
+    }
+  },
+  /** DE-01 finished by Antigravity (AG-11, recorded Dispatch 0.1.0 `dispatch show` after `dispatch finish`): done, commit, workspace and full history. */
+  'run-antigravity-done': {
+    events: focused,
+    persisted: inspectorOn('DE-01'),
+    requests: {
+      'board.current': () => bound(RUN_BOARD),
+      'task.show': () => ({ ok: true, task: RUN_ANTIGRAVITY_DONE, stamp: 'stamp-1' })
     }
   },
   /** DE-01 on an Orca older than 1.4.263: claude and codex offered, with why the list is short. */
