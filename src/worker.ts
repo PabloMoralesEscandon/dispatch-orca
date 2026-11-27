@@ -884,6 +884,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const raw = typeof rawDir === 'string' ? expandHome(rawDir.trim()) : ''
     if (!raw || !path.isAbsolute(raw))
       return { ok: false, error: { code: 'invalid_dir', message: `Not a board directory: ${String(rawDir)}` } }
+    if (signal?.aborted) return { ok: false, error: { code: 'cancelled', message: 'Cancelled.' } }
     const dir = path.resolve(raw)
     const ensured = await ensureLauncherFile(dir)
     if (!ensured.ok) {
@@ -911,13 +912,15 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!orca.host.has('workspace.list')) return null
     try {
       const listed = await orca.host.call('workspace.list', undefined, signal ? { signal } : undefined)
-      const folders = (listed?.workspaces ?? []).filter(
-        (w) =>
+      const folders = (listed?.workspaces ?? []).filter((w) => {
+        const hostId = (w as { hostId?: unknown }).hostId
+        return (
           w.kind === 'folder' &&
-          (w.hostId === null || w.hostId === 'local') &&
+          (hostId === undefined || hostId === null || hostId === 'local') &&
           typeof w.path === 'string' &&
           w.path !== ''
-      )
+        )
+      })
       const rawId = (ctx as { workspaceId?: unknown }).workspaceId
       const ctxId = typeof rawId === 'string' && rawId !== '' ? rawId : null
       let match = ctxId ? folders.find((w) => w.id === ctxId) : undefined
@@ -941,25 +944,30 @@ export default function activate(orca: OrcaWorkerApi): void {
     repo: Repo,
     cfg: Config,
     signal?: AbortSignal
-  ): Promise<{ kind: 'bound'; dir: string } | { kind: 'unbound' } | { kind: 'error'; error: ViewError }> {
+  ): Promise<
+    | { kind: 'bound'; dir: string }
+    | { kind: 'unbound'; fromSetting: true; dir: string }
+    | { kind: 'unbound'; fromSetting: false }
+    | { kind: 'error'; error: ViewError }
+  > {
     const parsed = parseBindings(cfg.boards)
     const binding = findBinding(parsed.bindings, keys(repo))
     if (binding) {
       if ((await dirExists(binding.dir)) && (await exists(path.join(binding.dir, 'dispatch.json'))))
         return { kind: 'bound', dir: binding.dir }
-      return { kind: 'unbound' }
+      return { kind: 'unbound', fromSetting: true, dir: binding.dir }
     }
     const parent = path.dirname(repo.path)
     if (await exists(path.join(parent, 'dispatch.json'))) {
       const status = await dispatchStatus({ bin: cfg.dispatchPath, cwd: parent, signal })
       if (!status.ok) {
-        if (status.error.code === 'no_board') return { kind: 'unbound' }
+        if (status.error.code === 'no_board') return { kind: 'unbound', fromSetting: false }
         return { kind: 'error', error: fromDispatch(status.error) }
       }
       if (await samePath(path.resolve(parent, status.value.board.repo_path), repo.path))
         return { kind: 'bound', dir: parent }
     }
-    return { kind: 'unbound' }
+    return { kind: 'unbound', fromSetting: false }
   }
 
   /** Command palette entry `open-board`: resolves the focused workspace's board and opens it in the main area. */
@@ -1003,7 +1011,10 @@ export default function activate(orca: OrcaWorkerApi): void {
         throw new Error(resolvedBoard.error.message)
       }
       if (resolvedBoard.kind === 'unbound') {
-        const msg = `No Dispatch board is bound for ${found.repo.slug ?? found.repo.name}. Open the Dispatch panel to create one, or bind it in Settings → Boards.`
+        const name = found.repo.slug ?? found.repo.name
+        const msg = resolvedBoard.fromSetting
+          ? `Boards binds ${name} to ${resolvedBoard.dir}, but it has no dispatch.json yet. Open the Dispatch panel to create the board there.`
+          : `No Dispatch board is bound for ${name}. Open the Dispatch panel to create one, or bind it in Settings → Boards.`
         orca.log(`open-board: ${msg}`)
         throw new Error(msg)
       }

@@ -317,6 +317,10 @@ test('a dispatch error is explained, with the command that failed', async () => 
 test('Open board button sends board.openEditor, disables while in flight, and shows dismissible errors', async () => {
   const opened: string[] = []
   let finishOpen: (() => void) | null = null
+  let markStarted: (() => void) | null = null
+  const reqStarted = new Promise<void>((resolve) => {
+    markStarted = resolve
+  })
   let mode: 'pending' | 'fail' | 'reject' = 'pending'
   const host = mockHost({
     requests: {
@@ -329,6 +333,7 @@ test('Open board button sends board.openEditor, disables while in flight, and sh
         if (mode === 'pending') {
           return new Promise((resolve) => {
             finishOpen = () => resolve({ ok: true, file: `${dir}/board.dispatch`, created: true })
+            markStarted?.()
           })
         }
         if (mode === 'fail') {
@@ -355,7 +360,9 @@ test('Open board button sends board.openEditor, disables while in flight, and sh
 
   // In-flight request shows Opening board… and disables the button.
   const pressing = view.press(openBtn)
-  await new Promise((r) => setTimeout(r, 0))
+  await reqStarted
+  for (let i = 0; i < 100 && !view.find({ type: 'Button', text: 'Opening board…' }); i++)
+    await new Promise((r) => setTimeout(r, 10))
   const busyBtn = view.find({ type: 'Button', text: 'Opening board…' })
   assert.ok(busyBtn && busyBtn.disabled, 'button shows Opening board… and is disabled while in flight')
   finishOpen!()

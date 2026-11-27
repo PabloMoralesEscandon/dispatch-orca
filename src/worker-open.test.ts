@@ -329,18 +329,31 @@ test('palette command open-board creates board.dispatch when missing and opens t
   })
   const worker = await mountWorker(main, { host })
 
+  // Works right after startup from workspace.readContext without an explicit workspace.changed emit.
   const res = await worker.command(OPEN_BOARD_COMMAND_ID)
   assert.equal(res, undefined)
   const launcherFile = path.join(board, LAUNCHER_FILENAME)
   assert.ok(existsSync(launcherFile), 'palette command created board.dispatch')
   assert.deepEqual(parseLauncher(await readFile(launcherFile, 'utf8')), { ok: true, dir: board, rest: {} })
-  assert.deepEqual(await box.dispatchCalls(), [], 'bound board needs no dispatch read before opening the editor')
   assert.ok(
     (await box.orcaCalls()).includes(`plugin open local.dispatch-orca --editor ${launcherFile} --json`),
     'opened the launcher file in the board editor'
   )
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
+
+  // With workspace focus settled (no startup status-bar read in flight), open-board runs zero dispatch reads.
+  const settled = await boot(box, `${SLUG} = ${board}`)
+  await settled.worker.emit('workspace.changed', { context: ctx('issue-1') })
+  const dispatchBefore = (await box.dispatchCalls()).length
+  await settled.worker.command(OPEN_BOARD_COMMAND_ID)
+  assert.deepEqual(
+    (await box.dispatchCalls()).slice(dispatchBefore),
+    [],
+    'bound board needs no dispatch read before opening the editor'
+  )
+  assert.deepEqual(settled.worker.refusals, [])
+  await settled.worker.deactivate()
 })
 
 test('palette command open-board works on auto-detected parent boards and board folder workspaces, and rejects unbound or unfocused workspaces', async () => {
@@ -369,6 +382,7 @@ test('palette command open-board works on auto-detected parent boards and board 
       'workspace.list': {
         workspaces: [
           { id: 'folder:standalone', kind: 'folder', name: 'standalone', path: folderBoard, branch: null, hostId: 'local' },
+          { id: 'folder:group', kind: 'folder', name: 'group-board', path: folderBoard, branch: null, hostId: null },
           { id: 'folder:remote', kind: 'folder', name: 'remote-board', path: folderBoard, branch: null, hostId: 'ssh:devbox' }
         ],
         truncated: false
@@ -403,6 +417,10 @@ test('palette command open-board works on auto-detected parent boards and board 
   assert.ok(existsSync(folderLauncher))
   assert.ok((await box.orcaCalls()).includes(`plugin open local.dispatch-orca --editor ${folderLauncher} --json`))
 
+  // Project-group folder workspace with hostId: null still matches locally.
+  await worker.emit('workspace.changed', { context: { displayName: 'group-board', branch: '', terminals: [] } })
+  await worker.command(OPEN_BOARD_COMMAND_ID)
+
   // Remote folder workspace is never probed on the local filesystem.
   await worker.emit('workspace.changed', { context: { displayName: 'remote-board', branch: '', terminals: [] } })
   await assert.rejects(() => worker.command(OPEN_BOARD_COMMAND_ID), /not a worktree of a repo Orca knows/)
@@ -413,4 +431,19 @@ test('palette command open-board works on auto-detected parent boards and board 
 
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
+
+  // Boards line pointing to a directory with no dispatch.json yet gives an accurate message.
+  const uninitDir = await box.dir('boards', 'not-initialized')
+  const boundUninit = await mountWorker(main, {
+    host: mockHost({
+      settings: { boards: `owner/Beta = ${uninitDir}`, dispatchPath: box.dispatch, orcaPath: box.orca }
+    })
+  })
+  await boundUninit.emit('workspace.changed', { context: ctx('beta-wt') })
+  await assert.rejects(
+    () => boundUninit.command(OPEN_BOARD_COMMAND_ID),
+    new RegExp(`Boards binds owner/Beta to ${uninitDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}, but it has no dispatch\\.json yet`)
+  )
+  assert.ok(!existsSync(path.join(uninitDir, LAUNCHER_FILENAME)), 'no launcher created when dispatch.json is missing')
+  await boundUninit.deactivate()
 })
