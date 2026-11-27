@@ -466,6 +466,10 @@ export type WorkspacesData = {
 }
 
 export type WorkspacesAnswer = { ok: true; data: WorkspacesData } | { ok: false; error: ViewError }
+
+/** `workspaces.open { workspaceId }`: Orca showed the workspace (`workspace.open`), or why it could not. */
+export type WorkspaceOpenAnswer = { ok: true } | { ok: false; error: ViewError }
+
 export type BoardView =
   /** No workspace is focused. */
   | { state: 'no-workspace' }
@@ -553,6 +557,8 @@ declare module 'orca' {
      * existence and git dirty status for each local worktree (WS-01, DO-09).
      */
     'workspaces.list': { input: { dir: string; repoId: string }; output: WorkspacesAnswer }
+    /** Shows an Orca worktree workspace in Orca using host `workspace.open` (WS-02, DO-09). */
+    'workspaces.open': { input: { workspaceId: string }; output: WorkspaceOpenAnswer }
   }
   interface PluginPanelEvents {
     /**

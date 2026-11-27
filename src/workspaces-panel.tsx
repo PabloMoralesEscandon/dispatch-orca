@@ -1,10 +1,11 @@
-// The Workspaces tab (WS-01, DO-09): lists Dispatch workspaces next to their Orca worktrees,
-// showing branch, task state, whether the worktree is dirty, and whether it still exists.
+// The Workspaces tab (WS-01, WS-02, DO-09): lists Dispatch workspaces next to their Orca worktrees,
+// showing branch, task state, whether the worktree is dirty, whether it still exists, and an Open
+// button backed by Orca's host `workspace.open`.
 import { atom, Badge, Box, Button, Callout, Code, Collapsible, EmptyState, Link, plugin, read, Row, set, Skeleton, Stack, Text } from 'orca'
 import { requestError } from './actions.ts'
 import { openTask, StateBadge } from './inspector.tsx'
-import type { BoardData, RepoSummary, UnmatchedWorktree, ViewError, WorkspaceEntry, WorkspacesData, WorktreeStatus } from './protocol.ts'
-import { workspaceSummary } from './workspaces.ts'
+import type { BoardData, OrcaWorktree, RepoSummary, UnmatchedWorktree, ViewError, WorkspaceEntry, WorkspacesData, WorktreeStatus } from './protocol.ts'
+import { openWorkspaceTooltip, workspaceSummary } from './workspaces.ts'
 
 /** Cap drawn rows so a board with hundreds of workspaces stays inside Orca's render limits. */
 export const MAX_WORKSPACES = 200
@@ -20,12 +21,19 @@ type WorkspacesState = {
 }
 
 const state = atom<WorkspacesState | null>('workspacesState', null)
+/** Row currently running `workspaces.open`, or null; unkeyed so a reload starts idle. */
+const openingWorkspace = atom<{ rowKey: string; workspaceId: string } | null>(null)
+/** Why the last `workspaces.open` failed, scoped to its board directory; this run only. */
+const openError = atom<{ dir: string; label: string; error: ViewError } | null>(null)
 
 const BUSY_RETRY_MS = 1_000
+const OPEN_TIMEOUT_MS = 20_000
 
 let wsSeq = 0
 let wsInflight: AbortController | null = null
 let wsBusyTimer: ReturnType<typeof setTimeout> | null = null
+let openSeq = 0
+let openInflight: AbortController | null = null
 
 function clearBusyTimer(): void {
   if (wsBusyTimer !== null) {
@@ -34,12 +42,40 @@ function clearBusyTimer(): void {
   }
 }
 
-/** Stops any in-flight `workspaces.list` request when the panel unmounts. */
+/** Stops any in-flight `workspaces.list` or `workspaces.open` request when the panel unmounts. */
 export function abortWorkspaces(): void {
   wsSeq++
+  openSeq++
   clearBusyTimer()
   wsInflight?.abort()
   wsInflight = null
+  openInflight?.abort()
+  openInflight = null
+}
+
+/** Opens an Orca worktree workspace through the worker's `workspaces.open` (`workspace.open`) handler. */
+export async function openWorkspace(dir: string, worktree: OrcaWorktree, rowKey: string = worktree.id): Promise<void> {
+  if (read(openingWorkspace) !== null) return
+  const mine = ++openSeq
+  openInflight?.abort()
+  const controller = new AbortController()
+  openInflight = controller
+  const label = worktree.displayName || worktree.branch || worktree.path
+  set(openingWorkspace, { rowKey, workspaceId: worktree.id })
+  set(openError, null)
+  try {
+    const answer = await plugin.request('workspaces.open', { workspaceId: worktree.id }, { signal: controller.signal, timeoutMs: OPEN_TIMEOUT_MS })
+    if (mine !== openSeq) return
+    if (!answer.ok) set(openError, { dir, label, error: answer.error })
+  } catch (e) {
+    if (mine !== openSeq || controller.signal.aborted) return
+    set(openError, { dir, label, error: requestError(e) })
+  } finally {
+    if (mine === openSeq) {
+      openInflight = null
+      set(openingWorkspace, null)
+    }
+  }
 }
 
 /**
@@ -75,6 +111,7 @@ export async function loadWorkspaces(
   wsInflight = controller
   const before = read(state)
   const keep = before && before.dir === dir && before.repoId === repoId ? before.data : null
+  if (!background && read(openError)?.dir === dir) set(openError, null)
   set(state, { dir, repoId, stamp, status: 'loading', data: keep, error: null })
   try {
     const answer = await plugin.request('workspaces.list', { dir, repoId }, { signal: controller.signal })
@@ -126,9 +163,25 @@ function workspaceErrorTitle(code: string): string {
   }
 }
 
+function openErrorTitle(code: string, label: string): string {
+  switch (code) {
+    case 'capability_denied':
+    case 'consent_required':
+      return `Approval needed to open ${label}`
+    case 'workspace_not_found':
+      return `${label} is no longer in Orca`
+    case 'workspace_open_unsupported':
+      return 'Orca cannot open workspaces here'
+    default:
+      return `Could not open ${label}`
+  }
+}
+
 export function WorkspacesView({ board, repo }: { board: BoardData; repo: RepoSummary }) {
   const s = read(state)
   const mine = s && s.dir === board.dir && s.repoId === repo.id ? s : null
+  const err = read(openError)
+  const myOpenError = err && err.dir === board.dir ? err : null
 
   if (!mine || (mine.status === 'loading' && !mine.data)) {
     return <Skeleton lines={4} label="Loading workspaces" />
@@ -204,6 +257,38 @@ export function WorkspacesView({ board, repo }: { board: BoardData; repo: RepoSu
 
       {data.orcaTruncated ? <TruncatedNote /> : null}
 
+      {myOpenError ? (
+        <Callout tone="danger" title={openErrorTitle(myOpenError.error.code, myOpenError.label)}>
+          <Stack gap="xs">
+            <Text size="sm">{myOpenError.error.message}</Text>
+            {myOpenError.error.detail ? <Code block>{myOpenError.error.detail}</Code> : null}
+            {myOpenError.error.command ? (
+              <Text muted size="xs">
+                {`${myOpenError.error.command} · ${myOpenError.error.code}`}
+              </Text>
+            ) : null}
+            <Row justify="end" gap="xs">
+              {myOpenError.error.code === 'workspace_not_found' ? (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  icon="refresh"
+                  onPress={() => {
+                    set(openError, null)
+                    void loadWorkspaces(board.dir, repo.id, board.stamp)
+                  }}
+                >
+                  Refresh
+                </Button>
+              ) : null}
+              <Button variant="ghost" size="xs" onPress={() => set(openError, null)}>
+                Dismiss
+              </Button>
+            </Row>
+          </Stack>
+        </Callout>
+      ) : null}
+
       {shownEntries.length > 0 ? (
         <Stack gap="xs">
           {shownEntries.map((entry) => (
@@ -220,7 +305,7 @@ export function WorkspacesView({ board, repo }: { board: BoardData; repo: RepoSu
         <Collapsible title={`Other Orca worktrees (${data.otherWorktrees.length})`} defaultOpen>
           <Stack gap="xs">
             {shownOther.map((item) => (
-              <OtherWorktreeRow key={item.worktree.id} item={item} />
+              <OtherWorktreeRow key={item.worktree.id} dir={board.dir} item={item} />
             ))}
           </Stack>
         </Collapsible>
@@ -263,6 +348,23 @@ function DirtyBadge({ status }: { status: WorktreeStatus }) {
   return null
 }
 
+function OpenWorkspaceButton({ dir, worktree, rowKey }: { dir: string; worktree: OrcaWorktree; rowKey: string }) {
+  const opening = read(openingWorkspace)
+  const openingThis = opening?.rowKey === rowKey
+  return (
+    <Button
+      size="xs"
+      variant="outline"
+      icon="folder"
+      disabled={opening !== null}
+      tooltip={openWorkspaceTooltip(worktree)}
+      onPress={() => openWorkspace(dir, worktree, rowKey)}
+    >
+      {openingThis ? 'Opening…' : 'Open'}
+    </Button>
+  )
+}
+
 function WorkspaceRow({ board, entry }: { board: BoardData; entry: WorkspaceEntry }) {
   const { workspace: ws, worktree, status } = entry
   const boardTask = board.tasks.find((t) => t.id === ws.taskId) ?? null
@@ -271,15 +373,18 @@ function WorkspaceRow({ board, entry }: { board: BoardData; entry: WorkspaceEntr
   return (
     <Box border radius="sm" paddingX="sm" paddingY="xs">
       <Stack gap="xs">
-        <Row gap="xs" align="center">
-          <Code>{ws.taskId}</Code>
-          {boardTask ? (
-            <Link onPress={() => openTask(board, ws.taskId)}>{boardTask.title || '(no title)'}</Link>
-          ) : (
-            <Text size="xs" muted>
-              (task not on board)
-            </Text>
-          )}
+        <Row gap="xs" align="center" justify="between">
+          <Row gap="xs" align="center" wrap>
+            <Code>{ws.taskId}</Code>
+            {boardTask ? (
+              <Link onPress={() => openTask(board, ws.taskId)}>{boardTask.title || '(no title)'}</Link>
+            ) : (
+              <Text size="xs" muted>
+                (task not on board)
+              </Text>
+            )}
+          </Row>
+          {worktree ? <OpenWorkspaceButton dir={board.dir} worktree={worktree} rowKey={ws.id} /> : null}
         </Row>
         <Row gap="xs" align="center" wrap>
           {taskState ? <StateBadge state={taskState} /> : <Badge tone="warning">task unknown</Badge>}
@@ -326,16 +431,19 @@ function WorkspaceRow({ board, entry }: { board: BoardData; entry: WorkspaceEntr
   )
 }
 
-function OtherWorktreeRow({ item }: { item: UnmatchedWorktree }) {
+function OtherWorktreeRow({ dir, item }: { dir: string; item: UnmatchedWorktree }) {
   const { worktree: wt, status } = item
   return (
     <Box border radius="sm" paddingX="sm" paddingY="xs">
       <Stack gap="xs">
-        <Row gap="xs" align="center" wrap>
-          <Text size="sm" weight="medium">
-            {wt.displayName || '(unnamed worktree)'}
-          </Text>
-          <Code>{wt.branch ?? '(detached)'}</Code>
+        <Row gap="xs" align="center" justify="between">
+          <Row gap="xs" align="center" wrap>
+            <Text size="sm" weight="medium">
+              {wt.displayName || '(unnamed worktree)'}
+            </Text>
+            <Code>{wt.branch ?? '(detached)'}</Code>
+          </Row>
+          <OpenWorkspaceButton dir={dir} worktree={wt} rowKey={wt.id} />
         </Row>
         <Row gap="xs" align="center" wrap>
           <Badge tone="neutral">no Dispatch workspace</Badge>

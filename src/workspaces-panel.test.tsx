@@ -1,13 +1,14 @@
-// Panel tests for the Workspaces tab (WS-01, DO-09): tab switching, lazy loading, rendering
-// branch, task state, dirty and exists indicators, other Orca worktrees, opening a task inspector,
-// empty/error/truncated states, and refreshing on board or Orca workspace events.
-import { afterEach, assert, mockHost, mount, test, type TestPanel } from 'orca/testing'
+// Panel tests for the Workspaces tab (WS-01, WS-02, DO-09): tab switching, lazy loading, rendering
+// branch, task state, dirty and exists indicators, other Orca worktrees, opening workspaces via
+// `workspaces.open`, opening a task inspector, empty/error/truncated states, and refreshing on
+// board or Orca workspace events.
+import { afterEach, assert, hostError, mockHost, mount, test, type TestPanel } from 'orca/testing'
 import * as panel from './panel'
 import { parseTaskDetail } from './board.ts'
 import { LIST_RICH, SHOW_RICH, STATUS_RICH } from './fixtures-actions.ts'
 import { recordedBoard } from './fixtures.ts'
 import { ORCA_WORKTREES_MIXED, WORKSPACE_LIST_MIXED, WS_REPO_ID } from './fixtures-workspaces.ts'
-import type { BoardData, BoardView, DispatchWorkspace, OrcaWorktree, TaskDetail, WorkspaceEntry, WorkspacesAnswer, WorkspacesData } from './protocol.ts'
+import type { BoardData, BoardView, DispatchWorkspace, OrcaWorktree, TaskDetail, WorkspaceEntry, WorkspaceOpenAnswer, WorkspacesAnswer, WorkspacesData } from './protocol.ts'
 import { pairWorkspaces, parseDispatchWorkspace, parseOrcaWorktree, sortWorkspaceEntries } from './workspaces.ts'
 
 let view: TestPanel | undefined
@@ -59,11 +60,20 @@ function sampleData(overrides: Partial<WorkspacesData> = {}): WorkspacesData {
 
 async function mountBoard(
   wsAnswer: () => WorkspacesAnswer = () => ({ ok: true, data: sampleData() }),
-  { persisted, board = BOARD }: { persisted?: Record<string, unknown>; board?: BoardData } = {}
+  {
+    persisted,
+    board = BOARD,
+    openAnswer
+  }: {
+    persisted?: Record<string, unknown>
+    board?: BoardData
+    openAnswer?: (input: { workspaceId: string }) => WorkspaceOpenAnswer | Promise<WorkspaceOpenAnswer>
+  } = {}
 ) {
   let wsCalls = 0
   let boardCalls = 0
   let showCalls = 0
+  const openedIds: string[] = []
   const host = mockHost({
     requests: {
       'board.current': () => {
@@ -73,6 +83,10 @@ async function mountBoard(
       'workspaces.list': () => {
         wsCalls++
         return wsAnswer()
+      },
+      'workspaces.open': (input) => {
+        openedIds.push(input.workspaceId)
+        return openAnswer ? openAnswer(input) : { ok: true }
       },
       'task.show': () => {
         showCalls++
@@ -85,7 +99,8 @@ async function mountBoard(
   return {
     wsCalls: () => wsCalls,
     boardCalls: () => boardCalls,
-    showCalls: () => showCalls
+    showCalls: () => showCalls,
+    openedIds: () => [...openedIds]
   }
 }
 
@@ -291,9 +306,132 @@ test('Workspaces renders missing-on-disk, remote host and deleted-task entries c
   await mountBoard(() => ({ ok: true, data }), { persisted: { boardTab: 'workspaces' } })
   assert.ok(rowText('DE-01').includes('remote (ssh:devbox)'))
   assert.ok(rowText('DE-01').includes('(detached)'))
+  assert.ok(
+    view?.findAll({ type: 'Button', text: 'Open' }).some((b) => b.props.tooltip === 'Open claude-DE-01 on ssh:devbox in Orca (workspace.open)'),
+    'remote Orca worktree gets an Open button naming its remote host'
+  )
   assert.ok(rowText('ZZ-99').includes('(task not on board)'))
   assert.ok(rowText('ZZ-99').includes('task unknown'))
   assert.ok(rowText('ZZ-99').includes('missing on disk'))
+  assert.deepEqual(view?.errors, [])
+  assert.deepEqual(view?.warnings, [])
+  assert.deepEqual(view?.refusals, [])
+})
+
+test('Open buttons appear only for Orca worktrees and call workspaces.open with the worktree id', async () => {
+  const counts = await mountBoard(() => ({ ok: true, data: sampleData() }), { persisted: { boardTab: 'workspaces' } })
+
+  const openButtons = () => view?.findAll({ type: 'Button', text: /^(Open|Opening…)$/ }) ?? []
+  const openFor = (name: string) =>
+    openButtons().find((b) => String(b.props.tooltip).startsWith(`Open ${name} in Orca`)) ?? null
+
+  // 4 matched Dispatch workspaces + 1 other Orca worktree = 5 Open buttons; unmatched rows get none.
+  assert.equal(openButtons().length, 5)
+  assert.ok(openFor('antigravity-DE-01'))
+  assert.ok(openFor('codex-DE-02'))
+  assert.ok(openFor('claude-DE-03'))
+  assert.ok(openFor('claude-DE-04'))
+  assert.ok(openFor('manual-spike'), 'other Orca worktree has an Open button')
+  assert.equal(rowText('DE-05').includes('Open'), false, 'missing Dispatch workspace has no Open button')
+  assert.equal(rowText('DO-01').includes('Open'), false, 'local-only Dispatch workspace has no Open button')
+
+  const manualId = `${WS_REPO_ID}::/work/workspaces/repo/manual-spike`
+  await view?.press(openFor('antigravity-DE-01')!)
+  await view?.press(openFor('manual-spike')!)
+  assert.deepEqual(counts.openedIds(), [
+    `${WS_REPO_ID}::/work/workspaces/repo/antigravity-DE-01`,
+    manualId
+  ])
+  assert.equal(shows('Could not open'), false, 'successful open shows no error callout')
+  assert.deepEqual(view?.errors, [])
+  assert.deepEqual(view?.warnings, [])
+  assert.deepEqual(view?.refusals, [])
+})
+
+test('an in-flight open shows Opening… and disables other Open buttons; errors can be refreshed or dismissed', async () => {
+  const pending: { resolve: ((answer: WorkspaceOpenAnswer) => void) | null } = { resolve: null }
+  let mode: 'pending' | 'not-found' | 'denied' | 'reject' | 'ok' = 'pending'
+  const counts = await mountBoard(() => ({ ok: true, data: sampleData() }), {
+    persisted: { boardTab: 'workspaces' },
+    openAnswer: () => {
+      if (mode === 'pending') {
+        return new Promise<WorkspaceOpenAnswer>((resolve) => {
+          pending.resolve = resolve
+        })
+      }
+      if (mode === 'not-found') {
+        return {
+          ok: false,
+          error: {
+            code: 'workspace_not_found',
+            message: 'Orca no longer has this workspace. Refresh Workspaces to update the list.',
+            command: 'workspace.open',
+            detail: 'selector_not_found'
+          }
+        }
+      }
+      if (mode === 'denied') {
+        return {
+          ok: false,
+          error: {
+            code: 'capability_denied',
+            message: "Orca did not allow workspace.open. Approve Dispatch Orca's workspace:write access in Orca to open workspaces.",
+            command: 'workspace.open'
+          }
+        }
+      }
+      if (mode === 'reject') {
+        throw hostError('timeout', 'Worker timed out')
+      }
+      return { ok: true }
+    }
+  })
+
+  const openFor = (name: string) =>
+    view?.findAll({ type: 'Button', text: /^(Open|Opening…)$/ }).find((b) => String(b.props.tooltip).startsWith(`Open ${name} in Orca`)) ?? null
+
+  // Kick off an open that stays pending.
+  const pressing = view!.press(openFor('antigravity-DE-01')!)
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal(openFor('antigravity-DE-01')?.text, 'Opening…')
+  assert.equal(openFor('antigravity-DE-01')?.disabled, true)
+  assert.equal(openFor('codex-DE-02')?.disabled, true)
+
+  pending.resolve?.({ ok: true })
+  await pressing
+  assert.equal(openFor('antigravity-DE-01')?.text, 'Open')
+  assert.equal(openFor('codex-DE-02')?.disabled, false)
+
+  // Stale workspace error renders callout with Refresh + Dismiss; Refresh reloads workspaces and clears error.
+  mode = 'not-found'
+  await view?.press(openFor('codex-DE-02')!)
+  assert.ok(shows('codex-DE-02 is no longer in Orca'))
+  assert.ok(shows('Orca no longer has this workspace. Refresh Workspaces to update the list.'))
+  assert.ok(shows('selector_not_found'))
+  assert.equal(counts.wsCalls(), 1)
+
+  await view?.press({ type: 'Button', text: 'Refresh' })
+  assert.equal(counts.wsCalls(), 2, 'Refresh button in workspace_not_found callout reloads workspaces')
+  assert.equal(shows('codex-DE-02 is no longer in Orca'), false)
+
+  // Capability denial shows the approval title and does not show Refresh.
+  mode = 'denied'
+  await view?.press(openFor('antigravity-DE-01')!)
+  assert.ok(shows('Approval needed to open antigravity-DE-01'))
+  assert.equal(view?.find({ type: 'Button', text: 'Refresh' }), null)
+
+  // Rejected request replaces the error callout and Dismiss clears it.
+  mode = 'reject'
+  await view?.press(openFor('antigravity-DE-01')!)
+  assert.ok(shows('Could not open antigravity-DE-01'))
+  assert.ok(shows('Worker timed out'))
+  await view?.press({ type: 'Button', text: 'Dismiss' })
+  assert.equal(shows('Could not open antigravity-DE-01'), false)
+
+  // Subsequent successful open clears cleanly.
+  mode = 'ok'
+  await view?.press(openFor('antigravity-DE-01')!)
+  assert.equal(shows('Could not open'), false)
   assert.deepEqual(view?.errors, [])
   assert.deepEqual(view?.warnings, [])
   assert.deepEqual(view?.refusals, [])

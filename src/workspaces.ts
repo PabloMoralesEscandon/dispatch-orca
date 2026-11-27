@@ -3,7 +3,7 @@
 // Parsing is defensive (ADR 0002): malformed fields fall back instead of failing the view, and
 // extra fields added by newer Dispatch or Orca releases are ignored.
 import { normalizeWorktreePath, worktreePathFromWorkspaceId, type PathNormalizer } from './agent-events.ts'
-import type { DispatchWorkspace, OrcaWorktree, WorkspaceEntry, WorkspacesData } from './protocol.ts'
+import type { DispatchWorkspace, OrcaWorktree, ViewError, WorkspaceEntry, WorkspacesData } from './protocol.ts'
 import { shortBranch } from './resolve.ts'
 
 /** One Dispatch workspace paired with its Orca worktree, before local filesystem/git probes. */
@@ -211,6 +211,58 @@ export function workspaceSummary(data: Pick<WorkspacesData, 'entries' | 'otherWo
     dirty,
     clean,
     otherWorktrees: data.otherWorktrees.length
+  }
+}
+
+/** Tooltip for an Orca worktree's Open button (WS-02, DO-09). */
+export function openWorkspaceTooltip(worktree: Pick<OrcaWorktree, 'displayName' | 'branch' | 'path' | 'hostId'>): string {
+  const label = worktree.displayName || worktree.branch || worktree.path
+  const remote = worktree.hostId && worktree.hostId !== 'local' ? ` on ${worktree.hostId}` : ''
+  return `Open ${label}${remote} in Orca (workspace.open)`
+}
+
+/** Maps a host `workspace.open` rejection into a user-facing `ViewError` (WS-02, DO-09). */
+export function workspaceOpenError(code: string, message: string, workspaceId: string): ViewError {
+  const cleanCode = code.trim() || 'action_failed'
+  const cleanMessage = message.trim()
+  if (cleanCode === 'cancelled') {
+    return { code: 'cancelled', message: 'Cancelled.', command: 'workspace.open' }
+  }
+  if (cleanCode === 'capability_denied' || cleanCode === 'consent_required') {
+    return {
+      code: cleanCode,
+      message: "Orca did not allow workspace.open. Approve Dispatch Orca's workspace:write access in Orca to open workspaces.",
+      command: 'workspace.open',
+      ...(cleanMessage ? { detail: cleanMessage } : {})
+    }
+  }
+  if (cleanCode === 'unknown_method' || cleanCode === 'not_permitted') {
+    return {
+      code: 'workspace_open_unsupported',
+      message: 'This Orca host does not support opening workspaces from the plugin (workspace.open).',
+      command: 'workspace.open',
+      ...(cleanMessage ? { detail: cleanMessage } : {})
+    }
+  }
+  if (cleanCode === 'action_failed' && /selector_not_found|workspace[_\s]+not[_\s]+found|not[_\s]+found/i.test(cleanMessage)) {
+    return {
+      code: 'workspace_not_found',
+      message: 'Orca no longer has this workspace. Refresh Workspaces to update the list.',
+      command: 'workspace.open',
+      detail: cleanMessage
+    }
+  }
+  if (cleanCode === 'unavailable') {
+    return {
+      code: 'unavailable',
+      message: cleanMessage || 'Orca cannot open workspaces right now (the desktop window may be unavailable).',
+      command: 'workspace.open'
+    }
+  }
+  return {
+    code: cleanCode,
+    message: cleanMessage || `Could not open workspace ${workspaceId}.`,
+    command: 'workspace.open'
   }
 }
 
