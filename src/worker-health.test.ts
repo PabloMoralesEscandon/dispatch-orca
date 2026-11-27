@@ -384,6 +384,59 @@ test('workspace.removed triggers an immediate health check for doing tasks and s
   await worker.deactivate()
 })
 
+test('removing an older superseded sequence worktree does not falsely flag a doing task owned by a newer run', async () => {
+  const box = await sandbox()
+  const dir = await box.dir('board')
+  const repo = await box.dir('board', 'repo')
+  const wtOldSeq = await box.dir('workspaces', 'repo', 'claude-DE-03')
+  const wtNewDirect = await box.dir('workspaces', 'repo', 'claude-DE-04')
+
+  await writeBoard(dir, repo, {
+    list: makeListDoc(repo, [
+      { id: 'DE-03', state: 'done', assignedTo: null },
+      { id: 'DE-04', state: 'doing', assignedTo: 'claude' }
+    ])
+  })
+  await box.orcaAnswers({ worktrees: [worktreeRow(HEALTH_REPO_ID, wtNewDirect, 'claude-DE-04', 'claude-DE-04')] })
+
+  const oldSeqRun = makeRun(dir, 'DE-03', wtOldSeq, {
+    terminal: 'term_old-seq',
+    tasks: ['DE-03', 'DE-04'],
+    startedAt: BASE_TIME - 500_000
+  })
+  const newerDirectRun = makeRun(dir, 'DE-04', wtNewDirect, {
+    terminal: 'term_new-direct',
+    tasks: ['DE-04'],
+    startedAt: BASE_TIME - 100_000
+  })
+  const host = mockHost({
+    settings: { boards: '', dispatchPath: box.dispatch, orcaPath: box.orca },
+    storage: {
+      [RUNS_KEY]: {
+        [runStorageKey(dir, 'DE-03')]: oldSeqRun,
+        [runStorageKey(dir, 'DE-04')]: newerDirectRun
+      } as never
+    }
+  })
+  const worker = await mountWorker(main, { host })
+
+  await worker.emit('workspace.removed', {
+    workspaceId: `${HEALTH_REPO_ID}::${wtOldSeq}`,
+    kind: 'worktree',
+    path: wtOldSeq
+  })
+
+  // DE-04 is owned by the newer direct run, so removing the old sequence worktree must skip Orca probes and not flag dead.
+  assert.deepEqual(await box.orcaCalls(), [])
+  assert.equal(checkPosts(worker).length, 0)
+  const stored = (await worker.request('agent.progress', { dir })) as { progress: Record<string, AgentProgress> }
+  assert.equal(stored.progress[runStorageKey(dir, 'DE-03')]?.workspaceRemoved, true)
+  assert.equal(stored.progress[runStorageKey(dir, 'DE-03')]?.check ?? null, null)
+  assert.equal(stored.progress[runStorageKey(dir, 'DE-04')], undefined)
+  assertReadOnlyDispatch(await box.dispatchCalls())
+  await worker.deactivate()
+})
+
 test('periodic timer checks doing tasks automatically, follows sequences, and stops on deactivate', async () => {
   const box = await sandbox()
   const dir = await box.dir('board')

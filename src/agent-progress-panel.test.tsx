@@ -6,11 +6,12 @@ import * as panel from './panel'
 import * as workerMain from './worker.ts'
 import { PROGRESS_KEY, runStorageKey, type AgentStatusEvent } from './agent-events.ts'
 import { parseTaskDetail } from './board.ts'
+import { HEALTH_TERMINAL_SHOW, recordedTerminalShow } from './fixtures-agent-health.ts'
 import { LIST_RICH, SHOW_RICH, STATUS_RICH } from './fixtures-actions.ts'
 import { recordedReport } from './fixtures-setup-report.ts'
 import { LIST_MIXED, recordedBoard, STATUS_MIXED } from './fixtures.ts'
 import type { AgentProgress, AgentRun, BoardData, BoardView, TaskDetail, TerminalSwitchAnswer } from './protocol.ts'
-import { sandbox } from './test-stubs.ts'
+import { orcaTerminalShowAnswer, sandbox, worktreeRow, writeBoard } from './test-stubs.ts'
 import { RUNS_KEY } from './worker.ts'
 
 let view: TestPanel | undefined
@@ -640,7 +641,7 @@ test('board and inspector render dead, stalled and did-not-finish flags and incl
     storage: { [PROGRESS_KEY]: stored as never },
     requests: {
       'board.current': () => bound(board),
-      'task.show': ({ id }: { id: string }) => ({
+      'task.show': ({ id }) => ({
         ok: true,
         task: { ...RICH_DETAIL, id, state: 'doing', storedState: 'doing', assignedTo: id === 'DE-02' ? 'codex' : 'claude' },
         stamp: 'stamp-1'
@@ -714,4 +715,87 @@ test('board and inspector render dead, stalled and did-not-finish flags and incl
   assert.equal(view.find({ type: 'Button', text: 'Open terminal' }), null)
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.refusals, [])
+})
+
+test('worker health checks flow through shared plugin storage into the mounted panel and Attention filter', async () => {
+  const box = await sandbox()
+  const boardDir = await box.dir('board')
+  const repoDir = await box.dir('board', 'repo')
+  const wtPath = await box.dir('workspaces', 'repo', 'claude-DO-01')
+  const board = recordedBoard(LIST_MIXED, STATUS_MIXED, boardDir, 'stamp-1')
+  await writeBoard(boardDir, repoDir, { list: LIST_MIXED, status: STATUS_MIXED })
+  await box.orcaAnswers({ worktrees: [worktreeRow(REPO_ID, wtPath, 'claude-DO-01', 'claude-DO-01')] })
+  await orcaTerminalShowAnswer(
+    box,
+    'term_e2e-1',
+    recordedTerminalShow({ handle: 'term_e2e-1', worktreePath: wtPath, lastOutputAt: Date.now() - 1_000 })
+  )
+
+  const run: AgentRun = {
+    dir: boardDir,
+    taskId: 'DO-01',
+    agent: 'claude',
+    worktree: { id: `${REPO_ID}::${wtPath}`, path: wtPath, branch: 'claude-DO-01', name: 'claude-DO-01' },
+    workspace: 'DO-01',
+    externalId: `orca:${REPO_ID}::${wtPath}`,
+    terminal: 'term_e2e-1',
+    tasks: ['DO-01'],
+    reviewGate: null,
+    issueUrl: null,
+    prompt: { delivery: 'supported', outcome: 'turn_started', confirmed: true },
+    startedAt: Date.now() - 60_000
+  }
+  const host = mockHost({
+    settings: { boards: '', dispatchPath: box.dispatch, orcaPath: box.orca },
+    storage: { [RUNS_KEY]: { [runStorageKey(boardDir, 'DO-01')]: run } as never },
+    requests: {
+      'board.current': () => bound(board),
+      'setup.check': () => recordedReport()
+    }
+  })
+
+  const worker = await mountWorker(workerMain, { host })
+  view = await mount(panel, { host })
+  await view.emit('workspace.changed', ctx)
+
+  // Bare done -> agent idle (Attention stays at 3).
+  await worker.emit('agent.status.changed', {
+    workspaceId: `${REPO_ID}::${wtPath}`,
+    paneKey: 'pane-e2e',
+    terminalId: 'term_e2e-1',
+    state: 'done',
+    receivedAt: Date.now(),
+    mainAgent: { state: 'done', stateStartedAt: Date.now() - 500 }
+  })
+  await view.settled()
+  assert.ok(rowText('DO-01').includes('agent idle Terminal'))
+  assert.ok(shows('Attention (3)'))
+
+  // Health check sees DO-01 is still doing while idle -> flags did-not-finish and joins Attention (4).
+  await worker.request('agent.check', { dir: boardDir })
+  await view.settled()
+  assert.ok(rowText('DO-01').includes('did not finish Terminal'))
+  assert.ok(shows('Attention (4)'))
+
+  // Removing the worktree triggers an immediate dead check -> badge turns danger and hides Terminal button.
+  await box.orcaAnswers({ worktrees: [] })
+  await orcaTerminalShowAnswer(box, 'term_e2e-1', HEALTH_TERMINAL_SHOW.stale_handle)
+  await worker.emit('workspace.removed', {
+    workspaceId: `${REPO_ID}::${wtPath}`,
+    kind: 'worktree',
+    path: wtPath
+  })
+  await view.settled()
+  assert.ok(rowText('DO-01').includes('agent dead'))
+  assert.equal(rowTerminalButton('DO-01'), null)
+  assert.ok(shows('Attention (4)'))
+
+  // Read-only Dispatch calls only (never mutated dispatch.json).
+  for (const call of await box.dispatchCalls()) {
+    assert.ok((call.split(' | ')[1] ?? '').startsWith('list '), `unexpected dispatch call: ${call}`)
+  }
+  assert.deepEqual(worker.refusals, [])
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.refusals, [])
+  await worker.deactivate()
 })

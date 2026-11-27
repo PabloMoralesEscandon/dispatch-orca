@@ -995,11 +995,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       const storedRuns = parseStoredRuns(await orca.storage.get(RUNS_KEY))
       if (storedRuns.length === 0) return 0
       const wantDir = filterDir ? normalizeWorktreePath(filterDir) : null
-      const candidates = storedRuns.filter((r) => {
-        if (wantDir && normalizeWorktreePath(r.dir) !== wantDir) return false
-        if (onlyKeys && !onlyKeys.has(runStorageKey(r.dir, r.taskId))) return false
-        return true
-      })
+      const candidates = wantDir ? storedRuns.filter((r) => normalizeWorktreePath(r.dir) === wantDir) : storedRuns
       if (candidates.length === 0) return 0
 
       const byDir = new Map<string, { dir: string; runs: TrackedRun[] }>()
@@ -1013,10 +1009,14 @@ export default function activate(orca: OrcaWorkerApi): void {
       const cfg = await config()
       const active: { key: string; run: TrackedRun }[] = []
       for (const group of byDir.values()) {
+        if (onlyKeys && !group.runs.some((r) => onlyKeys.has(runStorageKey(r.dir, r.taskId)))) continue
         if (deactivated || signal?.aborted) return 0
         const doing = await doingTasksForBoard(group.dir, cfg, { force, signal })
         if (!doing || doing.length === 0) continue
+        // Match against ALL runs on the board before filtering by `onlyKeys`, so removing an older
+        // superseded run's worktree cannot shadow a newer active run covering the same doing task.
         for (const match of activeRunsForDoingTasks(group.dir, doing, group.runs)) {
+          if (onlyKeys && !onlyKeys.has(match.key)) continue
           active.push({ key: match.key, run: match.run })
         }
       }

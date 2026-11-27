@@ -341,13 +341,13 @@ export function applyHealthCheck(
 ): HealthCheckUpdate | null {
   if (!nextCheck) return null
   const key = runStorageKey(run.dir, run.taskId)
-  const sameRun = prev !== undefined && prev.terminal === run.terminal
-  const prevCheck = sameRun ? (prev.check ?? null) : null
+  const samePrev = prev !== undefined && prev.terminal === run.terminal ? prev : null
+  const prevCheck = samePrev?.check ?? null
   const previousFlag = prevCheck?.flag ?? null
   const nextFlag = nextCheck.flag
 
   // Don't create a storage entry for a healthy run that has never emitted a status event.
-  if (!sameRun && nextFlag === null) return null
+  if (!samePrev && nextFlag === null) return null
 
   const changed =
     previousFlag !== nextFlag ||
@@ -355,8 +355,8 @@ export function applyHealthCheck(
     (nextFlag !== null && prevCheck?.terminalConnected !== nextCheck.terminalConnected)
   if (!changed) return null
 
-  const progress: AgentProgress = sameRun
-    ? { ...prev, check: nextCheck, updatedAt: now }
+  const progress: AgentProgress = samePrev
+    ? { ...samePrev, check: nextCheck, updatedAt: now }
     : {
         dir: run.dir,
         taskId: run.taskId,
