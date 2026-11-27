@@ -61,11 +61,38 @@ const RUN_ANTIGRAVITY_DOING: TaskDetail = {
   assignedTo: 'antigravity',
   completedBy: null,
   completedAt: null,
+  updatedAt: RUN_ANTIGRAVITY_DONE.startedAt,
   commitRefs: [],
   commits: 0,
   history: RUN_ANTIGRAVITY_DONE.history.slice(0, 5),
   historyTotal: 5
 }
+const boardWithTask = (task: TaskDetail): BoardData => ({
+  ...RUN_BOARD,
+  total: 1,
+  counts: { proposed: 0, ready: 0, blocked: 0, doing: task.state === 'doing' ? 1 : 0, review: 0, done: task.state === 'done' ? 1 : 0, paused: 0 },
+  tasks: [
+    {
+      id: task.id,
+      title: task.title,
+      description: task.description,
+      group: task.group,
+      state: task.state,
+      requiresReview: task.requiresReview,
+      commits: task.commits,
+      assignedTo: task.assignedTo,
+      startedBy: task.startedBy,
+      completedBy: task.completedBy,
+      blockedBy: task.blockedBy,
+      issue: task.issue,
+      workspace: task.workspace ? { actor: task.workspace.actor, branch: task.workspace.branch } : null,
+      dependsOn: task.dependsOn,
+      dependents: task.dependents
+    }
+  ]
+})
+const RUN_ANTIGRAVITY_DOING_BOARD = boardWithTask(RUN_ANTIGRAVITY_DOING)
+const RUN_ANTIGRAVITY_DONE_BOARD = boardWithTask(RUN_ANTIGRAVITY_DONE)
 
 /** Recorded workspaces paired with Orca worktrees for the Workspaces tab check scenario (WS-01). */
 const WS_DATA: WorkspacesData = (() => {
@@ -470,7 +497,7 @@ export default defineCheck(withSetup({
       } as never
     },
     requests: {
-      'board.current': () => bound(RUN_BOARD),
+      'board.current': () => bound(RUN_ANTIGRAVITY_DOING_BOARD),
       'task.show': () => ({ ok: true, task: RUN_ANTIGRAVITY_DOING, stamp: 'stamp-1' })
     }
   },
@@ -479,7 +506,7 @@ export default defineCheck(withSetup({
     events: focused,
     persisted: inspectorOn('DE-01'),
     requests: {
-      'board.current': () => bound(RUN_BOARD),
+      'board.current': () => bound(RUN_ANTIGRAVITY_DONE_BOARD),
       'task.show': () => ({ ok: true, task: RUN_ANTIGRAVITY_DONE, stamp: 'stamp-1' })
     }
   },
