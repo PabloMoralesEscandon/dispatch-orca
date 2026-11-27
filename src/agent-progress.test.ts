@@ -5,8 +5,10 @@ import { assert, test } from 'orca/testing'
 import { runStorageKey } from './agent-events.ts'
 import {
   attentionTaskIds,
+  flagDisplay,
   hintDisplay,
   mergeAgentProgress,
+  progressBadge,
   progressByTask,
   progressForTask,
   terminalLinkTooltip
@@ -177,16 +179,98 @@ test('progressByTask follows sequence runs and picks the newest matching record'
   assert.equal(tied.get('DE-04')?.terminal, 'term_old-4')
 })
 
-test('attentionTaskIds includes only needs-attention hints', () => {
+test('attentionTaskIds includes needs-attention hints and dead, stalled, did-not-finish flags', () => {
+  const mkCheck = (flag: 'dead' | 'stalled' | 'did-not-finish' | null) => ({
+    flag,
+    reason: flag ? `reason ${flag}` : null,
+    flaggedAt: flag ? 100 : null,
+    lastOutputAt: 50,
+    checkedAt: 100,
+    terminalConnected: flag !== 'dead',
+    worktreePresent: flag !== 'dead'
+  })
   const map = new Map<string, AgentProgress>([
-    ['DE-01', makeProgress({ taskId: 'DE-01', hint: 'working' })],
+    ['DE-01', makeProgress({ taskId: 'DE-01', hint: 'working', check: mkCheck(null) })],
     ['DE-02', makeProgress({ taskId: 'DE-02', hint: 'needs-attention', state: 'waiting' })],
     ['DE-03', makeProgress({ taskId: 'DE-03', hint: 'idle', state: 'done' })],
     ['DE-04', makeProgress({ taskId: 'DE-04', hint: 'stopped', state: 'done', outcome: 'cancellation' })],
     ['DE-05', makeProgress({ taskId: 'DE-05', hint: 'needs-attention', state: 'done', outcome: 'failure' })],
-    ['DE-06', makeProgress({ taskId: 'DE-06', hint: null, state: null })]
+    ['DE-06', makeProgress({ taskId: 'DE-06', hint: null, state: null })],
+    ['DE-07', makeProgress({ taskId: 'DE-07', hint: null, state: null, check: mkCheck('dead') })],
+    ['DE-08', makeProgress({ taskId: 'DE-08', hint: 'working', check: mkCheck('stalled') })],
+    ['DE-09', makeProgress({ taskId: 'DE-09', hint: 'idle', state: 'done', check: mkCheck('did-not-finish') })]
   ])
-  assert.deepEqual([...attentionTaskIds(map)].sort(), ['DE-02', 'DE-05'])
+  assert.deepEqual([...attentionTaskIds(map)].sort(), ['DE-02', 'DE-05', 'DE-07', 'DE-08', 'DE-09'])
+})
+
+test('flagDisplay and progressBadge map dead, stalled and did-not-finish flags and prioritize them over hints', () => {
+  assert.equal(flagDisplay(makeProgress({ check: null })), null)
+  assert.equal(
+    flagDisplay(
+      makeProgress({
+        check: { flag: null, reason: null, flaggedAt: null, lastOutputAt: 1, checkedAt: 2, terminalConnected: true, worktreePresent: true }
+      })
+    ),
+    null
+  )
+
+  const dead = makeProgress({
+    hint: 'working',
+    check: {
+      flag: 'dead',
+      reason: "claude's terminal was closed while this task is still doing.",
+      flaggedAt: 500,
+      lastOutputAt: 100,
+      checkedAt: 500,
+      terminalConnected: false,
+      worktreePresent: true
+    }
+  })
+  assert.deepEqual(flagDisplay(dead), {
+    flag: 'dead',
+    label: 'agent dead',
+    tone: 'danger',
+    summary: "claude's terminal was closed while this task is still doing."
+  })
+  assert.equal(progressBadge(dead)?.label, 'agent dead')
+  assert.equal(progressBadge(dead)?.tone, 'danger')
+  assert.equal(progressBadge(dead)?.flag, 'dead')
+  assert.equal(progressBadge(dead)?.hint, 'working')
+
+  const stalled = makeProgress({
+    hint: 'working',
+    check: {
+      flag: 'stalled',
+      reason: 'claude is still working with no new output for over 5 min.',
+      flaggedAt: 600,
+      lastOutputAt: 100,
+      checkedAt: 600,
+      terminalConnected: true,
+      worktreePresent: true
+    }
+  })
+  assert.equal(progressBadge(stalled)?.label, 'agent stalled')
+  assert.equal(progressBadge(stalled)?.tone, 'warning')
+
+  const dnf = makeProgress({
+    hint: 'idle',
+    state: 'done',
+    check: {
+      flag: 'did-not-finish',
+      reason: 'claude is idle while this task is still doing.',
+      flaggedAt: 700,
+      lastOutputAt: 650,
+      checkedAt: 700,
+      terminalConnected: true,
+      worktreePresent: true
+    }
+  })
+  assert.equal(progressBadge(dnf)?.label, 'did not finish')
+  assert.equal(progressBadge(dnf)?.tone, 'warning')
+
+  // Falls back to hint when no flag is active, and null when neither is present.
+  assert.equal(progressBadge(makeProgress({ hint: 'working', check: null }))?.label, 'agent working')
+  assert.equal(progressBadge(makeProgress({ hint: null, state: null, check: null })), null)
 })
 
 test('mergeAgentProgress parses storage defensively and merges live updates by updatedAt', () => {

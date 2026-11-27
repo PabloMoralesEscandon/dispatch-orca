@@ -117,6 +117,63 @@ const PROGRESS_STORAGE: Record<string, AgentProgress> = {
   [runStorageKey(DIR, 'DE-04')]: progressRecord({ taskId: 'DE-04', agent: 'codex', hint: 'stopped', state: 'done', mainAgentState: 'done', outcome: 'cancellation' })
 }
 
+/** Board storage showing AG-03 health-check flags (`agent dead`, `agent stalled`, `did not finish`). */
+const FLAGS_STORAGE: Record<string, AgentProgress> = {
+  [runStorageKey(DIR, 'DE-01')]: progressRecord({
+    taskId: 'DE-01',
+    hint: 'working',
+    state: 'working',
+    check: {
+      flag: 'stalled',
+      reason: 'claude is still working with no new output for over 5 min.',
+      flaggedAt: 1_794_924_900_000,
+      lastOutputAt: 1_794_924_554_000,
+      checkedAt: 1_794_924_900_000,
+      terminalConnected: true,
+      worktreePresent: true
+    }
+  }),
+  [runStorageKey(DIR, 'DE-02')]: progressRecord({
+    taskId: 'DE-02',
+    agent: 'codex',
+    hint: null,
+    state: null,
+    mainAgentState: null,
+    check: {
+      flag: 'dead',
+      reason: "codex's terminal was closed while this task is still doing.",
+      flaggedAt: 1_794_924_900_000,
+      lastOutputAt: 1_794_924_500_000,
+      checkedAt: 1_794_924_900_000,
+      terminalConnected: false,
+      worktreePresent: true
+    }
+  }),
+  [runStorageKey(DIR, 'DE-03')]: progressRecord({
+    taskId: 'DE-03',
+    hint: 'idle',
+    state: 'done',
+    mainAgentState: 'done',
+    title: 'Claude ready',
+    check: {
+      flag: 'did-not-finish',
+      reason: 'claude is idle while this task is still doing.',
+      flaggedAt: 1_794_924_900_000,
+      lastOutputAt: 1_794_924_880_000,
+      checkedAt: 1_794_924_900_000,
+      terminalConnected: true,
+      worktreePresent: true
+    }
+  }),
+  [runStorageKey(DIR, 'DE-04')]: progressRecord({
+    taskId: 'DE-04',
+    agent: 'codex',
+    hint: 'working',
+    state: 'working',
+    check: null
+  })
+}
+
 /** Answers `setup.check` with `report` (all passing by default) where a scenario does not. */
 const withSetup = (scenarios: Record<string, CheckScenario>, report: SetupReport = recordedReport()): Record<string, CheckScenario> =>
   Object.fromEntries(Object.entries(scenarios).map(([name, sc]) => [name, { ...sc, requests: { 'setup.check': () => report, ...sc.requests } }]))
@@ -291,6 +348,42 @@ export default defineCheck(withSetup({
           state: 'waiting',
           mainAgentState: 'waiting',
           title: 'Claude waiting for approval'
+        })
+      } as never
+    },
+    requests: {
+      'board.current': () => bound(RICH),
+      'task.show': () => ({ ok: true, task: parseTaskDetail(SHOW_RICH.tasks[0]) as TaskDetail, stamp: 'stamp-1' })
+    }
+  },
+  /** Board rows showing AG-03 health-check flags: stalled, dead and did not finish. */
+  'agent-flags': {
+    events: focused,
+    storage: { [PROGRESS_KEY]: FLAGS_STORAGE as never },
+    requests: answer(bound(PROGRESS_BOARD))
+  },
+  /** Inspector on DE-02 (doing by claude) flagged did-not-finish by the periodic health check. */
+  'inspector-flagged': {
+    events: focused,
+    persisted: inspectorOn('DE-02'),
+    storage: {
+      [PROGRESS_KEY]: {
+        [runStorageKey(DIR, 'DE-02')]: progressRecord({
+          taskId: 'DE-02',
+          agent: 'claude',
+          hint: 'idle',
+          state: 'done',
+          mainAgentState: 'done',
+          title: 'Claude ready',
+          check: {
+            flag: 'did-not-finish',
+            reason: 'claude is idle while this task is still doing.',
+            flaggedAt: 1_794_924_900_000,
+            lastOutputAt: 1_794_924_880_000,
+            checkedAt: 1_794_924_900_000,
+            terminalConnected: true,
+            worktreePresent: true
+          }
         })
       } as never
     },

@@ -8,7 +8,7 @@
 // - matches by worktree path (event `workspaceId` is `<repoId>::<path>`, unlike `workspace.list`);
 // - drops repeats keyed on `(paneKey, state, mainAgent.state, mainAgent.outcome, mainAgent.stateStartedAt)`;
 // - turns each accepted event into a plugin-side progress hint, never task state.
-import type { AgentHint, AgentOutcome, AgentProgress, AgentRawState, AgentRun } from './protocol.ts'
+import type { AgentFlag, AgentHealthCheck, AgentHint, AgentOutcome, AgentProgress, AgentRawState, AgentRun } from './protocol.ts'
 
 /** Plugin storage key for matched agent progress, keyed by `<dir>\n<taskId>` like `runs`. */
 export const PROGRESS_KEY = 'agentProgress'
@@ -35,9 +35,9 @@ export type WorkspaceRemovedEvent = {
   path: string
 }
 
-/** The fields of a stored `AgentRun` that event matching reads (decoupled from prompt/issue metadata). */
+/** The fields of a stored `AgentRun` that event matching and health checks read. */
 export type TrackedRun = Pick<AgentRun, 'dir' | 'taskId' | 'agent' | 'workspace' | 'terminal' | 'tasks' | 'startedAt'> & {
-  worktree: { path: string }
+  worktree: { path: string; id?: string }
 }
 
 /** Normalizes a path before comparison (default: string normalization; the worker resolves symlinks). */
@@ -53,6 +53,7 @@ export type AgentEventUpdate = {
 const RAW_STATES: readonly AgentRawState[] = ['working', 'blocked', 'waiting', 'done']
 const OUTCOMES: readonly AgentOutcome[] = ['success', 'failure', 'cancellation', 'superseded', 'interruption', 'unconfirmed']
 const HINTS: readonly AgentHint[] = ['working', 'needs-attention', 'idle', 'stopped']
+const FLAGS: readonly AgentFlag[] = ['dead', 'stalled', 'did-not-finish']
 
 /** Storage key for a run and its progress: `<dir>\n<taskId>`. */
 export function runStorageKey(dir: string, taskId: string): string {
@@ -248,6 +249,7 @@ export class AgentEventTracker {
     }
     this.lastByPane.set(paneId, sig)
     this.trackPane(key, paneId)
+    const nextHint = classifyAgentHint(event.state, event.mainAgent)
     const progress: AgentProgress = {
       dir: run.dir,
       taskId: run.taskId,
@@ -256,7 +258,7 @@ export class AgentEventTracker {
       workspace: run.workspace,
       worktreePath: run.worktree.path,
       terminal: run.terminal,
-      hint: classifyAgentHint(event.state, event.mainAgent),
+      hint: nextHint,
       state: event.state,
       mainAgentState: event.mainAgent?.state ?? null,
       outcome: event.mainAgent?.outcome ?? null,
@@ -266,6 +268,7 @@ export class AgentEventTracker {
       title: event.title ?? null,
       workspaceRemoved: sameRun ? prev.workspaceRemoved : false,
       workspaceRemovedAt: sameRun ? prev.workspaceRemovedAt : null,
+      check: carryCheckOnStatus(prev, sameRun, nextHint),
       updatedAt: this.now()
     }
     return { kind: 'status', key, run, progress }
@@ -292,7 +295,7 @@ export class AgentEventTracker {
       this.forgetRun(key)
       if (sameRun && prev.workspaceRemoved) continue
       const progress: AgentProgress = sameRun
-        ? { ...prev, workspaceRemoved: true, workspaceRemovedAt: at, updatedAt: at }
+        ? { ...prev, check: prev.check ?? null, workspaceRemoved: true, workspaceRemovedAt: at, updatedAt: at }
         : {
             dir: run.dir,
             taskId: run.taskId,
@@ -311,6 +314,7 @@ export class AgentEventTracker {
             title: null,
             workspaceRemoved: true,
             workspaceRemovedAt: at,
+            check: null,
             updatedAt: at
           }
       updates.push({ kind: 'workspace-removed', key, run, progress })
@@ -361,17 +365,51 @@ function parseTrackedRun(raw: unknown): TrackedRun | null {
   const terminal = nonEmpty(raw.terminal)
   const wtPath = nonEmpty(raw.worktree.path)
   if (!dir || !taskId || !terminal || !wtPath) return null
+  const wtId = nonEmpty(raw.worktree.id)
   const tasks = Array.isArray(raw.tasks) ? raw.tasks.filter((t): t is string => typeof t === 'string' && t !== '') : []
   return {
     dir,
     taskId,
     agent: str(raw.agent) ?? '',
-    worktree: { path: wtPath },
+    worktree: wtId ? { path: wtPath, id: wtId } : { path: wtPath },
     workspace: str(raw.workspace) ?? taskId,
     terminal,
     tasks: tasks.length > 0 ? tasks : [taskId],
     startedAt: finiteNumber(raw.startedAt) ?? 0
   }
+}
+
+function parseHealthCheck(raw: unknown): AgentHealthCheck | null {
+  if (!isObject(raw)) return null
+  const checkedAt = finiteNumber(raw.checkedAt)
+  if (checkedAt === null) return null
+  return {
+    flag: oneOf(raw.flag, FLAGS),
+    reason: str(raw.reason),
+    flaggedAt: finiteNumber(raw.flaggedAt),
+    lastOutputAt: finiteNumber(raw.lastOutputAt),
+    checkedAt,
+    terminalConnected: typeof raw.terminalConnected === 'boolean' ? raw.terminalConnected : null,
+    worktreePresent: typeof raw.worktreePresent === 'boolean' ? raw.worktreePresent : null
+  }
+}
+
+/**
+ * Updates any carried `check` when a fresh (non-repeat) `agent.status.changed` arrives:
+ * - `stalled` clears immediately (the agent moved to a new state or turn);
+ * - `did-not-finish` clears when the agent resumes working or asks for input;
+ * - `dead` stays until a subsequent health check confirms the terminal and worktree are back.
+ */
+function carryCheckOnStatus(
+  prev: AgentProgress | undefined,
+  sameRun: boolean,
+  nextHint: AgentHint
+): AgentHealthCheck | null {
+  if (!sameRun || !prev?.check) return null
+  const flag = prev.check.flag
+  if (flag === 'stalled') return null
+  if (flag === 'did-not-finish' && (nextHint === 'working' || nextHint === 'needs-attention')) return null
+  return prev.check
 }
 
 function parseAgentProgress(raw: unknown): AgentProgress | null {
@@ -400,6 +438,7 @@ function parseAgentProgress(raw: unknown): AgentProgress | null {
     title: str(raw.title),
     workspaceRemoved: raw.workspaceRemoved === true,
     workspaceRemovedAt: finiteNumber(raw.workspaceRemovedAt),
+    check: parseHealthCheck(raw.check),
     updatedAt: finiteNumber(raw.updatedAt) ?? 0
   }
 }

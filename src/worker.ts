@@ -24,10 +24,26 @@ import {
   runStorageKey,
   worktreePathFromWorkspaceId,
   type AgentStatusEvent,
+  type TrackedRun,
   type WorkspaceRemovedEvent
 } from './agent-events.ts'
+import {
+  activeRunsForDoingTasks,
+  applyHealthCheck,
+  evaluateAgentHealth,
+  findRunWorktree,
+  HEALTH_CHECK_INTERVAL_MS,
+  resolveStaleTerminal,
+  STALL_THRESHOLD_MS,
+  terminalListProbeFromOrca,
+  terminalProbeFromOrca,
+  worktreeListProbeFromOrca,
+  type DoingTask,
+  type HealthCheckUpdate,
+  type TerminalProbe
+} from './agent-health.ts'
 import { findBinding, parseBindings, slugFromCanonicalKey, withBinding, type RepoKeys } from './bindings.ts'
-import { boardData, parseTaskDetail } from './board.ts'
+import { boardData, parseTask, parseTaskDetail } from './board.ts'
 import {
   dispatchInit,
   dispatchListAll,
@@ -90,13 +106,23 @@ import {
   sortWorkspaceEntries
 } from './workspaces.ts'
 
-export { PROGRESS_KEY }
+export { HEALTH_CHECK_INTERVAL_MS, PROGRESS_KEY, STALL_THRESHOLD_MS }
 
 /**
  * For tests only: the gh the Setup check runs. The plugin has no gh setting and finds `gh` on
  * PATH; worker tests point this at a stub before mounting the worker.
  */
 export const setupTesting = { ghBin: 'gh' }
+
+/**
+ * For tests only: overrides the periodic health-check interval, stall threshold and clock.
+ * Worker tests adjust these before mounting the worker and restore them afterwards.
+ */
+export const healthTesting = {
+  intervalMs: HEALTH_CHECK_INTERVAL_MS,
+  stallThresholdMs: STALL_THRESHOLD_MS,
+  now: (): number => Date.now()
+}
 
 type Config = { boards: string; dispatchPath: string; orcaPath: string }
 type Repo = RepoSummary & { canonicalKey: string | null }
@@ -137,6 +163,8 @@ const TERMINAL_HANDLE = /^term_[A-Za-z0-9-]{1,100}$/
 const REPO_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/
 /** Max concurrent local `git status --porcelain` probes when listing workspaces. */
 const WORKTREE_PROBE_CONCURRENCY = 6
+/** Max concurrent `orca terminal show` probes per periodic health check sweep. */
+const HEALTH_PROBE_CONCURRENCY = 4
 /** Per-worktree timeout for `git status --porcelain`. */
 const GIT_STATUS_TIMEOUT_MS = 10_000
 /** How many focused contexts the worker remembers the repo of, for `board.current` with `reuse`. */
@@ -178,13 +206,26 @@ export default function activate(orca: OrcaWorkerApi): void {
     },
     log: (m) => orca.log(m)
   })
-  const tracker = new AgentEventTracker()
+  const tracker = new AgentEventTracker({ now: () => healthTesting.now() })
+  /** Cached `doing` tasks per normalized board directory, keyed by `dispatch.json` stamp (ADR 0006). */
+  const doingByBoard = new Map<string, { stamp: string; doing: DoingTask[] }>()
   let eventQueue: Promise<void> = Promise.resolve()
+  let healthCheckInFlight = false
 
-  function enqueueEvent(task: () => Promise<void>): Promise<void> {
+  function enqueueEvent<T>(task: () => Promise<T>): Promise<T> {
     const next = eventQueue.then(task, task)
-    eventQueue = next.catch(() => {})
+    eventQueue = next.then(
+      () => {},
+      () => {}
+    )
     return next
+  }
+
+  function recordDoing(dir: string, stamp: string | null, doing: DoingTask[]): void {
+    const norm = normalizeWorktreePath(dir)
+    if (!norm) return
+    if (stamp) doingByBoard.set(norm, { stamp, doing })
+    else doingByBoard.delete(norm)
   }
 
   async function config(): Promise<Config> {
@@ -352,7 +393,13 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!status.ok) return status
     watchers.arm(dir, stamp)
     const repoPath = path.resolve(dir, list.value.board.repo_path)
-    return { ok: true, value: boardData({ dir, repoPath, list: list.value, status: status.value, stamp }) }
+    const data = boardData({ dir, repoPath, list: list.value, status: status.value, stamp })
+    recordDoing(
+      dir,
+      stamp,
+      data.tasks.filter((t) => t.state === 'doing').map((t) => ({ id: t.id, assignedTo: t.assignedTo }))
+    )
+    return { ok: true, value: data }
   }
 
   /**
@@ -363,6 +410,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const stamp = await boardStamp(dir)
     const status = await dispatchStatus({ bin: cfg.dispatchPath, cwd: dir, signal })
     if (!status.ok) return status
+    if (status.value.summary.states.doing === 0) recordDoing(dir, stamp, [])
     const repoPath = path.resolve(dir, status.value.board.repo_path)
     return {
       ok: true,
@@ -871,26 +919,289 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   /**
    * Matches `workspace.removed` to runs at that worktree path and ignores foreign workspaces
-   * (AG-01, ADR 0003). Never touches dispatch.json.
+   * (AG-01, ADR 0003). Returns matched run keys so the caller can run the immediate health check
+   * outside `eventQueue`. Never touches dispatch.json.
    */
-  async function onWorkspaceRemoved(event: WorkspaceRemovedEvent): Promise<void> {
+  async function onWorkspaceRemoved(event: WorkspaceRemovedEvent): Promise<string[]> {
     try {
       const runs = parseStoredRuns(await orca.storage.get(RUNS_KEY))
-      if (runs.length === 0) return
+      if (runs.length === 0) return []
       const rawEventPath = event.path || worktreePathFromWorkspaceId(event.workspaceId)
-      if (!rawEventPath) return
+      if (!rawEventPath) return []
       const normalize = await canonicalNormalizer([...runs.map((r) => r.worktree.path), rawEventPath])
       const stored = parseStoredProgress(await orca.storage.get(PROGRESS_KEY))
       const updates = tracker.onWorkspaceRemoved(event, runs, stored, normalize)
-      if (updates.length === 0) return
+      if (updates.length === 0) return []
       await saveProgress(stored, updates)
       for (const update of updates) {
         orca.log(`workspace removed for ${update.progress.taskId}: ${update.progress.worktreePath}`)
         orca.panels.post('agent.progress', json({ kind: update.kind, progress: update.progress }))
       }
+      return updates.map((u) => u.key)
     } catch (e) {
       orca.log(`workspace.removed failed: ${(e as Error).message}`)
+      return []
     }
+  }
+
+  /**
+   * Reads `doing` tasks for board `dir`, reusing the cached list when `dispatch.json`'s stamp has
+   * not changed (avoiding unnecessary `dispatch` locks, ADR 0006). Returns `[]` when no board
+   * exists, or `null` when a transient error (e.g. `busy`) prevented reading.
+   */
+  async function doingTasksForBoard(
+    dir: string,
+    cfg: Config,
+    { force = false, signal }: { force?: boolean; signal?: AbortSignal } = {}
+  ): Promise<DoingTask[] | null> {
+    const stamp = await boardStamp(dir)
+    const norm = normalizeWorktreePath(dir)
+    if (!stamp) {
+      doingByBoard.delete(norm)
+      return []
+    }
+    const cached = doingByBoard.get(norm)
+    if (!force && cached && cached.stamp === stamp) return cached.doing
+    const listed = await dispatchListAll({ bin: cfg.dispatchPath, cwd: dir, signal })
+    if (!listed.ok) {
+      if (listed.error.code === 'no_board' || listed.error.code === 'invalid_cwd') {
+        doingByBoard.delete(norm)
+        return []
+      }
+      return null
+    }
+    const doing: DoingTask[] = []
+    for (const raw of listed.value.tasks) {
+      const t = parseTask(raw)
+      if (t && t.state === 'doing') doing.push({ id: t.id, assignedTo: t.assignedTo })
+    }
+    recordDoing(dir, stamp, doing)
+    return doing
+  }
+
+  /**
+   * Periodic health check (AG-03, DO-08, ADR 0003): for each task in `doing` with a recorded
+   * terminal, reads `orca worktree list --json` and `orca terminal show --terminal <id> --json`,
+   * flags `dead`, `stalled` and `did-not-finish` in plugin storage, and posts `agent.progress`
+   * updates when a flag changes. Skips all Orca calls while no tasks are in `doing`. Never writes
+   * `dispatch.json`.
+   */
+  async function checkHealth({
+    dir: filterDir,
+    onlyKeys,
+    force = false,
+    signal
+  }: {
+    dir?: string
+    onlyKeys?: ReadonlySet<string>
+    force?: boolean
+    signal?: AbortSignal
+  } = {}): Promise<number> {
+    if (deactivated || signal?.aborted) return 0
+    try {
+      const storedRuns = parseStoredRuns(await orca.storage.get(RUNS_KEY))
+      if (storedRuns.length === 0) return 0
+      const wantDir = filterDir ? normalizeWorktreePath(filterDir) : null
+      const candidates = wantDir ? storedRuns.filter((r) => normalizeWorktreePath(r.dir) === wantDir) : storedRuns
+      if (candidates.length === 0) return 0
+
+      const byDir = new Map<string, { dir: string; runs: TrackedRun[] }>()
+      for (const run of candidates) {
+        const norm = normalizeWorktreePath(run.dir)
+        const group = byDir.get(norm)
+        if (group) group.runs.push(run)
+        else byDir.set(norm, { dir: run.dir, runs: [run] })
+      }
+
+      const cfg = await config()
+      const active: { key: string; run: TrackedRun }[] = []
+      for (const group of byDir.values()) {
+        if (onlyKeys && !group.runs.some((r) => onlyKeys.has(runStorageKey(r.dir, r.taskId)))) continue
+        if (deactivated || signal?.aborted) return 0
+        const doing = await doingTasksForBoard(group.dir, cfg, { force, signal })
+        if (!doing || doing.length === 0) continue
+        // Match against ALL runs on the board before filtering by `onlyKeys`, so removing an older
+        // superseded run's worktree cannot shadow a newer active run covering the same doing task.
+        for (const match of activeRunsForDoingTasks(group.dir, doing, group.runs)) {
+          if (onlyKeys && !onlyKeys.has(match.key)) continue
+          active.push({ key: match.key, run: match.run })
+        }
+      }
+      if (active.length === 0 || deactivated || signal?.aborted) return 0
+
+      const orcaBin = resolveOrcaBin(cfg.orcaPath)
+      const wtRaw = await runOrca<unknown>(['worktree', 'list'], { bin: orcaBin, timeoutMs: 15_000, signal })
+      if (deactivated || signal?.aborted) return 0
+      const worktrees = worktreeListProbeFromOrca(wtRaw)
+
+      const normalize = await canonicalNormalizer([
+        ...active.map((a) => a.run.worktree.path),
+        ...(worktrees.kind === 'ok' ? worktrees.worktrees.map((w) => w.path) : [])
+      ])
+      if (deactivated || signal?.aborted) return 0
+
+      // Terminal handles from other runs, so stale-handle re-attachment never steals another run's terminal.
+      const terminalProbes = new Map<string, { probe: TerminalProbe; reattached: string | null }>()
+      const queue = [...active]
+      const workers = Array.from({ length: Math.min(HEALTH_PROBE_CONCURRENCY, queue.length) }, async () => {
+        for (;;) {
+          if (deactivated || signal?.aborted) return
+          const item = queue.shift()
+          if (!item) return
+          const handle = item.run.terminal
+          let probe: TerminalProbe
+          if (!TERMINAL_HANDLE.test(handle)) {
+            probe = { kind: 'gone', code: 'invalid_handle', message: `Not a terminal handle: ${handle}` }
+          } else {
+            const out = await runOrca<unknown>(['terminal', 'show', '--terminal', handle], {
+              bin: orcaBin,
+              timeoutMs: 15_000,
+              signal
+            })
+            probe = terminalProbeFromOrca(out)
+          }
+          if (deactivated || signal?.aborted) return
+
+          // A stale/unknown handle does not prove the agent died (handles reset on Orca restarts/updates).
+          // While the worktree may still exist, look up a connected terminal in that worktree whose
+          // `agentIdentity` matches the run's agent and re-attach to its new handle.
+          let reattached: string | null = null
+          if (probe.kind === 'gone') {
+            const matchedWt = findRunWorktree(item.run, worktrees, normalize)
+            const worktreeGone =
+              worktrees.kind === 'ok' &&
+              matchedWt === null &&
+              !worktrees.truncated &&
+              !worktrees.omittedHostIds.includes('local')
+            if (!worktreeGone) {
+              const wtId = matchedWt?.id ?? item.run.worktree.id ?? null
+              const selector = wtId ? `id:${wtId}` : `path:${item.run.worktree.path}`
+              const listed = await runOrca<unknown>(['terminal', 'list', '--worktree', selector], {
+                bin: orcaBin,
+                timeoutMs: 15_000,
+                signal
+              })
+              if (deactivated || signal?.aborted) return
+              const listProbe = terminalListProbeFromOrca(listed)
+              const otherHandles = new Set(
+                storedRuns
+                  .filter((r) => runStorageKey(r.dir, r.taskId) !== item.key)
+                  .map((r) => r.terminal)
+              )
+              const resolved = resolveStaleTerminal(probe, listProbe, item.run, {
+                worktreeId: wtId,
+                excludeHandles: otherHandles,
+                normalize
+              })
+              if (resolved.reattached && TERMINAL_HANDLE.test(resolved.reattached)) {
+                probe = resolved.probe
+                reattached = resolved.reattached
+              } else if (resolved.reattached === null) {
+                probe = resolved.probe
+              }
+            }
+          }
+          terminalProbes.set(item.key, { probe, reattached })
+        }
+      })
+      await Promise.all(workers)
+      if (deactivated || signal?.aborted) return 0
+
+      await enqueueEvent(async () => {
+        if (deactivated) return
+        const rawRunsStored = await orca.storage.get(RUNS_KEY)
+        const rawRuns =
+          rawRunsStored && typeof rawRunsStored === 'object' && !Array.isArray(rawRunsStored)
+            ? { ...(rawRunsStored as Record<string, unknown>) }
+            : {}
+        const latestRuns = new Map<string, { rawKey: string; run: TrackedRun }>()
+        for (const [rawKey, entry] of Object.entries(rawRuns)) {
+          const parsed = parseStoredRuns({ one: entry })[0]
+          if (parsed) latestRuns.set(runStorageKey(parsed.dir, parsed.taskId), { rawKey, run: parsed })
+        }
+        const stored = parseStoredProgress(await orca.storage.get(PROGRESS_KEY))
+        const at = healthTesting.now()
+        const updates: HealthCheckUpdate[] = []
+        let runsDirty = false
+
+        for (const item of active) {
+          const latest = latestRuns.get(item.key)
+          if (!latest || latest.run.terminal !== item.run.terminal) continue
+          const probed = terminalProbes.get(item.key)
+          if (!probed) continue
+
+          const oldTerminal = latest.run.terminal
+          let effectiveRun = latest.run
+          const reattachedHandle =
+            probed.reattached && probed.reattached !== oldTerminal ? probed.reattached : null
+          if (reattachedHandle) {
+            effectiveRun = { ...latest.run, terminal: reattachedHandle }
+            const existingRaw = rawRuns[latest.rawKey]
+            if (existingRaw && typeof existingRaw === 'object' && !Array.isArray(existingRaw)) {
+              rawRuns[latest.rawKey] = json({ ...(existingRaw as Record<string, unknown>), terminal: reattachedHandle })
+              runsDirty = true
+            }
+            tracker.forgetRun(item.key)
+            orca.log(`agent ${effectiveRun.taskId} (${effectiveRun.agent}): re-attached terminal ${oldTerminal} -> ${reattachedHandle}`)
+          }
+
+          const prev = stored[item.key]
+          const evalProgress =
+            reattachedHandle && prev && prev.terminal === oldTerminal
+              ? { ...prev, terminal: reattachedHandle }
+              : (prev ?? null)
+          const nextCheck = evaluateAgentHealth({
+            run: effectiveRun,
+            progress: evalProgress,
+            terminal: probed.probe,
+            worktrees,
+            now: at,
+            stallThresholdMs: healthTesting.stallThresholdMs,
+            normalize
+          })
+          const update = applyHealthCheck(effectiveRun, prev, nextCheck, at, {
+            reattachedFrom: reattachedHandle ? oldTerminal : null
+          })
+          if (update) updates.push(update)
+        }
+
+        if (runsDirty) await orca.storage.set(RUNS_KEY, rawRuns as never)
+        if (updates.length === 0) return
+        await saveProgress(stored, updates)
+        for (const u of updates) {
+          if (u.nextFlag) {
+            orca.log(
+              `agent ${u.progress.taskId} (${u.progress.agent}): flagged ${u.nextFlag}${u.progress.check?.reason ? ` — ${u.progress.check.reason}` : ''}`
+            )
+          } else if (u.previousFlag) {
+            orca.log(`agent ${u.progress.taskId} (${u.progress.agent}): cleared ${u.previousFlag}`)
+          }
+          orca.panels.post('agent.progress', json({ kind: 'check', progress: u.progress }))
+        }
+      })
+
+      return active.length
+    } catch (e) {
+      orca.log(`agent health check failed: ${(e as Error).message}`)
+      return 0
+    }
+  }
+
+  async function handleAgentCheck(
+    input: { dir?: string; force?: boolean } | undefined,
+    signal?: AbortSignal
+  ): Promise<{ checked: number; progress: Record<string, AgentProgress> }> {
+    const rawDir = input?.dir
+    if (rawDir !== undefined) {
+      const dir = boardDir(rawDir)
+      if (!dir) return { checked: 0, progress: {} }
+      const checked = await checkHealth({ dir, force: input?.force === true, signal })
+      const { progress } = await readProgress(dir)
+      return { checked, progress }
+    }
+    const checked = await checkHealth({ force: input?.force === true, signal })
+    const { progress } = await readProgress()
+    return { checked, progress }
   }
 
   async function saveProgress(
@@ -976,6 +1287,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('task.run', async (input) => json(await runWithAgent(input)))
   orca.panels.handle('terminal.switch', async (input, { signal }) => json(await switchTerminal(input, signal)))
   orca.panels.handle('agent.progress', async (input) => json(await readProgress(input?.dir)))
+  orca.panels.handle('agent.check', async (input, { signal }) => json(await handleAgentCheck(input, signal)))
   orca.panels.handle('setup.check', async (input) => {
     const cfg = await config()
     const dir = boardDir(input?.dir)
@@ -986,7 +1298,12 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   const subscriptions: Disposable[] = [
     orca.events.on('agent.status.changed', (event) => enqueueEvent(() => onAgentStatus(event))),
-    orca.events.on('workspace.removed', (event) => enqueueEvent(() => onWorkspaceRemoved(event))),
+    orca.events.on('workspace.removed', async (event) => {
+      const matchedKeys = await enqueueEvent(() => onWorkspaceRemoved(event))
+      if (matchedKeys.length > 0 && !deactivated) {
+        await checkHealth({ onlyKeys: new Set(matchedKeys) })
+      }
+    }),
     orca.commands.register(OPEN_PANEL_COMMAND_ID, async (_args, { signal }) => {
       await openPanel(signal)
     }),
@@ -1006,6 +1323,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       repoCache = null
       pluginKeyCache = null
       resolved.clear()
+      doingByBoard.clear()
       setup.clear()
       harnesses.clear()
       orca.panels.post('board.changed', { reason: 'settings' })
@@ -1018,10 +1336,20 @@ export default function activate(orca: OrcaWorkerApi): void {
   }, STATUS_WATCH_INTERVAL_MS)
   unrefTimer(statusWatchTimer)
 
+  const healthCheckTimer = setInterval(() => {
+    if (deactivated || healthCheckInFlight) return
+    healthCheckInFlight = true
+    void checkHealth().finally(() => {
+      healthCheckInFlight = false
+    })
+  }, healthTesting.intervalMs)
+  unrefTimer(healthCheckTimer)
+
   cleanup = () => {
     deactivated = true
     clearBusyTimer()
     clearInterval(statusWatchTimer)
+    clearInterval(healthCheckTimer)
     for (const sub of subscriptions) sub.dispose()
     watchers.closeAll()
   }

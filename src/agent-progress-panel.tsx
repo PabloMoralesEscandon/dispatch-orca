@@ -5,7 +5,7 @@
 import { atom, Badge, Box, Button, KeyValue, plugin, read, RelativeTime, Row, set, Stack, Text } from 'orca'
 import { requestError } from './actions.ts'
 import { normalizeWorktreePath, parseStoredProgress, PROGRESS_KEY, runStorageKey } from './agent-events.ts'
-import { hintDisplay, mergeAgentProgress, terminalLinkTooltip } from './agent-progress.ts'
+import { flagDisplay, hintDisplay, mergeAgentProgress, progressBadge, terminalLinkTooltip } from './agent-progress.ts'
 import type { ActionError, AgentProgress, AgentProgressEvent } from './protocol.ts'
 
 /**
@@ -82,7 +82,7 @@ export async function openAgentTerminal(handle: string, onResult: (error: Action
   }
 }
 
-/** Board-row progress hint badge paired with a button linking to the agent's terminal. */
+/** Board-row progress hint or health-check flag badge paired with a terminal link button. */
 export function AgentHintBadge({
   taskId,
   progress,
@@ -92,27 +92,30 @@ export function AgentHintBadge({
   progress: AgentProgress
   onTerminalResult: (error: ActionError | null) => void
 }) {
-  const display = hintDisplay(progress)
+  const display = progressBadge(progress)
   if (!display) return null
   const busy = read(switchingTerminal) !== null
+  const terminalAlive = progress.check?.terminalConnected !== false
   return (
     <Row gap="xs" align="center">
       <Badge tone={display.tone}>{display.label}</Badge>
-      <Button
-        icon="terminal"
-        size="xs"
-        variant="ghost"
-        disabled={busy}
-        tooltip={terminalLinkTooltip(taskId, progress)}
-        onPress={() => openAgentTerminal(progress.terminal, onTerminalResult)}
-      >
-        Terminal
-      </Button>
+      {terminalAlive ? (
+        <Button
+          icon="terminal"
+          size="xs"
+          variant="ghost"
+          disabled={busy}
+          tooltip={terminalLinkTooltip(taskId, progress)}
+          onPress={() => openAgentTerminal(progress.terminal, onTerminalResult)}
+        >
+          Terminal
+        </Button>
+      ) : null}
     </Row>
   )
 }
 
-/** Inspector section for an active task's agent progress hint and terminal link. */
+/** Inspector section for an active task's agent progress hint, health-check flag and terminal link. */
 export function AgentProgressSection({
   taskId,
   progress,
@@ -122,10 +125,15 @@ export function AgentProgressSection({
   progress: AgentProgress
   onTerminalResult: (error: ActionError | null) => void
 }) {
-  const display = hintDisplay(progress)
+  const flag = flagDisplay(progress)
+  const hint = hintDisplay(progress)
+  const display = flag ?? hint
   if (!display && !progress.workspaceRemoved) return null
   const busy = read(switchingTerminal) !== null
+  const terminalAlive = progress.check?.terminalConnected !== false
   const since = progress.stateStartedAt ?? progress.receivedAt
+  const flaggedAt = typeof progress.check?.flaggedAt === 'number' && progress.check.flaggedAt > 0 ? progress.check.flaggedAt : null
+  const lastOutputAt = typeof progress.check?.lastOutputAt === 'number' && progress.check.lastOutputAt > 0 ? progress.check.lastOutputAt : null
   const removedAt = typeof progress.workspaceRemovedAt === 'number' && progress.workspaceRemovedAt > 0 ? progress.workspaceRemovedAt : null
   const borderTone =
     display?.tone === 'warning' || display?.tone === 'danger'
@@ -142,16 +150,18 @@ export function AgentProgressSection({
         <Stack gap="xs">
           <Row gap="xs" align="center" wrap>
             {display ? <Badge tone={display.tone}>{display.label}</Badge> : <Badge tone="warning">worktree removed</Badge>}
-            <Button
-              size="xs"
-              variant="outline"
-              icon="terminal"
-              disabled={busy}
-              tooltip={terminalLinkTooltip(taskId, progress)}
-              onPress={() => openAgentTerminal(progress.terminal, onTerminalResult)}
-            >
-              Open terminal
-            </Button>
+            {terminalAlive ? (
+              <Button
+                size="xs"
+                variant="outline"
+                icon="terminal"
+                disabled={busy}
+                tooltip={terminalLinkTooltip(taskId, progress)}
+                onPress={() => openAgentTerminal(progress.terminal, onTerminalResult)}
+              >
+                Open terminal
+              </Button>
+            ) : null}
           </Row>
           <Text size="sm">
             {display ? display.summary : 'No agent status was reported before the worktree was removed.'}
@@ -160,16 +170,26 @@ export function AgentProgressSection({
             items={[
               { label: 'Agent', value: progress.agent || 'unknown' },
               { label: 'Terminal', value: progress.terminal, code: true },
+              ...(flag && hint ? [{ label: 'Last state', value: hint.label }] : []),
               ...(progress.title ? [{ label: 'Pane', value: progress.title }] : []),
               ...(progress.tasks.length > 1 ? [{ label: 'Sequence', value: progress.tasks.join(' → ') }] : [])
             ]}
           />
-          {typeof since === 'number' && since > 0 ? (
+          {flag && flaggedAt !== null ? (
+            <Text size="xs" muted>
+              Flagged <RelativeTime at={flaggedAt} />
+            </Text>
+          ) : typeof since === 'number' && since > 0 ? (
             <Text size="xs" muted>
               Since <RelativeTime at={since} />
             </Text>
           ) : null}
-          {progress.workspaceRemoved && (display !== null || removedAt !== null) ? (
+          {lastOutputAt !== null ? (
+            <Text size="xs" muted>
+              Last output <RelativeTime at={lastOutputAt} />
+            </Text>
+          ) : null}
+          {progress.workspaceRemoved && (removedAt !== null || (display !== null && flag?.flag !== 'dead')) ? (
             <Text size="xs" tone="warning">
               {removedAt !== null ? (
                 <>

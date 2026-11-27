@@ -6,11 +6,12 @@ import * as panel from './panel'
 import * as workerMain from './worker.ts'
 import { PROGRESS_KEY, runStorageKey, type AgentStatusEvent } from './agent-events.ts'
 import { parseTaskDetail } from './board.ts'
+import { HEALTH_TERMINAL_SHOW, recordedTerminalShow } from './fixtures-agent-health.ts'
 import { LIST_RICH, SHOW_RICH, STATUS_RICH } from './fixtures-actions.ts'
 import { recordedReport } from './fixtures-setup-report.ts'
 import { LIST_MIXED, recordedBoard, STATUS_MIXED } from './fixtures.ts'
 import type { AgentProgress, AgentRun, BoardData, BoardView, TaskDetail, TerminalSwitchAnswer } from './protocol.ts'
-import { sandbox } from './test-stubs.ts'
+import { orcaTerminalShowAnswer, sandbox, worktreeRow, writeBoard } from './test-stubs.ts'
 import { RUNS_KEY } from './worker.ts'
 
 let view: TestPanel | undefined
@@ -570,5 +571,311 @@ test('storage updates from the worker clear stale live overlay entries so storag
   await view.settled()
   assert.ok(rowText('DO-01').includes('agent working Terminal'), 'storage.onDidChange cleared stale live overlay so worker storage took effect')
   assert.deepEqual(await box.dispatchCalls(), [])
+  await worker.deactivate()
+})
+
+test('board and inspector render dead, stalled and did-not-finish flags and include them in Attention', async () => {
+  const board = fourDoingBoard()
+  const switches: { handle: string }[] = []
+  const stored: Record<string, AgentProgress> = {
+    [runStorageKey(DIR, 'DE-01')]: makeProgress({
+      taskId: 'DE-01',
+      agent: 'claude',
+      terminal: 'term_dead-1',
+      hint: null,
+      state: null,
+      mainAgentState: null,
+      check: {
+        flag: 'dead',
+        reason: "claude's terminal was closed while this task is still doing.",
+        flaggedAt: 1_794_924_600_000,
+        lastOutputAt: 1_794_924_500_000,
+        checkedAt: 1_794_924_600_000,
+        terminalConnected: false,
+        worktreePresent: true
+      }
+    }),
+    [runStorageKey(DIR, 'DE-02')]: makeProgress({
+      taskId: 'DE-02',
+      agent: 'codex',
+      terminal: 'term_stall-2',
+      hint: 'working',
+      state: 'working',
+      check: {
+        flag: 'stalled',
+        reason: 'codex is still working with no new output for over 5 min.',
+        flaggedAt: 1_794_924_700_000,
+        lastOutputAt: 1_794_924_300_000,
+        checkedAt: 1_794_924_700_000,
+        terminalConnected: true,
+        worktreePresent: true
+      }
+    }),
+    [runStorageKey(DIR, 'DE-03')]: makeProgress({
+      taskId: 'DE-03',
+      agent: 'claude',
+      terminal: 'term_dnf-3',
+      hint: 'idle',
+      state: 'done',
+      mainAgentState: 'done',
+      check: {
+        flag: 'did-not-finish',
+        reason: 'claude is idle while this task is still doing.',
+        flaggedAt: 1_794_924_800_000,
+        lastOutputAt: 1_794_924_780_000,
+        checkedAt: 1_794_924_800_000,
+        terminalConnected: true,
+        worktreePresent: true
+      }
+    }),
+    [runStorageKey(DIR, 'DE-04')]: makeProgress({
+      taskId: 'DE-04',
+      agent: 'codex',
+      terminal: 'term_ok-4',
+      hint: 'working',
+      state: 'working',
+      check: null
+    })
+  }
+  const host = mockHost({
+    storage: { [PROGRESS_KEY]: stored as never },
+    requests: {
+      'board.current': () => bound(board),
+      'task.show': ({ id }) => ({
+        ok: true,
+        task: { ...RICH_DETAIL, id, state: 'doing', storedState: 'doing', assignedTo: id === 'DE-02' ? 'codex' : 'claude' },
+        stamp: 'stamp-1'
+      }),
+      'terminal.switch': (input) => {
+        switches.push(input)
+        return { ok: true }
+      }
+    }
+  })
+
+  view = await mount(panel, { host })
+  await view.emit('workspace.changed', ctx)
+
+  assert.ok(rowText('DE-01').includes('agent dead'), rowText('DE-01'))
+  assert.equal(rowTerminalButton('DE-01'), null, 'dead terminal hides the Terminal link button')
+  assert.ok(rowText('DE-02').includes('agent stalled Terminal'), rowText('DE-02'))
+  assert.ok(rowText('DE-03').includes('did not finish Terminal'), rowText('DE-03'))
+  assert.ok(rowText('DE-04').includes('agent working Terminal'), rowText('DE-04'))
+
+  assert.equal(view.find({ type: 'Badge', text: 'agent dead' })?.props.tone, 'danger')
+  assert.equal(view.find({ type: 'Badge', text: 'agent stalled' })?.props.tone, 'warning')
+  assert.equal(view.find({ type: 'Badge', text: 'did not finish' })?.props.tone, 'warning')
+
+  // Attention includes the 1 review task (DO-01) plus all 3 flagged tasks (DE-01, DE-02, DE-03), not healthy DE-04.
+  assert.ok(shows('Attention (4)'))
+  await view.select({ label: 'Show' }, 'attention')
+  assert.ok(rowBox('DE-01'))
+  assert.ok(rowBox('DE-02'))
+  assert.ok(rowBox('DE-03'))
+  assert.equal(rowBox('DE-04'), null)
+
+  // Live check update clears stalled on DE-02 -> drops back to working and leaves Attention.
+  await view.post('agent.progress', {
+    kind: 'check',
+    progress: makeProgress({
+      taskId: 'DE-02',
+      agent: 'codex',
+      terminal: 'term_stall-2',
+      hint: 'working',
+      state: 'working',
+      check: {
+        flag: null,
+        reason: null,
+        flaggedAt: null,
+        lastOutputAt: 1_794_924_900_000,
+        checkedAt: 1_794_924_910_000,
+        terminalConnected: true,
+        worktreePresent: true
+      },
+      updatedAt: 1_794_924_910_000
+    })
+  })
+  assert.ok(shows('Attention (3)'))
+  assert.equal(rowBox('DE-02'), null)
+
+  // Open inspector on flagged DE-03 (did not finish): shows flag badge, reason, last state, and Open terminal.
+  await view.press({ type: 'Link', text: 'Idle task' })
+  assert.ok(view.find({ type: 'Badge', text: 'did not finish' }))
+  assert.ok(shows('claude is idle while this task is still doing.'))
+  assert.ok(shows('agent idle'))
+  assert.ok(showsPart('Last output'))
+  await view.press({ type: 'Button', text: 'Open terminal' })
+  assert.deepEqual(switches, [{ handle: 'term_dnf-3' }])
+
+  // Back to board, open inspector on dead DE-01: shows danger badge, reason, and no Open terminal button.
+  await view.press({ type: 'Button', text: 'Back to board' })
+  await view.press({ type: 'Link', text: 'Working task' })
+  assert.ok(view.find({ type: 'Badge', text: 'agent dead' }))
+  assert.ok(shows("claude's terminal was closed while this task is still doing."))
+  assert.equal(view.find({ type: 'Button', text: 'Open terminal' }), null)
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.refusals, [])
+})
+
+test('worker health checks flow through shared plugin storage into the mounted panel and Attention filter', async () => {
+  const box = await sandbox()
+  const boardDir = await box.dir('board')
+  const repoDir = await box.dir('board', 'repo')
+  const wtPath = await box.dir('workspaces', 'repo', 'claude-DO-01')
+  const board = recordedBoard(LIST_MIXED, STATUS_MIXED, boardDir, 'stamp-1')
+  await writeBoard(boardDir, repoDir, { list: LIST_MIXED, status: STATUS_MIXED })
+  await box.orcaAnswers({ worktrees: [worktreeRow(REPO_ID, wtPath, 'claude-DO-01', 'claude-DO-01')] })
+  await orcaTerminalShowAnswer(
+    box,
+    'term_e2e-1',
+    recordedTerminalShow({ handle: 'term_e2e-1', worktreePath: wtPath, lastOutputAt: Date.now() - 1_000 })
+  )
+
+  const run: AgentRun = {
+    dir: boardDir,
+    taskId: 'DO-01',
+    agent: 'claude',
+    worktree: { id: `${REPO_ID}::${wtPath}`, path: wtPath, branch: 'claude-DO-01', name: 'claude-DO-01' },
+    workspace: 'DO-01',
+    externalId: `orca:${REPO_ID}::${wtPath}`,
+    terminal: 'term_e2e-1',
+    tasks: ['DO-01'],
+    reviewGate: null,
+    issueUrl: null,
+    prompt: { delivery: 'supported', outcome: 'turn_started', confirmed: true },
+    startedAt: Date.now() - 60_000
+  }
+  const host = mockHost({
+    settings: { boards: '', dispatchPath: box.dispatch, orcaPath: box.orca },
+    storage: { [RUNS_KEY]: { [runStorageKey(boardDir, 'DO-01')]: run } as never },
+    requests: {
+      'board.current': () => bound(board),
+      'setup.check': () => recordedReport()
+    }
+  })
+
+  const worker = await mountWorker(workerMain, { host })
+  view = await mount(panel, { host })
+  await view.emit('workspace.changed', ctx)
+
+  // Bare done -> agent idle (Attention stays at 3).
+  await worker.emit('agent.status.changed', {
+    workspaceId: `${REPO_ID}::${wtPath}`,
+    paneKey: 'pane-e2e',
+    terminalId: 'term_e2e-1',
+    state: 'done',
+    receivedAt: Date.now(),
+    mainAgent: { state: 'done', stateStartedAt: Date.now() - 500 }
+  })
+  await view.settled()
+  assert.ok(rowText('DO-01').includes('agent idle Terminal'))
+  assert.ok(shows('Attention (3)'))
+
+  // Health check sees DO-01 is still doing while idle -> flags did-not-finish and joins Attention (4).
+  await worker.request('agent.check', { dir: boardDir })
+  await view.settled()
+  assert.ok(rowText('DO-01').includes('did not finish Terminal'))
+  assert.ok(shows('Attention (4)'))
+
+  // Removing the worktree triggers an immediate dead check -> badge turns danger and hides Terminal button.
+  await box.orcaAnswers({ worktrees: [] })
+  await orcaTerminalShowAnswer(box, 'term_e2e-1', HEALTH_TERMINAL_SHOW.stale_handle)
+  await worker.emit('workspace.removed', {
+    workspaceId: `${REPO_ID}::${wtPath}`,
+    kind: 'worktree',
+    path: wtPath
+  })
+  await view.settled()
+  assert.ok(rowText('DO-01').includes('agent dead'))
+  assert.equal(rowTerminalButton('DO-01'), null)
+  assert.ok(shows('Attention (4)'))
+
+  // Read-only Dispatch calls only (never mutated dispatch.json).
+  for (const call of await box.dispatchCalls()) {
+    assert.ok((call.split(' | ')[1] ?? '').startsWith('list '), `unexpected dispatch call: ${call}`)
+  }
+  assert.deepEqual(worker.refusals, [])
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.refusals, [])
+  await worker.deactivate()
+})
+
+test('re-attaching a stale handle updates the mounted panel Terminal link without flagging dead', async () => {
+  const box = await sandbox()
+  const boardDir = await box.dir('board')
+  const repoDir = await box.dir('board', 'repo')
+  const wtPath = await box.dir('workspaces', 'repo', 'claude-DO-01')
+  const board = recordedBoard(LIST_MIXED, STATUS_MIXED, boardDir, 'stamp-1')
+  await writeBoard(boardDir, repoDir, { list: LIST_MIXED, status: STATUS_MIXED })
+  await box.orcaAnswers({
+    worktrees: [worktreeRow(REPO_ID, wtPath, 'claude-DO-01', 'claude-DO-01')],
+    terminals: [
+      {
+        handle: 'term_reissued-2',
+        worktreeId: `${REPO_ID}::${wtPath}`,
+        worktreePath: wtPath,
+        title: 'Claude Code',
+        connected: true,
+        writable: true,
+        orphaned: false,
+        agentIdentity: 'claude',
+        lastOutputAt: Date.now() - 1_000
+      }
+    ]
+  })
+  await orcaTerminalShowAnswer(box, 'term_stale-1', HEALTH_TERMINAL_SHOW.stale_handle)
+
+  const run: AgentRun = {
+    dir: boardDir,
+    taskId: 'DO-01',
+    agent: 'claude',
+    worktree: { id: `${REPO_ID}::${wtPath}`, path: wtPath, branch: 'claude-DO-01', name: 'claude-DO-01' },
+    workspace: 'DO-01',
+    externalId: `orca:${REPO_ID}::${wtPath}`,
+    terminal: 'term_stale-1',
+    tasks: ['DO-01'],
+    reviewGate: null,
+    issueUrl: null,
+    prompt: { delivery: 'supported', outcome: 'turn_started', confirmed: true },
+    startedAt: Date.now() - 60_000
+  }
+  const switches: { handle: string }[] = []
+  const host = mockHost({
+    settings: { boards: '', dispatchPath: box.dispatch, orcaPath: box.orca },
+    storage: { [RUNS_KEY]: { [runStorageKey(boardDir, 'DO-01')]: run } as never },
+    requests: {
+      'board.current': () => bound(board),
+      'setup.check': () => recordedReport(),
+      'terminal.switch': (input) => {
+        switches.push(input)
+        return { ok: true }
+      }
+    }
+  })
+
+  const worker = await mountWorker(workerMain, { host })
+  view = await mount(panel, { host })
+  await view.emit('workspace.changed', ctx)
+
+  await worker.emit('agent.status.changed', {
+    workspaceId: `${REPO_ID}::${wtPath}`,
+    paneKey: 'pane-1',
+    terminalId: 'term_stale-1',
+    state: 'working',
+    receivedAt: Date.now(),
+    mainAgent: { state: 'working', stateStartedAt: Date.now() - 1_000 }
+  })
+  await view.settled()
+  assert.ok(rowText('DO-01').includes('agent working Terminal'))
+
+  // Health check hits terminal_handle_stale, finds term_reissued-2 in the worktree, and updates the panel link.
+  await worker.request('agent.check', { dir: boardDir })
+  await view.settled()
+  assert.ok(rowText('DO-01').includes('agent working Terminal'), 're-attached agent stays working, not dead')
+  assert.ok(shows('Attention (3)'), 're-attached healthy agent does not enter Attention')
+  await view.press(rowTerminalButton('DO-01')!)
+  assert.deepEqual(switches, [{ handle: 'term_reissued-2' }], 'Terminal button uses the new re-attached handle')
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.refusals, [])
   await worker.deactivate()
 })
