@@ -799,3 +799,83 @@ test('worker health checks flow through shared plugin storage into the mounted p
   assert.deepEqual(view.refusals, [])
   await worker.deactivate()
 })
+
+test('re-attaching a stale handle updates the mounted panel Terminal link without flagging dead', async () => {
+  const box = await sandbox()
+  const boardDir = await box.dir('board')
+  const repoDir = await box.dir('board', 'repo')
+  const wtPath = await box.dir('workspaces', 'repo', 'claude-DO-01')
+  const board = recordedBoard(LIST_MIXED, STATUS_MIXED, boardDir, 'stamp-1')
+  await writeBoard(boardDir, repoDir, { list: LIST_MIXED, status: STATUS_MIXED })
+  await box.orcaAnswers({
+    worktrees: [worktreeRow(REPO_ID, wtPath, 'claude-DO-01', 'claude-DO-01')],
+    terminals: [
+      {
+        handle: 'term_reissued-2',
+        worktreeId: `${REPO_ID}::${wtPath}`,
+        worktreePath: wtPath,
+        title: 'Claude Code',
+        connected: true,
+        writable: true,
+        orphaned: false,
+        agentIdentity: 'claude',
+        lastOutputAt: Date.now() - 1_000
+      }
+    ]
+  })
+  await orcaTerminalShowAnswer(box, 'term_stale-1', HEALTH_TERMINAL_SHOW.stale_handle)
+
+  const run: AgentRun = {
+    dir: boardDir,
+    taskId: 'DO-01',
+    agent: 'claude',
+    worktree: { id: `${REPO_ID}::${wtPath}`, path: wtPath, branch: 'claude-DO-01', name: 'claude-DO-01' },
+    workspace: 'DO-01',
+    externalId: `orca:${REPO_ID}::${wtPath}`,
+    terminal: 'term_stale-1',
+    tasks: ['DO-01'],
+    reviewGate: null,
+    issueUrl: null,
+    prompt: { delivery: 'supported', outcome: 'turn_started', confirmed: true },
+    startedAt: Date.now() - 60_000
+  }
+  const switches: { handle: string }[] = []
+  const host = mockHost({
+    settings: { boards: '', dispatchPath: box.dispatch, orcaPath: box.orca },
+    storage: { [RUNS_KEY]: { [runStorageKey(boardDir, 'DO-01')]: run } as never },
+    requests: {
+      'board.current': () => bound(board),
+      'setup.check': () => recordedReport(),
+      'terminal.switch': (input) => {
+        switches.push(input)
+        return { ok: true }
+      }
+    }
+  })
+
+  const worker = await mountWorker(workerMain, { host })
+  view = await mount(panel, { host })
+  await view.emit('workspace.changed', ctx)
+
+  await worker.emit('agent.status.changed', {
+    workspaceId: `${REPO_ID}::${wtPath}`,
+    paneKey: 'pane-1',
+    terminalId: 'term_stale-1',
+    state: 'working',
+    receivedAt: Date.now(),
+    mainAgent: { state: 'working', stateStartedAt: Date.now() - 1_000 }
+  })
+  await view.settled()
+  assert.ok(rowText('DO-01').includes('agent working Terminal'))
+
+  // Health check hits terminal_handle_stale, finds term_reissued-2 in the worktree, and updates the panel link.
+  await worker.request('agent.check', { dir: boardDir })
+  await view.settled()
+  assert.ok(rowText('DO-01').includes('agent working Terminal'), 're-attached agent stays working, not dead')
+  assert.ok(shows('Attention (3)'), 're-attached healthy agent does not enter Attention')
+  await view.press(rowTerminalButton('DO-01')!)
+  assert.deepEqual(switches, [{ handle: 'term_reissued-2' }], 'Terminal button uses the new re-attached handle')
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.refusals, [])
+  await worker.deactivate()
+})

@@ -500,10 +500,286 @@ test('periodic timer checks doing tasks automatically, follows sequences, and st
     await until(async () => (await box.dispatchCalls()).length > dispatchBeforeDone),
     'periodic timer checked the updated board'
   )
-  // Wait a couple of intervals: stamp is now cached with 0 doing tasks, so neither dispatch nor orca runs again.
+  // Cached empty doing list avoids repeat dispatch calls.
   await new Promise((r) => setTimeout(r, 350))
   assert.equal((await box.orcaCalls()).length, orcaBeforeDone, 'periodic timer skipped orca once no task was doing')
   assert.equal((await box.dispatchCalls()).length, dispatchBeforeDone + 1, 'cached empty doing list avoids repeat dispatch calls')
   assertReadOnlyDispatch(await box.dispatchCalls())
   await workerAfterDone.deactivate()
+})
+
+test('stale terminal handle re-attaches to a live agent terminal in the same worktree instead of flagging dead', async () => {
+  const box = await sandbox()
+  const dir = await box.dir('board')
+  const repo = await box.dir('board', 'repo')
+  const wtAlive = await box.dir('workspaces', 'repo', 'claude-DE-01')
+  const wtStalled = await box.dir('workspaces', 'repo', 'codex-DE-02')
+  const wtNoProgress = await box.dir('workspaces', 'repo', 'claude-DE-03')
+
+  await writeBoard(dir, repo, {
+    list: makeListDoc(repo, [
+      { id: 'DE-01', state: 'doing', assignedTo: 'claude' },
+      { id: 'DE-02', state: 'doing', assignedTo: 'codex' },
+      { id: 'DE-03', state: 'doing', assignedTo: 'claude' }
+    ])
+  })
+
+  // All 3 worktrees still exist, and Orca has live reissued terminal handles for each agent.
+  await box.orcaAnswers({
+    worktrees: [
+      worktreeRow(HEALTH_REPO_ID, wtAlive, 'claude-DE-01', 'claude-DE-01'),
+      worktreeRow(HEALTH_REPO_ID, wtStalled, 'codex-DE-02', 'codex-DE-02'),
+      worktreeRow(HEALTH_REPO_ID, wtNoProgress, 'claude-DE-03', 'claude-DE-03')
+    ],
+    terminals: [
+      // Plain shell + wrong agent in wtAlive alongside the live reissued claude terminal.
+      {
+        handle: 'term_shell-noise',
+        worktreeId: `${HEALTH_REPO_ID}::${wtAlive}`,
+        worktreePath: wtAlive,
+        title: 'Terminal 1',
+        connected: true,
+        writable: true,
+        orphaned: false,
+        lastOutputAt: BASE_TIME - 100
+      },
+      {
+        handle: 'term_wrong-agent',
+        worktreeId: `${HEALTH_REPO_ID}::${wtAlive}`,
+        worktreePath: wtAlive,
+        title: 'Codex',
+        connected: true,
+        writable: true,
+        orphaned: false,
+        agentIdentity: 'codex',
+        lastOutputAt: BASE_TIME - 100
+      },
+      {
+        handle: 'term_reattached-1',
+        worktreeId: `${HEALTH_REPO_ID}::${wtAlive}`,
+        worktreePath: wtAlive,
+        title: 'Claude Code',
+        connected: true,
+        writable: true,
+        orphaned: false,
+        agentIdentity: 'claude',
+        lastOutputAt: BASE_TIME - 2_000
+      },
+      // Live codex terminal in wtStalled, but silent past STALL_THRESHOLD_MS -> re-attach & flag stalled (not dead).
+      {
+        handle: 'term_reattached-2',
+        worktreeId: `${HEALTH_REPO_ID}::${wtStalled}`,
+        worktreePath: wtStalled,
+        title: 'Codex',
+        connected: true,
+        writable: true,
+        orphaned: false,
+        agentIdentity: 'codex',
+        lastOutputAt: BASE_TIME - STALL_THRESHOLD_MS - 15_000
+      },
+      // Live claude terminal in wtNoProgress (run with no prior progress entry).
+      {
+        handle: 'term_reattached-3',
+        worktreeId: `${HEALTH_REPO_ID}::${wtNoProgress}`,
+        worktreePath: wtNoProgress,
+        title: 'Claude Code',
+        connected: true,
+        writable: true,
+        orphaned: false,
+        agentIdentity: 'claude',
+        lastOutputAt: BASE_TIME - 1_000
+      }
+    ]
+  })
+
+  // Old handles return all three gone-handle error codes (`terminal_handle_stale`, `terminal_not_found`, `tab_not_found`).
+  await orcaTerminalShowAnswer(box, 'term_stale-1', HEALTH_TERMINAL_SHOW.stale_handle)
+  await orcaTerminalShowAnswer(box, 'term_stale-2', HEALTH_TERMINAL_SHOW.terminal_not_found)
+  await orcaTerminalShowAnswer(box, 'term_stale-3', HEALTH_TERMINAL_SHOW.tab_not_found)
+
+  healthTesting.now = () => BASE_TIME
+  const r1 = makeRun(dir, 'DE-01', wtAlive, { terminal: 'term_stale-1', agent: 'claude', issueUrl: 'https://github.com/acme/repo/issues/8' })
+  const r2 = makeRun(dir, 'DE-02', wtStalled, { terminal: 'term_stale-2', agent: 'codex' })
+  const r3 = makeRun(dir, 'DE-03', wtNoProgress, { terminal: 'term_stale-3', agent: 'claude' })
+
+  const host = mockHost({
+    settings: { boards: '', dispatchPath: box.dispatch, orcaPath: box.orca },
+    storage: {
+      [RUNS_KEY]: {
+        [runStorageKey(dir, 'DE-01')]: r1,
+        [runStorageKey(dir, 'DE-02')]: r2,
+        [runStorageKey(dir, 'DE-03')]: r3
+      } as never
+    }
+  })
+  const worker = await mountWorker(main, { host })
+
+  // Seed prior working status on DE-01 and DE-02 (DE-03 has no prior progress).
+  await worker.emit('agent.status.changed', {
+    workspaceId: `${HEALTH_REPO_ID}::${wtAlive}`,
+    paneKey: 'pane-1',
+    terminalId: 'term_stale-1',
+    state: 'working',
+    receivedAt: BASE_TIME - 30_000,
+    mainAgent: { state: 'working', stateStartedAt: BASE_TIME - 30_000 }
+  })
+  await worker.emit('agent.status.changed', {
+    workspaceId: `${HEALTH_REPO_ID}::${wtStalled}`,
+    paneKey: 'pane-2',
+    terminalId: 'term_stale-2',
+    state: 'working',
+    receivedAt: BASE_TIME - STALL_THRESHOLD_MS - 30_000,
+    mainAgent: { state: 'working', stateStartedAt: BASE_TIME - STALL_THRESHOLD_MS - 30_000 }
+  })
+
+  const out = (await worker.request('agent.check', { dir })) as { checked: number; progress: Record<string, AgentProgress> }
+  assert.equal(out.checked, 3)
+
+  // DE-01: re-attached to term_reattached-1, NOT dead, handle updated on both progress and stored run (preserving other run fields).
+  const p1 = out.progress[runStorageKey(dir, 'DE-01')]
+  assert.equal(p1?.terminal, 'term_reattached-1')
+  assert.equal(p1?.check?.flag, null)
+  assert.equal(p1?.check?.terminalConnected, true)
+  assert.equal(p1?.hint, 'working')
+
+  // DE-02: re-attached to term_reattached-2 and evaluated as ok -> stalled (NOT dead!).
+  const p2 = out.progress[runStorageKey(dir, 'DE-02')]
+  assert.equal(p2?.terminal, 'term_reattached-2')
+  assert.equal(p2?.check?.flag, 'stalled')
+  assert.equal(p2?.check?.terminalConnected, true)
+
+  // DE-03: no prior progress and healthy after re-attach -> not flagged dead, run updated in RUNS_KEY.
+  assert.equal(out.progress[runStorageKey(dir, 'DE-03')], undefined)
+
+  const storedRunsAfter = host.data().storage[RUNS_KEY] as Record<string, AgentRun>
+  assert.equal(storedRunsAfter[runStorageKey(dir, 'DE-01')]?.terminal, 'term_reattached-1')
+  assert.equal(storedRunsAfter[runStorageKey(dir, 'DE-01')]?.issueUrl, 'https://github.com/acme/repo/issues/8', 'preserves all AgentRun fields')
+  assert.equal(storedRunsAfter[runStorageKey(dir, 'DE-02')]?.terminal, 'term_reattached-2')
+  assert.equal(storedRunsAfter[runStorageKey(dir, 'DE-03')]?.terminal, 'term_reattached-3')
+
+  // Verified `orca terminal list --worktree id:<wtId> --json` was queried for each stale handle.
+  const firstCalls = await box.orcaCalls()
+  assert.ok(firstCalls.includes(`terminal list --worktree id:${HEALTH_REPO_ID}::${wtAlive} --json`))
+  assert.ok(firstCalls.includes(`terminal list --worktree id:${HEALTH_REPO_ID}::${wtStalled} --json`))
+  assert.ok(firstCalls.includes(`terminal list --worktree id:${HEALTH_REPO_ID}::${wtNoProgress} --json`))
+
+  // Next check probes the NEW handles directly without needing `terminal list` again.
+  await orcaTerminalShowAnswer(
+    box,
+    'term_reattached-1',
+    recordedTerminalShow({ handle: 'term_reattached-1', worktreePath: wtAlive, lastOutputAt: BASE_TIME + 5_000 })
+  )
+  await orcaTerminalShowAnswer(
+    box,
+    'term_reattached-2',
+    recordedTerminalShow({ handle: 'term_reattached-2', worktreePath: wtStalled, agentIdentity: 'codex', lastOutputAt: BASE_TIME + 5_000 })
+  )
+  await orcaTerminalShowAnswer(
+    box,
+    'term_reattached-3',
+    recordedTerminalShow({ handle: 'term_reattached-3', worktreePath: wtNoProgress, lastOutputAt: BASE_TIME + 5_000 })
+  )
+  const callsBeforeSecond = (await box.orcaCalls()).length
+  healthTesting.now = () => BASE_TIME + 10_000
+  await worker.request('agent.check', { dir })
+  const secondCalls = (await box.orcaCalls()).slice(callsBeforeSecond)
+  assert.ok(secondCalls.includes('terminal show --terminal term_reattached-1 --json'))
+  assert.ok(secondCalls.includes('terminal show --terminal term_reattached-2 --json'))
+  assert.ok(secondCalls.includes('terminal show --terminal term_reattached-3 --json'))
+  assert.equal(secondCalls.some((c) => c.startsWith('terminal list ')), false, 'later checks use the stored re-attached handles directly')
+
+  // Subsequent `agent.status.changed` events for the new handle match the run cleanly.
+  await worker.emit('agent.status.changed', {
+    workspaceId: `${HEALTH_REPO_ID}::${wtAlive}`,
+    paneKey: 'pane-new-1',
+    terminalId: 'term_reattached-1',
+    state: 'waiting',
+    receivedAt: BASE_TIME + 15_000,
+    mainAgent: { state: 'waiting', stateStartedAt: BASE_TIME + 15_000 }
+  })
+  const afterEvent = (await worker.request('agent.progress', { dir })) as { progress: Record<string, AgentProgress> }
+  assert.equal(afterEvent.progress[runStorageKey(dir, 'DE-01')]?.hint, 'needs-attention')
+  assert.equal(afterEvent.progress[runStorageKey(dir, 'DE-01')]?.terminal, 'term_reattached-1')
+
+  assertReadOnlyDispatch(await box.dispatchCalls())
+  assert.deepEqual(worker.refusals, [])
+  await worker.deactivate()
+})
+
+test('stale terminal handle flags dead when no connected matching agent terminal exists in the worktree', async () => {
+  const box = await sandbox()
+  const dir = await box.dir('board')
+  const repo = await box.dir('board', 'repo')
+  const wt = await box.dir('workspaces', 'repo', 'claude-DE-01')
+
+  await writeBoard(dir, repo, {
+    list: makeListDoc(repo, [{ id: 'DE-01', state: 'doing', assignedTo: 'claude' }])
+  })
+  // Worktree is still present, but only contains a plain shell, a different agent, and a disconnected claude terminal.
+  await box.orcaAnswers({
+    worktrees: [worktreeRow(HEALTH_REPO_ID, wt, 'claude-DE-01', 'claude-DE-01')],
+    terminals: [
+      {
+        handle: 'term_shell-only',
+        worktreeId: `${HEALTH_REPO_ID}::${wt}`,
+        worktreePath: wt,
+        title: 'Terminal 1',
+        connected: true,
+        writable: true,
+        orphaned: false,
+        lastOutputAt: null
+      },
+      {
+        handle: 'term_codex-other',
+        worktreeId: `${HEALTH_REPO_ID}::${wt}`,
+        worktreePath: wt,
+        title: 'Codex',
+        connected: true,
+        writable: true,
+        orphaned: false,
+        agentIdentity: 'codex',
+        lastOutputAt: BASE_TIME - 1_000
+      },
+      {
+        handle: 'term_claude-disconnected',
+        worktreeId: `${HEALTH_REPO_ID}::${wt}`,
+        worktreePath: wt,
+        title: 'Claude Code',
+        connected: false,
+        writable: false,
+        orphaned: true,
+        agentIdentity: 'claude',
+        lastOutputAt: BASE_TIME - 5_000
+      }
+    ]
+  })
+  await orcaTerminalShowAnswer(box, 'term_stale-gone', HEALTH_TERMINAL_SHOW.stale_handle)
+
+  healthTesting.now = () => BASE_TIME
+  const run = makeRun(dir, 'DE-01', wt, { terminal: 'term_stale-gone', agent: 'claude' })
+  const host = mockHost({
+    settings: { boards: '', dispatchPath: box.dispatch, orcaPath: box.orca },
+    storage: { [RUNS_KEY]: { [runStorageKey(dir, 'DE-01')]: run } as never }
+  })
+  const worker = await mountWorker(main, { host })
+
+  const out = (await worker.request('agent.check', { dir })) as { checked: number; progress: Record<string, AgentProgress> }
+  assert.equal(out.checked, 1)
+  const p = out.progress[runStorageKey(dir, 'DE-01')]
+  assert.equal(p?.check?.flag, 'dead')
+  assert.equal(p?.check?.terminalConnected, false)
+  assert.equal(p?.check?.worktreePresent, true)
+  assert.equal(p?.terminal, 'term_stale-gone')
+
+  const storedRun = (host.data().storage[RUNS_KEY] as Record<string, AgentRun>)[runStorageKey(dir, 'DE-01')]
+  assert.equal(storedRun?.terminal, 'term_stale-gone', 'failed re-attachment leaves stored run handle unchanged')
+
+  const calls = await box.orcaCalls()
+  assert.deepEqual(calls, [
+    'worktree list --json',
+    'terminal show --terminal term_stale-gone --json',
+    `terminal list --worktree id:${HEALTH_REPO_ID}::${wt} --json`
+  ])
+  assertReadOnlyDispatch(await box.dispatchCalls())
+  await worker.deactivate()
 })

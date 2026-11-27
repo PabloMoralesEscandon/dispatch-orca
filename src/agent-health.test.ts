@@ -7,15 +7,19 @@ import {
   activeRunsForDoingTasks,
   applyHealthCheck,
   evaluateAgentHealth,
+  findReattachedTerminal,
   formatStallThreshold,
+  parseTerminalListOutput,
   parseTerminalShowOutput,
   parseWorktreeListOutput,
+  resolveStaleTerminal,
   STALL_THRESHOLD_MS,
   type WorktreeListProbe
 } from './agent-health.ts'
 import {
   HEALTH_REPO_ID,
   HEALTH_TERMINAL_SHOW,
+  recordedTerminalList,
   recordedTerminalShow,
   recordedWorktreeList
 } from './fixtures-agent-health.ts'
@@ -430,4 +434,72 @@ test('formatStallThreshold formats seconds, minutes and hours cleanly', () => {
   assert.equal(formatStallThreshold(90_000), '1 min 30 s')
   assert.equal(formatStallThreshold(60 * 60_000), '1 hr')
   assert.equal(formatStallThreshold(90 * 60_000), '1 hr 30 min')
+})
+
+test('resolveStaleTerminal re-attaches to a connected matching agent terminal in the worktree and flags dead only when none exists', () => {
+  const run = makeRun({ agent: 'claude', terminal: 'term_stale-1' })
+  const goneProbe = parseTerminalShowOutput(HEALTH_TERMINAL_SHOW.stale_handle.stdout)
+  assert.equal(goneProbe.kind, 'gone')
+  if (goneProbe.kind !== 'gone') return
+
+  // Live claude terminal alongside a plain shell, a codex terminal, a disconnected claude terminal, and another worktree's claude terminal.
+  const listWithMatch = parseTerminalListOutput(
+    recordedTerminalList([
+      { handle: 'term_shell-1', worktreePath: WT_PATH, agentIdentity: null, lastOutputAt: LIVE_OUTPUT_AT + 10_000 },
+      { handle: 'term_codex-2', worktreePath: WT_PATH, agentIdentity: 'codex', lastOutputAt: LIVE_OUTPUT_AT + 10_000 },
+      { handle: 'term_dead-3', worktreePath: WT_PATH, agentIdentity: 'claude', connected: false, lastOutputAt: LIVE_OUTPUT_AT + 10_000 },
+      { handle: 'term_otherwt-4', worktreePath: '/work/workspaces/repo/other', agentIdentity: 'claude', lastOutputAt: LIVE_OUTPUT_AT + 10_000 },
+      { handle: 'term_claude-old', worktreePath: WT_PATH, agentIdentity: 'claude', lastOutputAt: LIVE_OUTPUT_AT - 5_000 },
+      { handle: 'term_claude-new', worktreePath: WT_PATH, agentIdentity: 'Claude', lastOutputAt: LIVE_OUTPUT_AT + 2_000 }
+    ])
+  )
+  assert.equal(listWithMatch.kind, 'ok')
+  const reattached = resolveStaleTerminal(goneProbe, listWithMatch, run)
+  assert.equal(reattached.reattached, 'term_claude-new', 'picks connected matching agent with newest lastOutputAt')
+  assert.equal(reattached.probe.kind, 'ok')
+  if (reattached.probe.kind === 'ok') {
+    assert.equal(reattached.probe.terminal.handle, 'term_claude-new')
+    assert.equal(reattached.probe.terminal.connected, true)
+  }
+
+  // Excluded handle (claimed by another run) is skipped in favour of the next matching terminal.
+  if (listWithMatch.kind === 'ok') {
+    const fallback = findReattachedTerminal(listWithMatch.terminals, run, { excludeHandles: new Set(['term_claude-new']) })
+    assert.equal(fallback?.handle, 'term_claude-old')
+  }
+
+  // No matching connected agent terminal -> stays gone (dead).
+  const listNoMatch = parseTerminalListOutput(
+    recordedTerminalList([
+      { handle: 'term_shell-1', worktreePath: WT_PATH, agentIdentity: null },
+      { handle: 'term_codex-2', worktreePath: WT_PATH, agentIdentity: 'codex' },
+      { handle: 'term_closed-3', worktreePath: WT_PATH, agentIdentity: 'claude', connected: false, exitCause: { kind: 'operator_close' } }
+    ])
+  )
+  const stillDead = resolveStaleTerminal(goneProbe, listNoMatch, run)
+  assert.equal(stillDead.reattached, null)
+  assert.equal(stillDead.probe.kind, 'gone')
+
+  // Truncated / omitted / transient terminal list error -> inconclusive (`error`), never falsely dead.
+  const truncatedList = parseTerminalListOutput(recordedTerminalList([], { truncated: true }))
+  assert.equal(resolveStaleTerminal(goneProbe, truncatedList, run).probe.kind, 'error')
+
+  const transientList = parseTerminalListOutput(HEALTH_TERMINAL_SHOW.transient_error.stdout)
+  assert.equal(resolveStaleTerminal(goneProbe, transientList, run).probe.kind, 'error')
+
+  // applyHealthCheck emits an update when a terminal handle re-attached even if flag stays null.
+  const prev = makeProgress({ terminal: 'term_stale-1', hint: 'working', check: null })
+  const reattachedRun = { ...run, terminal: 'term_claude-new' }
+  const healthyCheck = evaluateAgentHealth({
+    run: reattachedRun,
+    progress: { ...prev, terminal: 'term_claude-new' },
+    terminal: reattached.probe,
+    worktrees: worktreesPresent(),
+    now: LIVE_OUTPUT_AT + 5_000
+  })
+  assert.equal(healthyCheck?.flag, null)
+  const update = applyHealthCheck(reattachedRun, prev, healthyCheck, LIVE_OUTPUT_AT + 5_000, { reattachedFrom: 'term_stale-1' })
+  assert.ok(update, 're-attached terminal emits progress update even when healthy')
+  assert.equal(update?.progress.terminal, 'term_claude-new')
+  assert.equal(update?.progress.check?.flag, null)
 })

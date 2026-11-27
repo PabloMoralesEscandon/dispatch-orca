@@ -120,6 +120,48 @@ export const HEALTH_TERMINAL_SHOW: Record<string, RecordedRun> = {
     stderr: ''
   },
 
+  /** Unknown terminal error (`error.code: "terminal_not_found"`). */
+  terminal_not_found: {
+    argv: ['terminal', 'show', '--terminal', 'term_00000000-0000-0000-0000-000000000001', '--json'],
+    code: 1,
+    stdout:
+      JSON.stringify(
+        {
+          id: '20c932c1-8d42-4179-b00e-2995ec54152f',
+          ok: false,
+          error: {
+            code: 'terminal_not_found',
+            message: 'terminal_not_found'
+          },
+          _meta: { runtimeId: '710a0e65-06d4-4d0b-aea2-ae9d93fe4e00' }
+        },
+        null,
+        2
+      ) + '\n',
+    stderr: ''
+  },
+
+  /** Missing tab error (`error.code: "tab_not_found"`). */
+  tab_not_found: {
+    argv: ['terminal', 'show', '--terminal', 'term_00000000-0000-0000-0000-000000000002', '--json'],
+    code: 1,
+    stdout:
+      JSON.stringify(
+        {
+          id: '20c932c1-8d42-4179-b00e-2995ec541530',
+          ok: false,
+          error: {
+            code: 'tab_not_found',
+            message: 'tab_not_found'
+          },
+          _meta: { runtimeId: '710a0e65-06d4-4d0b-aea2-ae9d93fe4e00' }
+        },
+        null,
+        2
+      ) + '\n',
+    stderr: ''
+  },
+
   /** Transient runtime error (should NOT falsely flag a terminal as dead). */
   transient_error: {
     argv: ['terminal', 'show', '--terminal', 'term_8a5375e4-ec10-4165-b31a-1415fb0c09c7', '--json'],
@@ -197,6 +239,63 @@ export function recordedTerminalShow(overrides: {
       ) + '\n',
     stderr: ''
   }
+}
+
+/** Recorded `orca terminal list --worktree id:<wtId> --json` envelope from Orca 1.4.278. */
+export function recordedTerminalList(
+  terminals: {
+    handle: string
+    worktreePath: string
+    worktreeId?: string
+    connected?: boolean
+    orphaned?: boolean
+    lastOutputAt?: number | null
+    title?: string | null
+    agentIdentity?: string | null
+    exitCause?: { kind: string } | null
+  }[],
+  extra: { truncated?: boolean; omittedHostIds?: string[] } = {}
+): string {
+  return JSON.stringify(
+    {
+      id: '14118da0-6911-4675-a69b-dfe7a9658005',
+      ok: true,
+      result: {
+        terminals: terminals.map((t) => {
+          const connected = t.connected ?? true
+          const orphaned = t.orphaned ?? !connected
+          const worktreeId = t.worktreeId ?? `${HEALTH_REPO_ID}::${t.worktreePath}`
+          return {
+            handle: t.handle,
+            ptyId: `${worktreeId}@@abcd1234`,
+            incarnationId: '726c4d79-cb72-45b9-9d0e-756f2667d2ea',
+            orphaned,
+            worktreeId,
+            worktreePath: t.worktreePath,
+            branch: '',
+            tabId: 'a7f6e329-2db9-40d3-a98e-ef6c9d306d33',
+            leafId: '49e145bd-8434-4ee4-8a4b-2e99357b608d',
+            title: t.title === undefined ? 'Terminal 1' : t.title,
+            connected,
+            writable: connected,
+            lastOutputAt: t.lastOutputAt === undefined ? 1_795_762_646_053 : t.lastOutputAt,
+            preview: '',
+            executionHostId: 'local',
+            ...(t.agentIdentity !== undefined && t.agentIdentity !== null ? { agentIdentity: t.agentIdentity } : {}),
+            ...(t.exitCause ? { exitCause: t.exitCause } : {})
+          }
+        }),
+        hostScope: {
+          hostIds: ['local'],
+          omittedHostIds: extra.omittedHostIds ?? []
+        },
+        totalCount: terminals.length,
+        truncated: extra.truncated ?? false
+      }
+    },
+    null,
+    2
+  )
 }
 
 /** Recorded `orca worktree list --json` envelopes from Orca 1.4.256. */

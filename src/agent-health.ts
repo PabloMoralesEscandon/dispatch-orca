@@ -42,6 +42,12 @@ export type WorktreeListProbe =
   | { kind: 'ok'; worktrees: OrcaWorktree[]; truncated: boolean; omittedHostIds: string[] }
   | { kind: 'error'; code: string; message: string }
 
+/** Normalized result of probing `orca terminal list --worktree ... --json` after a gone-handle error. */
+export type TerminalListProbe =
+  | { kind: 'ok'; terminals: TerminalShowInfo[]; truncated: boolean; omittedHostIds: string[] }
+  | { kind: 'gone'; code: string; message: string }
+  | { kind: 'error'; code: string; message: string }
+
 /** Minimal shape of a `doing` task from Dispatch needed to match tracked runs. */
 export type DoingTask = { id: string; assignedTo: string | null }
 
@@ -91,25 +97,164 @@ export function isTerminalGoneError(orcaCode: string | undefined, message: strin
   return false
 }
 
-/** Parses `result` (the `result` field of `orca terminal show --json`) into `TerminalShowInfo`. */
-export function parseTerminalShowResult(result: unknown): TerminalShowInfo | null {
-  if (!isObject(result) || !isObject(result.terminal)) return null
-  const t = result.terminal
-  const handle = nonEmpty(t.handle)
-  if (!handle || typeof t.connected !== 'boolean') return null
-  const exitCause = isObject(t.exitCause) ? { kind: nonEmpty(t.exitCause.kind) } : null
+/** Parses one terminal record from `orca terminal show` or `orca terminal list`. */
+export function parseTerminalRecord(raw: unknown): TerminalShowInfo | null {
+  if (!isObject(raw)) return null
+  const handle = nonEmpty(raw.handle)
+  if (!handle || typeof raw.connected !== 'boolean') return null
+  const exitCause = isObject(raw.exitCause) ? { kind: nonEmpty(raw.exitCause.kind) } : null
   return {
     handle,
-    connected: t.connected,
-    writable: t.writable === true,
-    orphaned: t.orphaned === true,
-    lastOutputAt: positiveNumber(t.lastOutputAt),
-    title: str(t.title),
-    worktreeId: nonEmpty(t.worktreeId),
-    worktreePath: nonEmpty(t.worktreePath),
-    agentIdentity: nonEmpty(t.agentIdentity),
+    connected: raw.connected,
+    writable: raw.writable === true,
+    orphaned: raw.orphaned === true,
+    lastOutputAt: positiveNumber(raw.lastOutputAt),
+    title: str(raw.title),
+    worktreeId: nonEmpty(raw.worktreeId),
+    worktreePath: nonEmpty(raw.worktreePath),
+    agentIdentity: nonEmpty(raw.agentIdentity),
     exitCause
   }
+}
+
+/** Parses `result` (the `result` field of `orca terminal show --json`) into `TerminalShowInfo`. */
+export function parseTerminalShowResult(result: unknown): TerminalShowInfo | null {
+  if (!isObject(result)) return null
+  return parseTerminalRecord(result.terminal)
+}
+
+/** Turns a `runOrca(['terminal', 'list', '--worktree', ...])` outcome into a `TerminalListProbe`. */
+export function terminalListProbeFromOrca(res: CliProbeResult): TerminalListProbe {
+  if (!res.ok) {
+    const code = res.error.orcaCode ?? res.error.code
+    if (isTerminalGoneError(res.error.orcaCode, res.error.message)) {
+      return { kind: 'gone', code, message: res.error.message }
+    }
+    return { kind: 'error', code, message: res.error.message }
+  }
+  if (!isObject(res.value) || !Array.isArray(res.value.terminals)) {
+    return { kind: 'error', code: 'bad_output', message: 'orca terminal list printed no terminals array.' }
+  }
+  const terminals = res.value.terminals.map(parseTerminalRecord).filter((t): t is TerminalShowInfo => t !== null)
+  const hostScope = isObject(res.value.hostScope) ? res.value.hostScope : null
+  const omittedHostIds = Array.isArray(hostScope?.omittedHostIds)
+    ? hostScope.omittedHostIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+    : []
+  return {
+    kind: 'ok',
+    terminals,
+    truncated: res.value.truncated === true,
+    omittedHostIds
+  }
+}
+
+/** Parses raw recorded `orca terminal list --json` stdout into a `TerminalListProbe`. */
+export function parseTerminalListOutput(stdout: string): TerminalListProbe {
+  let doc: unknown
+  try {
+    doc = JSON.parse(stdout)
+  } catch {
+    return { kind: 'error', code: 'bad_output', message: 'orca terminal list did not print JSON.' }
+  }
+  if (!isObject(doc)) return { kind: 'error', code: 'bad_output', message: 'orca terminal list printed invalid JSON.' }
+  if (doc.ok === true) return terminalListProbeFromOrca({ ok: true, value: doc.result })
+  const err = isObject(doc.error) ? doc.error : {}
+  const orcaCode = nonEmpty(err.code) ?? undefined
+  const message = nonEmpty(err.message) ?? 'orca terminal list failed.'
+  return terminalListProbeFromOrca({ ok: false, error: { code: 'orca_failed', message, orcaCode } })
+}
+
+/**
+ * Finds a live connected terminal in `run`'s worktree whose `agentIdentity` matches `run.agent`,
+ * used to re-attach after a stale/unknown handle error (for example after an Orca restart).
+ * Prefers the terminal with the newest `lastOutputAt` when several match.
+ */
+export function findReattachedTerminal(
+  terminals: readonly TerminalShowInfo[],
+  run: Pick<TrackedRun, 'agent' | 'worktree'>,
+  {
+    worktreeId,
+    excludeHandles,
+    normalize = normalizeWorktreePath
+  }: {
+    worktreeId?: string | null
+    excludeHandles?: ReadonlySet<string>
+    normalize?: PathNormalizer
+  } = {}
+): TerminalShowInfo | null {
+  const wantAgent = run.agent.trim().toLowerCase()
+  if (!wantAgent) return null
+  const wantPath = normalize(run.worktree.path)
+  const wantWtId = worktreeId ?? run.worktree.id ?? null
+
+  let best: TerminalShowInfo | null = null
+  for (const t of terminals) {
+    if (!t.connected || t.orphaned || t.exitCause !== null) continue
+    if (!t.agentIdentity || t.agentIdentity.trim().toLowerCase() !== wantAgent) continue
+    if (excludeHandles?.has(t.handle)) continue
+    if (t.worktreePath !== null || t.worktreeId !== null) {
+      const pathMatches = t.worktreePath !== null && normalize(t.worktreePath) === wantPath
+      const idMatches = wantWtId !== null && t.worktreeId === wantWtId
+      if (!pathMatches && !idMatches) continue
+    }
+    if (!best || (t.lastOutputAt ?? -1) > (best.lastOutputAt ?? -1)) best = t
+  }
+  return best
+}
+
+/**
+ * Resolves a gone-handle `terminal show` probe using the worktree's `orca terminal list` fallback:
+ * - If a connected terminal with matching `agentIdentity` is found, returns `{ probe: ok, reattached }`.
+ * - If `terminal list` was truncated, omitted `local`, or failed transiently, returns `{ probe: error }`
+ *   so we do not falsely flag `dead`.
+ * - Otherwise (confirmed no matching agent terminal, or `selector_not_found`), keeps the `gone` probe.
+ */
+export function resolveStaleTerminal(
+  goneProbe: Extract<TerminalProbe, { kind: 'gone' }>,
+  listProbe: TerminalListProbe,
+  run: Pick<TrackedRun, 'agent' | 'worktree'>,
+  options: {
+    worktreeId?: string | null
+    excludeHandles?: ReadonlySet<string>
+    normalize?: PathNormalizer
+  } = {}
+): { probe: TerminalProbe; reattached: string | null } {
+  if (listProbe.kind === 'error') {
+    return { probe: { kind: 'error', code: listProbe.code, message: listProbe.message }, reattached: null }
+  }
+  if (listProbe.kind === 'gone') {
+    return { probe: { kind: 'gone', code: listProbe.code, message: listProbe.message }, reattached: null }
+  }
+  const found = findReattachedTerminal(listProbe.terminals, run, options)
+  if (found) {
+    return { probe: { kind: 'ok', terminal: found }, reattached: found.handle }
+  }
+  if (listProbe.truncated || listProbe.omittedHostIds.includes('local')) {
+    return {
+      probe: { kind: 'error', code: 'incomplete_terminal_list', message: 'orca terminal list was incomplete.' },
+      reattached: null
+    }
+  }
+  return { probe: goneProbe, reattached: null }
+}
+
+/**
+ * Finds the matching Orca worktree row for `run` inside a successful `orca worktree list`, or null.
+ * Exposed so the worker can get the live `<repoId>::<path>` id for `orca terminal list --worktree`.
+ */
+export function findRunWorktree(
+  run: Pick<TrackedRun, 'worktree'>,
+  worktrees: WorktreeListProbe,
+  normalize: PathNormalizer = normalizeWorktreePath
+): OrcaWorktree | null {
+  if (worktrees.kind !== 'ok') return null
+  const runPath = normalize(run.worktree.path)
+  const runWtId = run.worktree.id
+  return (
+    worktrees.worktrees.find(
+      (wt) => (runWtId !== undefined && wt.id === runWtId) || normalize(wt.path) === runPath
+    ) ?? null
+  )
 }
 
 /** Turns a `runOrca(['terminal', 'show', ...])` outcome into a `TerminalProbe`. */
@@ -329,19 +474,22 @@ export function evaluateAgentHealth({
 
 /**
  * Merges a health check result into a run's `AgentProgress` record.
- * Returns an update ONLY when the flag or its reason actually changed (avoiding redundant storage
- * writes and panel posts on steady-state checks), or `null` when nothing changed or the check was
- * inconclusive.
+ * Returns an update ONLY when the flag, its reason, or the tracked terminal handle changed
+ * (avoiding redundant storage writes and panel posts on steady-state checks), or `null` when
+ * nothing changed or the check was inconclusive.
  */
 export function applyHealthCheck(
   run: TrackedRun,
   prev: AgentProgress | undefined,
   nextCheck: AgentHealthCheck | null,
-  now: number
+  now: number,
+  { reattachedFrom }: { reattachedFrom?: string | null } = {}
 ): HealthCheckUpdate | null {
   if (!nextCheck) return null
   const key = runStorageKey(run.dir, run.taskId)
-  const samePrev = prev !== undefined && prev.terminal === run.terminal ? prev : null
+  const matchTerminal = reattachedFrom ?? run.terminal
+  const samePrev = prev !== undefined && (prev.terminal === run.terminal || prev.terminal === matchTerminal) ? prev : null
+  const terminalChanged = samePrev !== null && samePrev.terminal !== run.terminal
   const prevCheck = samePrev?.check ?? null
   const previousFlag = prevCheck?.flag ?? null
   const nextFlag = nextCheck.flag
@@ -350,13 +498,14 @@ export function applyHealthCheck(
   if (!samePrev && nextFlag === null) return null
 
   const changed =
+    terminalChanged ||
     previousFlag !== nextFlag ||
     (prevCheck?.reason ?? null) !== nextCheck.reason ||
     (nextFlag !== null && prevCheck?.terminalConnected !== nextCheck.terminalConnected)
   if (!changed) return null
 
   const progress: AgentProgress = samePrev
-    ? { ...samePrev, check: nextCheck, updatedAt: now }
+    ? { ...samePrev, terminal: run.terminal, check: nextCheck, updatedAt: now }
     : {
         dir: run.dir,
         taskId: run.taskId,
@@ -401,12 +550,7 @@ function resolveWorktreePresence(
 ): boolean | null {
   const removedByEvent = progress !== null && progress.terminal === run.terminal && progress.workspaceRemoved
   if (worktrees.kind === 'ok') {
-    const runPath = normalize(run.worktree.path)
-    const runWtId = run.worktree.id
-    const found = worktrees.worktrees.some(
-      (wt) => (runWtId && wt.id === runWtId) || normalize(wt.path) === runPath
-    )
-    if (found) return true
+    if (findRunWorktree(run, worktrees, normalize)) return true
     if (!worktrees.truncated && !worktrees.omittedHostIds.includes('local')) return false
     return removedByEvent ? false : null
   }

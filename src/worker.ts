@@ -30,8 +30,11 @@ import {
   activeRunsForDoingTasks,
   applyHealthCheck,
   evaluateAgentHealth,
+  findRunWorktree,
   HEALTH_CHECK_INTERVAL_MS,
+  resolveStaleTerminal,
   STALL_THRESHOLD_MS,
+  terminalListProbeFromOrca,
   terminalProbeFromOrca,
   worktreeListProbeFromOrca,
   type DoingTask,
@@ -1027,7 +1030,14 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (deactivated || signal?.aborted) return 0
       const worktrees = worktreeListProbeFromOrca(wtRaw)
 
-      const terminalProbes = new Map<string, TerminalProbe>()
+      const normalize = await canonicalNormalizer([
+        ...active.map((a) => a.run.worktree.path),
+        ...(worktrees.kind === 'ok' ? worktrees.worktrees.map((w) => w.path) : [])
+      ])
+      if (deactivated || signal?.aborted) return 0
+
+      // Terminal handles from other runs, so stale-handle re-attachment never steals another run's terminal.
+      const terminalProbes = new Map<string, { probe: TerminalProbe; reattached: string | null }>()
       const queue = [...active]
       const workers = Array.from({ length: Math.min(HEALTH_PROBE_CONCURRENCY, queue.length) }, async () => {
         for (;;) {
@@ -1035,54 +1045,123 @@ export default function activate(orca: OrcaWorkerApi): void {
           const item = queue.shift()
           if (!item) return
           const handle = item.run.terminal
+          let probe: TerminalProbe
           if (!TERMINAL_HANDLE.test(handle)) {
-            terminalProbes.set(item.key, { kind: 'gone', code: 'invalid_handle', message: `Not a terminal handle: ${handle}` })
-            continue
+            probe = { kind: 'gone', code: 'invalid_handle', message: `Not a terminal handle: ${handle}` }
+          } else {
+            const out = await runOrca<unknown>(['terminal', 'show', '--terminal', handle], {
+              bin: orcaBin,
+              timeoutMs: 15_000,
+              signal
+            })
+            probe = terminalProbeFromOrca(out)
           }
-          const out = await runOrca<unknown>(['terminal', 'show', '--terminal', handle], {
-            bin: orcaBin,
-            timeoutMs: 15_000,
-            signal
-          })
-          terminalProbes.set(item.key, terminalProbeFromOrca(out))
+          if (deactivated || signal?.aborted) return
+
+          // A stale/unknown handle does not prove the agent died (handles reset on Orca restarts/updates).
+          // While the worktree may still exist, look up a connected terminal in that worktree whose
+          // `agentIdentity` matches the run's agent and re-attach to its new handle.
+          let reattached: string | null = null
+          if (probe.kind === 'gone') {
+            const matchedWt = findRunWorktree(item.run, worktrees, normalize)
+            const worktreeGone =
+              worktrees.kind === 'ok' &&
+              matchedWt === null &&
+              !worktrees.truncated &&
+              !worktrees.omittedHostIds.includes('local')
+            if (!worktreeGone) {
+              const wtId = matchedWt?.id ?? item.run.worktree.id ?? null
+              const selector = wtId ? `id:${wtId}` : `path:${item.run.worktree.path}`
+              const listed = await runOrca<unknown>(['terminal', 'list', '--worktree', selector], {
+                bin: orcaBin,
+                timeoutMs: 15_000,
+                signal
+              })
+              if (deactivated || signal?.aborted) return
+              const listProbe = terminalListProbeFromOrca(listed)
+              const otherHandles = new Set(
+                storedRuns
+                  .filter((r) => runStorageKey(r.dir, r.taskId) !== item.key)
+                  .map((r) => r.terminal)
+              )
+              const resolved = resolveStaleTerminal(probe, listProbe, item.run, {
+                worktreeId: wtId,
+                excludeHandles: otherHandles,
+                normalize
+              })
+              if (resolved.reattached && TERMINAL_HANDLE.test(resolved.reattached)) {
+                probe = resolved.probe
+                reattached = resolved.reattached
+              } else if (resolved.reattached === null) {
+                probe = resolved.probe
+              }
+            }
+          }
+          terminalProbes.set(item.key, { probe, reattached })
         }
       })
       await Promise.all(workers)
       if (deactivated || signal?.aborted) return 0
 
-      const normalize = await canonicalNormalizer([
-        ...active.map((a) => a.run.worktree.path),
-        ...(worktrees.kind === 'ok' ? worktrees.worktrees.map((w) => w.path) : [])
-      ])
-      if (deactivated || signal?.aborted) return 0
-
       await enqueueEvent(async () => {
         if (deactivated) return
-        const latestRuns = new Map<string, TrackedRun>()
-        for (const r of parseStoredRuns(await orca.storage.get(RUNS_KEY))) {
-          latestRuns.set(runStorageKey(r.dir, r.taskId), r)
+        const rawRunsStored = await orca.storage.get(RUNS_KEY)
+        const rawRuns =
+          rawRunsStored && typeof rawRunsStored === 'object' && !Array.isArray(rawRunsStored)
+            ? { ...(rawRunsStored as Record<string, unknown>) }
+            : {}
+        const latestRuns = new Map<string, { rawKey: string; run: TrackedRun }>()
+        for (const [rawKey, entry] of Object.entries(rawRuns)) {
+          const parsed = parseStoredRuns({ one: entry })[0]
+          if (parsed) latestRuns.set(runStorageKey(parsed.dir, parsed.taskId), { rawKey, run: parsed })
         }
         const stored = parseStoredProgress(await orca.storage.get(PROGRESS_KEY))
         const at = healthTesting.now()
         const updates: HealthCheckUpdate[] = []
+        let runsDirty = false
+
         for (const item of active) {
-          const currentRun = latestRuns.get(item.key)
-          if (!currentRun || currentRun.terminal !== item.run.terminal) continue
-          const terminal = terminalProbes.get(item.key)
-          if (!terminal) continue
+          const latest = latestRuns.get(item.key)
+          if (!latest || latest.run.terminal !== item.run.terminal) continue
+          const probed = terminalProbes.get(item.key)
+          if (!probed) continue
+
+          const oldTerminal = latest.run.terminal
+          let effectiveRun = latest.run
+          const reattachedHandle =
+            probed.reattached && probed.reattached !== oldTerminal ? probed.reattached : null
+          if (reattachedHandle) {
+            effectiveRun = { ...latest.run, terminal: reattachedHandle }
+            const existingRaw = rawRuns[latest.rawKey]
+            if (existingRaw && typeof existingRaw === 'object' && !Array.isArray(existingRaw)) {
+              rawRuns[latest.rawKey] = json({ ...(existingRaw as Record<string, unknown>), terminal: reattachedHandle })
+              runsDirty = true
+            }
+            tracker.forgetRun(item.key)
+            orca.log(`agent ${effectiveRun.taskId} (${effectiveRun.agent}): re-attached terminal ${oldTerminal} -> ${reattachedHandle}`)
+          }
+
           const prev = stored[item.key]
+          const evalProgress =
+            reattachedHandle && prev && prev.terminal === oldTerminal
+              ? { ...prev, terminal: reattachedHandle }
+              : (prev ?? null)
           const nextCheck = evaluateAgentHealth({
-            run: currentRun,
-            progress: prev ?? null,
-            terminal,
+            run: effectiveRun,
+            progress: evalProgress,
+            terminal: probed.probe,
             worktrees,
             now: at,
             stallThresholdMs: healthTesting.stallThresholdMs,
             normalize
           })
-          const update = applyHealthCheck(currentRun, prev, nextCheck, at)
+          const update = applyHealthCheck(effectiveRun, prev, nextCheck, at, {
+            reattachedFrom: reattachedHandle ? oldTerminal : null
+          })
           if (update) updates.push(update)
         }
+
+        if (runsDirty) await orca.storage.set(RUNS_KEY, rawRuns as never)
         if (updates.length === 0) return
         await saveProgress(stored, updates)
         for (const u of updates) {
@@ -1090,8 +1169,8 @@ export default function activate(orca: OrcaWorkerApi): void {
             orca.log(
               `agent ${u.progress.taskId} (${u.progress.agent}): flagged ${u.nextFlag}${u.progress.check?.reason ? ` — ${u.progress.check.reason}` : ''}`
             )
-          } else {
-            orca.log(`agent ${u.progress.taskId} (${u.progress.agent}): cleared ${u.previousFlag ?? 'flag'}`)
+          } else if (u.previousFlag) {
+            orca.log(`agent ${u.progress.taskId} (${u.progress.agent}): cleared ${u.previousFlag}`)
           }
           orca.panels.post('agent.progress', json({ kind: 'check', progress: u.progress }))
         }
