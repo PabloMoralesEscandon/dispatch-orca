@@ -3,7 +3,7 @@
   "id": "dispatch-orca",
   "name": "Dispatch Orca",
   "version": "0.1.0",
-  "description": "Dispatch task boards in an Orca sidebar panel, backed by the dispatch CLI.",
+  "description": "Dispatch task boards in an Orca sidebar panel and a main-area board editor, backed by the dispatch CLI.",
   "engines": {
     "orca": ">=1.4.248"
   },
@@ -18,6 +18,18 @@
         "icon": "blocks",
         "entry": "src/panel.tsx",
         "ui": "components"
+      }
+    ],
+    "customEditors": [
+      {
+        "id": "board",
+        "title": "Dispatch board",
+        "extensions": [
+          ".dispatch"
+        ],
+        "entry": "src/editor/index.html",
+        "priority": "default",
+        "frame": "isolated"
       }
     ],
     "commands": [
@@ -42,7 +54,7 @@
       {
         "id": "counts",
         "icon": "blocks",
-        "tooltip": "Dispatch — click to open panel",
+        "tooltip": "Dispatch \u2014 click to open panel",
         "command": "open-panel"
       }
     ],

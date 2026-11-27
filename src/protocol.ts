@@ -552,8 +552,11 @@ export type BoardView =
       state: 'bound'
       repo: RepoSummary
       board: BoardData
-      /** `setting`: a line in Boards; `detected`: dispatch.json found next to the repo. */
-      source: 'setting' | 'detected'
+      /**
+       * `setting`: a line in Boards; `detected`: dispatch.json found next to the repo; `file`: a
+       * board file (`.dispatch`, `board.open`) names a directory no Boards line binds this repo to.
+       */
+      source: 'setting' | 'detected' | 'file'
       /** Set when the board records a different repo than this one. */
       mismatch: string | null
       problems: string[]
@@ -583,6 +586,11 @@ declare module 'orca' {
      * and a stamp unlike the one in the last `BoardData` means a change was missed.
      */
     'board.watch': { input: { dir: string }; output: { stamp: string | null } }
+    /**
+     * The board in `dir`, as a board file (`.dispatch`) names it: read like a bound board, its repo
+     * found by the path dispatch.json records. Never creates or binds anything.
+     */
+    'board.open': { input: { dir: string }; output: BoardView }
     /** Runs `dispatch init <repo path>` in `dir`, binds it in Boards and answers the new view. */
     'board.create': { input: { repoId: string; dir: string }; output: BoardView }
     /** Runs one action on the board in `dir` and answers its result and the fresh board. */

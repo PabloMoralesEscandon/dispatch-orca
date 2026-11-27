@@ -16,6 +16,7 @@ edited once accepted; a later record supersedes an earlier one and both say so.
 | [0009](0009-issue-links.md) | GitHub issue per task: linked through Dispatch, opened from a press, passed to the worktree | Accepted | 2026-11-17 |
 | [0010](0010-run-with-agent.md) | Run with agent: one synchronous request that launches or rolls back | Accepted | 2026-11-17 |
 | [0011](0011-ci.md) | CI: the orca CLI from Orca's Linux .deb, and tests that cannot reach a real dispatch or orca | Accepted | 2026-11-17 |
+| [0012](0012-board-editor.md) | The board in the main area: a `.dispatch` board file and a custom editor drawn by a DOM stand-in for `orca` | Accepted | 2026-11-27 |
 
 Evidence for these decisions: [`docs/spike-worker.md`](../spike-worker.md) (DO-02, issue #2).
 

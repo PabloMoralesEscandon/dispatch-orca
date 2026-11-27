@@ -207,6 +207,24 @@ A repo with no board gets a **Create board** form that runs `dispatch init <repo
 directory you choose and binds it. Data comes from `dispatch list all --json` and
 `dispatch status --json` ([ADR 0007](docs/adr/0007-board-view.md)).
 
+**The board in the main area** ([ADR 0012](docs/adr/0012-board-editor.md)): a file with the
+`.dispatch` extension opens in Orca's editor tab as the **Dispatch board** editor, with the same
+board, filters, inspector, actions, Workspaces tab and Setup as the sidebar, and room to read them.
+The file only names the board's workflow directory (absolute, or starting with `~`):
+
+```json
+{
+  "board": "~/orca/dispatch-board"
+}
+```
+
+The editor reads the board through the worker (`board.open`) and changes it only through Dispatch
+commands, so an action in either surface shows in the other. It never writes `dispatch.json`; the
+only file it writes is the `.dispatch` file, and only its `board` key, when the file names no
+directory or one that cannot be opened. A board whose repo no Boards line binds to that directory
+still opens, marked **Not bound**. Creating the file and opening it from the panel comes with MV-03;
+until then, create it by hand anywhere and open it in Orca.
+
 Settings (Orca → Settings → Dispatch Orca):
 
 | Setting | Default | |
@@ -226,6 +244,10 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/panel.tsx` | The components panel: follows the focused workspace; the no-repo and Create board states. |
 | `src/board-view.tsx` | A bound board as every surface draws it: counts, filters, groups, task rows, the inspector in place, the Workspaces tab, and the error view. |
 | `src/board-session.tsx` | The board a surface shows and how it stays current: re-reads on `board.changed`, the watch re-arm, action answers. Each surface sets how it asks for its board. |
+| `src/editor/index.html`, `src/editor/main.tsx` | The board editor for `.dispatch` files: the board file's directory → `board.open`, the board-file states, drawn by the shared board modules. |
+| `src/editor/runtime.ts`, `src/editor/editor.css` | The `orca` module inside the editor frame: atoms, the worker bridge and Orca's components drawn as DOM, so the shared modules run there unchanged. |
+| `src/editor/launcher-doc.ts` | The board file as the editor syncs it with Orca (`orca.document.session`), and its one edit. |
+| `src/launcher.ts` | The `.dispatch` board file format (pure). |
 | `src/workspaces-panel.tsx` | The Workspaces tab: lists Dispatch workspaces next to their Orca worktrees, opens them in Orca, flags orphans and runs safe "Prune done" with confirmation. |
 | `src/workspaces.ts` | Parses Dispatch workspaces and Orca worktrees, pairs them, classifies orphans, plans safe "Prune done", sorts them, computes summaries and formats `workspace.open` / prune errors and outcomes (pure). |
 | `src/inspector.tsx` | The task inspector, the task and group forms, and running actions. |
@@ -238,7 +260,7 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/filters.ts` | The board's filters, search and grouping (pure; the panel uses them). |
 | `src/tiers.ts` | Task tiers from dependencies for the graph view, with cycles and unknown ids reported (pure). |
 | `src/status-bar.ts` | Status bar counts formatting, tones, tooltips and plugin key selection (pure). |
-| `src/worker.ts` | `board.current`, `board.create`, `board.watch`, `board.act`, `task.show`, `task.run`, `terminal.switch`, `agent.progress`, `setup.check`, `setup.skills`, `workspaces.list`, `workspaces.open` and `workspaces.prune` handlers, `agent.status.changed`, `workspace.removed` and `workspace.changed` listeners, status bar updates and `open-panel` command. |
+| `src/worker.ts` | `board.current`, `board.open`, `board.create`, `board.watch`, `board.act`, `task.show`, `task.run`, `terminal.switch`, `agent.progress`, `setup.check`, `setup.skills`, `workspaces.list`, `workspaces.open` and `workspaces.prune` handlers, `agent.status.changed`, `workspace.removed` and `workspace.changed` listeners, status bar updates and `open-panel` command. |
 | `src/agent-events.ts` | Matches `agent.status.changed` and `workspace.removed` to launched runs by worktree path, drops repeats and classifies progress hints (pure). |
 | `src/agent-progress.ts` | Formats agent progress hints, matches them to `doing` tasks and sequences, and derives Attention filter ids (pure). |
 | `src/agent-progress-panel.tsx` | Board-row hint badge, inspector progress section and terminal switcher (`orca terminal switch`), reading plugin storage and live `agent.progress` posts. |

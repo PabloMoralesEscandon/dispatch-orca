@@ -140,6 +140,8 @@ export function RefreshButton() {
   )
 }
 
+const SOURCE_BADGE: Record<BoundView['source'], string> = { setting: 'Bound', detected: 'Found', file: 'Not bound' }
+
 /** A bound board: its header, then the inspector or form open on it, or the Tasks and Workspaces tabs. */
 export function Board({ v }: { v: BoundView }) {
   const board = v.board
@@ -151,7 +153,7 @@ export function Board({ v }: { v: BoundView }) {
       <Row justify="between" align="center">
         <Heading level={2}>{v.repo.name || board.name || 'Dispatch board'}</Heading>
         <Row gap="xs" align="center">
-          <Badge tone="success">{v.source === 'setting' ? 'Bound' : 'Found'}</Badge>
+          <Badge tone={v.source === 'file' ? 'neutral' : 'success'}>{SOURCE_BADGE[v.source]}</Badge>
           <IconButton icon="refresh" label="Refresh" tooltip="Read the board again" size="sm" variant="ghost" disabled={read(loading)} onPress={refreshAll} />
         </Row>
       </Row>
@@ -236,6 +238,11 @@ function BoardNotes({ v }: { v: BoundView }) {
       {v.source === 'detected' ? (
         <Text muted size="xs">
           Found dispatch.json next to the repo. Add a line to Boards in Settings to bind another directory.
+        </Text>
+      ) : null}
+      {v.source === 'file' ? (
+        <Text muted size="xs">
+          {`Opened from a board file. Boards in Settings does not bind ${v.repo.slug ?? v.repo.name} to this directory, so the sidebar shows another board for it, or none.`}
         </Text>
       ) : null}
       <Problems problems={v.problems} />
@@ -470,6 +477,12 @@ export function errorTitle(code: string): string {
       return 'Board is busy'
     case 'bad_output':
       return 'Unexpected output from dispatch'
+    case 'missing_dir':
+      return 'Board directory not found'
+    case 'no_board':
+      return 'No board in this directory'
+    case 'unknown_repo':
+      return "Orca doesn't know this board's repo"
     case 'inside_repo':
     case 'invalid_dir':
     case 'board_mismatch':
