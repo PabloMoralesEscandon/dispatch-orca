@@ -180,7 +180,9 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 
 | File | |
 |---|---|
-| `src/panel.tsx` | The components panel. |
+| `src/panel.tsx` | The components panel: follows the focused workspace; the no-repo and Create board states. |
+| `src/board-view.tsx` | A bound board as every surface draws it: counts, filters, groups, task rows, the inspector in place, the Workspaces tab, and the error view. |
+| `src/board-session.tsx` | The board a surface shows and how it stays current: re-reads on `board.changed`, the watch re-arm, action answers. Each surface sets how it asks for its board. |
 | `src/workspaces-panel.tsx` | The Workspaces tab: lists Dispatch workspaces next to their Orca worktrees. |
 | `src/workspaces.ts` | Parses Dispatch workspaces and Orca worktrees, pairs them, sorts them and computes summaries (pure). |
 | `src/inspector.tsx` | The task inspector, the task and group forms, and running actions. |
