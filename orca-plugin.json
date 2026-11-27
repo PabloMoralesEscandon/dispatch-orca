@@ -87,6 +87,9 @@
     },
     {
       "kind": "agent:read"
+    },
+    {
+      "kind": "notifications:show"
     }
   ]
 }

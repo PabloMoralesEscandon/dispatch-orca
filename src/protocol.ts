@@ -338,6 +338,15 @@ export type AgentProgress = {
   updatedAt: number
 }
 
+/**
+ * `agent.sendBack` (AG-04): the nudge reached the agent's terminal. `confirmed` when Orca saw the
+ * agent start a turn on it (`turn_started`); `stage` is the furthest stage it saw. Task state is
+ * untouched: the agent still finishes the task itself with `dispatch finish`.
+ */
+export type SendBackAnswer =
+  | { ok: true; taskId: string; agent: string; terminal: string; confirmed: boolean; stage: string | null }
+  | { ok: false; error: ViewError }
+
 export type AgentProgressEvent = { kind: 'status' | 'workspace-removed' | 'check'; progress: AgentProgress }
 
 /**
@@ -571,6 +580,13 @@ declare module 'orca' {
       input: { dir?: string; force?: boolean } | undefined
       output: { checked: number; progress: Record<string, AgentProgress> }
     }
+    /**
+     * Sends a did-not-finish agent back to work (AG-04): types a one-line nudge into the terminal of
+     * the run this plugin launched for task `id` (`orca terminal send --enter --wait-submit`). Only
+     * while `dispatch show` says the task is still `doing` and assigned to that run's agent. Never
+     * changes task state; Finish stays `board.act`.
+     */
+    'agent.sendBack': { input: { dir: string; id: string }; output: SendBackAnswer }
     /**
      * The Setup checks (ST-04): the dispatch binary and its features, `dispatch doctor` on the
      * board in `dir` (none when null), the Dispatch skills (ST-05), the orca CLI and gh. Results

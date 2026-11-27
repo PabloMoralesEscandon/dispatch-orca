@@ -1,12 +1,14 @@
 // Agent progress hints in the board and inspector (AG-02, DO-08, ADR 0003). Reads the worker's
 // `agentProgress` plugin storage (shared via `persist: 'storage'`, never written from the panel)
 // and merges live `agent.progress` posts. Hints are read-only observations linked to the agent's
-// terminal (`orca terminal switch`) and never call `dispatch` or write `dispatch.json`.
+// terminal (`orca terminal switch`) and never call `dispatch` or write `dispatch.json`. On a
+// did-not-finish flag the inspector also offers Finish (its own `board.act`, passed in) and Send
+// back (`agent.sendBack`: the worker types a nudge with `orca terminal send`), AG-04.
 import { atom, Badge, Box, Button, KeyValue, plugin, read, RelativeTime, Row, set, Stack, Text } from 'orca'
 import { requestError } from './actions.ts'
 import { normalizeWorktreePath, parseStoredProgress, PROGRESS_KEY, runStorageKey } from './agent-events.ts'
 import { flagDisplay, hintDisplay, mergeAgentProgress, progressBadge, terminalLinkTooltip } from './agent-progress.ts'
-import type { ActionError, AgentProgress, AgentProgressEvent } from './protocol.ts'
+import type { ActionError, AgentProgress, AgentProgressEvent, SendBackAnswer } from './protocol.ts'
 
 /**
  * Worker-written `agentProgress` from plugin storage (`storage:own`). Read-only in the panel:
@@ -17,6 +19,8 @@ const storedProgress = atom<Record<string, unknown>>(PROGRESS_KEY, {}, { persist
 const liveProgress = atom<Record<string, AgentProgress>>('liveAgentProgress', {})
 /** Terminal handle currently switching, to avoid duplicate `orca terminal switch` calls. */
 const switchingTerminal = atom<string | null>('switchingTerminal', null)
+/** `<dir>\n<task id>` of the send-back in flight, so a second press waits for the first. */
+const sendingBack = atom<string | null>('sendingBack', null)
 
 /** The panel's setup hands `agent.progress` worker posts here. */
 export function onAgentProgress(event: AgentProgressEvent): void {
@@ -82,6 +86,40 @@ export async function openAgentTerminal(handle: string, onResult: (error: Action
   }
 }
 
+/** True while a Send back is waiting for the worker. */
+export function isSendingBack(): boolean {
+  return read(sendingBack) !== null
+}
+
+/**
+ * Sends a did-not-finish agent back to work through the worker's `agent.sendBack` (`orca terminal
+ * send` of a one-line nudge). Never touches task state: the agent still runs `dispatch finish`.
+ */
+export async function sendAgentBack(dir: string, id: string, onResult: (answer: SendBackAnswer) => void): Promise<void> {
+  if (read(sendingBack) !== null) return
+  set(sendingBack, runStorageKey(dir, id))
+  try {
+    onResult(await plugin.request('agent.sendBack', { dir, id }, { timeoutMs: 60_000 }))
+  } catch (e) {
+    const err = requestError(e)
+    onResult({ ok: false, error: { code: 'send_back_failed', message: err.message, command: 'orca terminal send' } })
+  } finally {
+    set(sendingBack, null)
+  }
+}
+
+/** What the inspector hands the progress section so a did-not-finish task can be finished or sent back. */
+export type DidNotFinishActions = {
+  /** The task's presentation state: the offer shows only while it is `doing`. */
+  taskState: string
+  /** Runs Finish (`board.act`), as the lifecycle button does. */
+  onFinish: () => void
+  onSendBack: () => void
+  /** Another action is running, or Setup turned actions off. */
+  disabled: boolean
+  finishTooltip?: string
+}
+
 /** Board-row progress hint or health-check flag badge paired with a terminal link button. */
 export function AgentHintBadge({
   taskId,
@@ -119,11 +157,13 @@ export function AgentHintBadge({
 export function AgentProgressSection({
   taskId,
   progress,
-  onTerminalResult
+  onTerminalResult,
+  actions
 }: {
   taskId: string
   progress: AgentProgress
   onTerminalResult: (error: ActionError | null) => void
+  actions?: DidNotFinishActions
 }) {
   const flag = flagDisplay(progress)
   const hint = hintDisplay(progress)
@@ -166,6 +206,30 @@ export function AgentProgressSection({
           <Text size="sm">
             {display ? display.summary : 'No agent status was reported before the worktree was removed.'}
           </Text>
+          {actions && flag?.flag === 'did-not-finish' && actions.taskState === 'doing' ? (
+            <Stack gap="xs">
+              <Text size="xs" muted>
+                {`Finish it if the work is done, or send ${progress.agent.trim() || 'the agent'} back to carry on and finish it itself.`}
+              </Text>
+              <Row gap="xs" wrap>
+                <Button size="xs" variant="solid" icon="check" disabled={actions.disabled || isSendingBack()} tooltip={actions.finishTooltip} onPress={actions.onFinish}>
+                  Finish
+                </Button>
+                {terminalAlive ? (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    icon="play"
+                    disabled={actions.disabled || isSendingBack()}
+                    tooltip={`orca terminal send --terminal ${progress.terminal} --text <nudge> --enter`}
+                    onPress={actions.onSendBack}
+                  >
+                    {isSendingBack() ? 'Sending…' : 'Send back'}
+                  </Button>
+                ) : null}
+              </Row>
+            </Stack>
+          ) : null}
           <KeyValue
             items={[
               { label: 'Agent', value: progress.agent || 'unknown' },
