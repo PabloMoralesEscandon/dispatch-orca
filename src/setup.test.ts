@@ -239,6 +239,13 @@ test('harnesses: failed command warns with the error, shell-quoted command fix, 
   assert.deepEqual(commands(check(recordedReport({ harnesses: spaced }), 'harnesses')), [
     "orca agent installed --worktree 'id:r::/Users/me/My Repo' --json"
   ])
+
+  const hostFallback = harnessListFrom(
+    { ok: false, error: { code: 'orca_failed', orcaCode: 'invalid_argument', message: 'Unknown command: agent installed', command: 'orca agent installed --json' } },
+    'orca agent installed --json',
+    1
+  )
+  assert.deepEqual(check(recordedReport({ harnesses: hostFallback }), 'harnesses').details, ['Fallback: Claude (default), Codex'])
 })
 
 // ------------------------------------------------------------------------------------ the cache

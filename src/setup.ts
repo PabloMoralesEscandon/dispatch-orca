@@ -376,7 +376,7 @@ function harnessesView(h: HarnessList | null, orca: OrcaCliCheck): SetupCheckVie
   const fallbackHarnesses = h.harnesses.length > 0 ? h.harnesses : FALLBACK_HARNESSES
   const fallbackIds = list(fallbackHarnesses.map((item) => item.id))
   const affects = `Run with agent offers only ${fallbackIds} instead of every harness installed in Orca`
-  const details = [`Fallback: ${fallbackHarnesses.map(harnessSummaryLabel).join(', ')}`, ...hostNote]
+  const details = [`Fallback: ${fallbackHarnesses.map(harnessSummaryLabel).join(', ')}`]
 
   if (h.reason === 'unsupported')
     return {

@@ -242,3 +242,28 @@ test('switching between unbound repos passes each repoId to setup.check', async 
   await view.emit('workspace.changed', { context: { displayName: 'other', branch: 'other', terminals: [] } })
   assert.deepEqual(asked, [{ dir: null, repoId: 'repo-a' }, { dir: null, repoId: 'repo-b' }])
 })
+
+test('Check again after a failed check on a switched repo retries the new target', async () => {
+  const asked: { dir: string | null; repoId?: string | null; force?: boolean }[] = []
+  let current: BoardView = bound()
+  let fail = false
+  const host = mockHost({
+    requests: {
+      'board.current': () => current,
+      'setup.check': (input) => {
+        asked.push(input)
+        if (fail) throw new Error('worker busy')
+        return recordedReport({ dir: input.dir, harnesses: recordedHarnesses('missing_command') })
+      }
+    }
+  })
+  view = await mount(panel, { host })
+  await view.emit('workspace.changed', focus)
+  current = { state: 'unbound', repo: { ...repo, id: 'repo-b' }, dir: '/Users/me/orca/b-board', fromSetting: false, problems: [] }
+  fail = true
+  await view.emit('workspace.changed', { context: { displayName: 'other', branch: 'other', terminals: [] } })
+  assert.ok(shows('Could not check again: worker busy'))
+  fail = false
+  await view.press({ type: 'Button', text: 'Check again' })
+  assert.deepEqual(asked.at(-1), { dir: null, repoId: 'repo-b', force: true })
+})
