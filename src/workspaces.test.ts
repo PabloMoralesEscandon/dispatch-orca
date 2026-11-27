@@ -1,17 +1,25 @@
 // Pure tests for src/workspaces.ts: parsing Dispatch workspaces and Orca worktrees, pairing them
-// by external id or normalized path, sorting, porcelain status parsing and summary counts.
+// by external id or normalized path, orphan detection (WS-03), sorting, porcelain status parsing
+// and summary counts.
 import { assert, test } from 'orca/testing'
+import type { TrackedRun } from './agent-events.ts'
 import { ORCA_WORKTREES_MIXED, WORKSPACE_LIST_MIXED, WS_REPO_ID } from './fixtures-workspaces.ts'
-import type { DispatchWorkspace, OrcaWorktree, WorkspaceEntry } from './protocol.ts'
+import type { DispatchWorkspace, OrcaWorktree, UnmatchedWorktree, WorkspaceEntry } from './protocol.ts'
 import {
+  boardTaskIndex,
   externalWorktreeSelector,
+  inferWorktreeTaskIds,
+  matchTrackedRunForWorktree,
   openWorkspaceTooltip,
+  orphanSummarySentence,
   pairWorkspaces,
   parseDispatchWorkspace,
   parseOrcaWorktree,
   parsePorcelainStatus,
   sortWorkspaceEntries,
+  unmatchedWorktreeOrphan,
   workspaceOpenError,
+  workspaceOrphan,
   workspaceSummary
 } from './workspaces.ts'
 
@@ -222,7 +230,11 @@ test('workspaceSummary counts paired, dirty, clean, missing, notInOrca and other
     notInOrca: 1,
     dirty: 2,
     clean: 1,
-    otherWorktrees: 1
+    otherWorktrees: 1,
+    orphans: 2,
+    noWorktree: 2,
+    taskGone: 0,
+    dangerOrphans: 1
   })
 })
 
@@ -274,4 +286,225 @@ test('workspaceOpenError maps Orca host errors to clear ViewErrors', () => {
 
   const fallback = workspaceOpenError('', '', 'r::/w')
   assert.deepEqual(fallback, { code: 'action_failed', message: 'Could not open workspace r::/w.', command: 'workspace.open' })
+})
+
+test('workspaceOrphan flags missing worktrees, unmatched Dispatch records and deleted tasks, respecting truncation', () => {
+  const board = boardTaskIndex({
+    groups: [
+      { id: 'DE', name: 'Dev', prefix: 'DE', description: '' },
+      { id: 'DO', name: 'Docs', prefix: 'DO', description: '' }
+    ],
+    tasks: [
+      { id: 'DE-01', title: 'One', description: '', group: 'DE', state: 'doing', requiresReview: false, commits: 0, assignedTo: 'claude', startedBy: 'claude', completedBy: null, blockedBy: [], issue: null, workspace: null, dependsOn: [], dependents: [] }
+    ]
+  })
+  const mkEntry = (over: {
+    id?: string
+    taskState?: string | null
+    state?: string
+    hasWt?: boolean
+    hostId?: string
+    status?: WorkspaceEntry['status']
+  }): WorkspaceEntry => {
+    const id = over.id ?? 'DE-01'
+    const wt =
+      over.hasWt === false
+        ? null
+        : parseOrcaWorktree({
+            id: `r::/w/${id}`,
+            repoId: 'r',
+            hostId: over.hostId ?? 'local',
+            path: `/w/${id}`,
+            branch: id,
+            displayName: id
+          })
+    return {
+      workspace: parseDispatchWorkspace({
+        id,
+        task_id: id,
+        task_state: over.taskState === undefined ? 'doing' : over.taskState,
+        state: over.state ?? 'active',
+        path: `/w/${id}`,
+        branch: id
+      })!,
+      worktree: wt,
+      matchedBy: wt ? 'path' : null,
+      branch: id,
+      path: `/w/${id}`,
+      status: over.status ?? { exists: true, dirty: false, dirtyFiles: 0 }
+    }
+  }
+
+  // Healthy paired workspace and healthy remote workspace are not orphans.
+  assert.equal(workspaceOrphan(mkEntry({}), { board }), null)
+  assert.equal(
+    workspaceOrphan(mkEntry({ hostId: 'ssh:box', status: { exists: null, dirty: null, dirtyFiles: null } }), { board }),
+    null
+  )
+
+  // Missing on disk + not in Orca -> danger missing-worktree, even when Orca truncated.
+  const missingBoth = workspaceOrphan(
+    mkEntry({ hasWt: false, status: { exists: false, dirty: null, dirtyFiles: null } }),
+    { orcaTruncated: true, board }
+  )
+  assert.deepEqual(missingBoth?.reasons, ['missing-worktree'])
+  assert.equal(missingBoth?.tone, 'danger')
+  assert.equal(missingBoth?.badge, 'orphan · no worktree')
+  assert.ok(missingBoth?.message.includes('missing on disk and not in Orca'))
+
+  // Stale Orca worktree whose directory is missing on disk -> danger missing-worktree.
+  const staleOrca = workspaceOrphan(mkEntry({ hasWt: true, status: { exists: false, dirty: null, dirtyFiles: null } }), { board })
+  assert.deepEqual(staleOrca?.reasons, ['missing-worktree'])
+  assert.equal(staleOrca?.tone, 'danger')
+  assert.ok(staleOrca?.message.includes('worktree directory is missing on disk'))
+
+  // Exists on disk, not in Orca -> warning no-orca-worktree when not truncated, suppressed when truncated.
+  const localOnly = mkEntry({ hasWt: false, status: { exists: true, dirty: true, dirtyFiles: 1 } })
+  const notInOrca = workspaceOrphan(localOnly, { orcaTruncated: false, board })
+  assert.deepEqual(notInOrca?.reasons, ['no-orca-worktree'])
+  assert.equal(notInOrca?.tone, 'warning')
+  assert.equal(notInOrca?.badge, 'orphan · no matching worktree')
+  assert.equal(workspaceOrphan(localOnly, { orcaTruncated: true, board }), null, 'truncation suppresses no-orca-worktree')
+
+  // Paired worktree whose task was deleted -> danger task-gone.
+  const deletedTask = workspaceOrphan(mkEntry({ id: 'DE-99', taskState: null, hasWt: true }), { board })
+  assert.deepEqual(deletedTask?.reasons, ['task-gone'])
+  assert.equal(deletedTask?.tone, 'danger')
+  assert.equal(deletedTask?.badge, 'orphan · task gone')
+
+  // Both missing worktree and task gone -> combined reasons, single danger orphan.
+  const bothMissing = workspaceOrphan(
+    mkEntry({ id: 'ZZ-99', taskState: null, hasWt: true, status: { exists: false, dirty: null, dirtyFiles: null } }),
+    { board }
+  )
+  assert.deepEqual(bothMissing?.reasons, ['missing-worktree', 'task-gone'])
+  assert.equal(bothMissing?.tone, 'danger')
+  assert.equal(bothMissing?.badge, 'orphan · task gone · no worktree')
+
+  // Task present on board overrides null taskState (defensive for older/quirky Dispatch).
+  assert.equal(workspaceOrphan(mkEntry({ id: 'DE-01', taskState: null, hasWt: true }), { board }), null)
+
+  // Removed Dispatch workspace record without a worktree is not an orphan; one still paired to a live
+  // worktree with a gone task flags only task-gone.
+  assert.equal(
+    workspaceOrphan(mkEntry({ id: 'DE-99', taskState: null, state: 'removed', hasWt: false, status: { exists: false, dirty: null, dirtyFiles: null } }), { board }),
+    null
+  )
+  const removedWithLiveWt = workspaceOrphan(
+    mkEntry({ id: 'DE-99', taskState: null, state: 'removed', hasWt: true, status: { exists: true, dirty: false, dirtyFiles: 0 } }),
+    { board }
+  )
+  assert.deepEqual(removedWithLiveWt?.reasons, ['task-gone'])
+})
+
+test('inferWorktreeTaskIds extracts board-prefix task ids safely without matching unrelated branches', () => {
+  const wt = (displayName: string, branch: string | null, p = `/work/wt/${displayName}`) => ({ displayName, branch, path: p })
+  const prefixes = ['DE', 'DO', 'D', 'WS']
+
+  assert.deepEqual(inferWorktreeTaskIds(wt('claude-DE-09', 'PabloMoralesEscandon/claude-DE-09'), prefixes), ['DE-09'])
+  assert.deepEqual(inferWorktreeTaskIds(wt('review', 'agent/codex/WS-12-review-gate'), prefixes), ['WS-12'])
+  assert.deepEqual(inferWorktreeTaskIds(wt('seq', 'DE-01-DE-02'), prefixes), ['DE-01', 'DE-02'])
+  assert.deepEqual(inferWorktreeTaskIds(wt('renamed', 'hotfix', '/work/DE-01-root/codex-DO-04'), prefixes), ['DO-04'], 'checks only path basename, not parent dirs')
+  assert.deepEqual(inferWorktreeTaskIds(wt('manual-spike', 'manual-spike'), prefixes), [])
+  assert.deepEqual(inferWorktreeTaskIds(wt('do-01-notes', 'de-09-wip'), prefixes), [], 'case-sensitive')
+  assert.deepEqual(inferWorktreeTaskIds(wt('CODE-09', 'DE-09a'), prefixes), [], 'enforces separator boundaries')
+  assert.deepEqual(inferWorktreeTaskIds(wt('fix-PR-42', 'fix/PR-42'), prefixes), [], 'ignores unknown prefixes')
+  assert.deepEqual(inferWorktreeTaskIds(wt('claude-DE-09', 'claude-DE-09'), []), [], 'empty prefixes match nothing')
+})
+
+test('matchTrackedRunForWorktree matches by board dir and normalized path and picks newest run', () => {
+  const runs: TrackedRun[] = [
+    { dir: '/other/board', taskId: 'DE-01', agent: 'claude', worktree: { path: '/w/wt1' }, workspace: 'DE-01', terminal: 'term_0', tasks: ['DE-01'], startedAt: 300 },
+    { dir: '/var/board', taskId: 'DE-07', agent: 'claude', worktree: { path: '/var/wt/claude-DE-07' }, workspace: 'DE-07', terminal: 'term_1', tasks: ['DE-07'], startedAt: 100 },
+    { dir: '/private/var/board', taskId: 'DE-08', agent: 'codex', worktree: { path: '/private/var/wt/claude-DE-07' }, workspace: 'DE-08', terminal: 'term_2', tasks: ['DE-08', 'DE-09'], startedAt: 200 }
+  ]
+  const norm = (p: string) => p.replace(/^\/var\//, '/private/var/')
+  assert.deepEqual(matchTrackedRunForWorktree('/var/wt/claude-DE-07', '/private/var/board', runs, norm), {
+    taskId: 'DE-08',
+    tasks: ['DE-08', 'DE-09'],
+    agent: 'codex'
+  })
+  assert.equal(matchTrackedRunForWorktree('/w/wt1', '/private/var/board', runs, norm), null, 'ignores runs from other boards')
+})
+
+test('unmatchedWorktreeOrphan flags worktrees whose task is gone via trackedRun or prefix name inference', () => {
+  const board = boardTaskIndex({
+    groups: [
+      { id: 'DE', name: 'Dev', prefix: 'DE', description: '' },
+      { id: 'WS', name: 'Workspaces', prefix: 'WS', description: '' }
+    ],
+    tasks: [
+      { id: 'DE-01', title: 'Existing', description: '', group: 'DE', state: 'done', requiresReview: false, commits: 1, assignedTo: null, startedBy: 'claude', completedBy: 'claude', blockedBy: [], issue: null, workspace: null, dependsOn: [], dependents: [] }
+    ]
+  })
+  const mkItem = (displayName: string, branch: string | null, trackedRun: UnmatchedWorktree['trackedRun'] = null): UnmatchedWorktree => ({
+    worktree: parseOrcaWorktree({ id: `r::/w/${displayName}`, repoId: 'r', path: `/w/${displayName}`, branch, displayName })!,
+    status: { exists: true, dirty: false, dirtyFiles: 0 },
+    trackedRun
+  })
+
+  // Tracked run whose task was deleted (even if renamed and group deleted) -> danger orphan.
+  const runGone = unmatchedWorktreeOrphan(
+    mkItem('renamed-wt', 'custom-branch', { taskId: 'OLD-01', tasks: ['OLD-01'], agent: 'claude' }),
+    board
+  )
+  assert.equal(runGone?.source, 'run')
+  assert.equal(runGone?.tone, 'danger')
+  assert.equal(runGone?.taskId, 'OLD-01')
+  assert.equal(runGone?.badge, 'orphan · task gone')
+  assert.ok(runGone?.message.includes('launched with claude for task OLD-01'))
+
+  // Tracked sequence run where one task still exists -> not orphaned.
+  assert.equal(
+    unmatchedWorktreeOrphan(mkItem('seq-wt', 'seq', { taskId: 'DE-00', tasks: ['DE-00', 'DE-01'], agent: 'codex' }), board),
+    null
+  )
+
+  // Tracked sequence run where all tasks are gone -> danger orphan listing sequence.
+  const seqGone = unmatchedWorktreeOrphan(
+    mkItem('seq-wt', 'seq', { taskId: 'DE-08', tasks: ['DE-08', 'DE-09'], agent: 'codex' }),
+    board
+  )
+  assert.equal(seqGone?.source, 'run')
+  assert.ok(seqGone?.message.includes('DE-08 → DE-09'))
+
+  // Name-inferred missing task -> warning orphan.
+  const nameGone = unmatchedWorktreeOrphan(mkItem('codex-WS-99', 'PabloMoralesEscandon/codex-WS-99'), board)
+  assert.equal(nameGone?.source, 'name')
+  assert.equal(nameGone?.tone, 'warning')
+  assert.equal(nameGone?.taskId, 'WS-99')
+  assert.equal(nameGone?.badge, 'orphan · task gone')
+
+  // Name matching an existing board task -> not orphaned.
+  assert.equal(unmatchedWorktreeOrphan(mkItem('claude-DE-01', 'claude-DE-01'), board), null)
+
+  // Unrelated manual worktree -> not orphaned.
+  assert.equal(unmatchedWorktreeOrphan(mkItem('manual-spike', 'manual-spike'), board), null)
+
+  // Without a board index -> never flags.
+  assert.equal(unmatchedWorktreeOrphan(mkItem('codex-WS-99', 'codex-WS-99')), null)
+})
+
+test('orphanSummarySentence summarizes every breakdown accurately without double-counting', () => {
+  assert.equal(orphanSummarySentence({ orphans: 0, noWorktree: 0, taskGone: 0 }), '')
+  assert.equal(
+    orphanSummarySentence({ orphans: 1, noWorktree: 1, taskGone: 0 }),
+    '1 Dispatch record has no matching worktree.'
+  )
+  assert.equal(
+    orphanSummarySentence({ orphans: 2, noWorktree: 0, taskGone: 2 }),
+    '2 worktrees belong to tasks no longer on the board.'
+  )
+  assert.equal(
+    orphanSummarySentence({ orphans: 3, noWorktree: 1, taskGone: 2 }),
+    '1 Dispatch record has no matching worktree; 2 worktrees belong to tasks no longer on the board.'
+  )
+  assert.equal(
+    orphanSummarySentence({ orphans: 1, noWorktree: 1, taskGone: 1 }),
+    '1 Dispatch record has no matching worktree and a task no longer on the board.'
+  )
+  assert.equal(
+    orphanSummarySentence({ orphans: 3, noWorktree: 2, taskGone: 2 }),
+    '2 Dispatch records have no matching worktree and 2 items have tasks no longer on the board (1 has both).'
+  )
 })

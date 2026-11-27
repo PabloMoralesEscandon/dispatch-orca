@@ -117,6 +117,112 @@ test('workspaces.list pairs Dispatch workspaces with Orca worktrees and probes e
   assert.equal(answer.data.otherWorktrees.length, 1, 'excludes main worktree and other repos')
   assert.equal(answer.data.otherWorktrees[0].worktree.displayName, 'manual-spike')
   assert.deepEqual(answer.data.otherWorktrees[0].status, { exists: true, dirty: false, dirtyFiles: 0 })
+  assert.equal(answer.data.otherWorktrees[0].trackedRun, null)
+})
+
+test('workspaces.list attaches plugin-stored run provenance to unmatched Orca worktrees (WS-03)', async () => {
+  const box = await sandbox()
+  const dir = await box.dir('board')
+  const repo = await box.dir('board', 'repo')
+  const wtOrphanReal = await box.dir('real', 'claude-DE-99')
+  await initGitRepo(wtOrphanReal)
+  const linkDir = await box.dir('links')
+  const wtOrphanLink = path.join(linkDir, 'claude-DE-99')
+  await symlink(wtOrphanReal, wtOrphanLink)
+  const wtManual = await box.dir('real', 'manual-spike')
+  await initGitRepo(wtManual)
+
+  await writeBoard(dir, repo)
+  await answerWith(dir, 'workspace_list', WORKSPACE_LIST_RUNS.empty)
+  await box.orcaAnswers({
+    worktrees: [
+      {
+        id: `${WS_REPO_ID}::${repo}`,
+        repoId: WS_REPO_ID,
+        hostId: 'local',
+        path: repo,
+        branch: 'refs/heads/main',
+        displayName: 'main',
+        isMainWorktree: true
+      },
+      {
+        id: `${WS_REPO_ID}::${wtOrphanReal}`,
+        repoId: WS_REPO_ID,
+        hostId: 'local',
+        path: wtOrphanReal,
+        branch: 'refs/heads/renamed-branch',
+        displayName: 'renamed-worktree',
+        isMainWorktree: false
+      },
+      {
+        id: `${WS_REPO_ID}::${wtManual}`,
+        repoId: WS_REPO_ID,
+        hostId: 'local',
+        path: wtManual,
+        branch: 'refs/heads/manual-spike',
+        displayName: 'manual-spike',
+        isMainWorktree: false
+      }
+    ]
+  })
+
+  const worker = await mountWorker(main, {
+    host: mockHost({
+      settings: { boards: '', dispatchPath: box.dispatch, orcaPath: box.orca },
+      storage: {
+        [main.RUNS_KEY]: {
+          // Earlier run on the same symlinked path (should be superseded by the newer run).
+          [`${dir}\nDE-88`]: {
+            dir,
+            taskId: 'DE-88',
+            tasks: ['DE-88'],
+            agent: 'codex',
+            worktree: { path: wtOrphanLink },
+            workspace: 'DE-88',
+            terminal: 'term_old',
+            startedAt: 100
+          },
+          // Newer run on the symlinked path for this board.
+          [`${dir}\nDE-99`]: {
+            dir,
+            taskId: 'DE-99',
+            tasks: ['DE-99', 'DE-100'],
+            agent: 'claude',
+            worktree: { path: wtOrphanLink },
+            workspace: 'DE-99',
+            terminal: 'term_new',
+            startedAt: 200
+          },
+          // Run for another board pointing at manual-spike (must be ignored for this board).
+          [`/other/board\nZZ-01`]: {
+            dir: '/other/board',
+            taskId: 'ZZ-01',
+            tasks: ['ZZ-01'],
+            agent: 'claude',
+            worktree: { path: wtManual },
+            workspace: 'ZZ-01',
+            terminal: 'term_other',
+            startedAt: 300
+          }
+        }
+      }
+    })
+  })
+  const answer = (await worker.request('workspaces.list', { dir, repoId: WS_REPO_ID })) as WorkspacesAnswer
+  await worker.deactivate()
+
+  assert.equal(answer.ok, true)
+  if (!answer.ok) return
+  assert.deepEqual(await box.dispatchCalls(), [`${dir} | workspace list --json`], 'no extra dispatch CLI calls')
+  assert.deepEqual(await box.orcaCalls(), [`worktree list --repo id:${WS_REPO_ID} --json`], 'no extra orca CLI calls')
+
+  const byName = new Map(answer.data.otherWorktrees.map((w) => [w.worktree.displayName, w]))
+  assert.deepEqual(byName.get('renamed-worktree')?.trackedRun, {
+    taskId: 'DE-99',
+    tasks: ['DE-99', 'DE-100'],
+    agent: 'claude'
+  })
+  assert.equal(byName.get('manual-spike')?.trackedRun, null)
 })
 
 test('workspaces.list pairs symlinked paths and skips local probes on remote worktrees', async () => {

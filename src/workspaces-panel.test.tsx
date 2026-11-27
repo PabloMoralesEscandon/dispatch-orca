@@ -126,7 +126,10 @@ test('Workspaces lists Dispatch workspaces next to their Orca worktrees with bra
   assert.ok(shows('2 dirty'))
   assert.ok(shows('1 missing'))
   assert.ok(shows('1 not in Orca'))
+  assert.ok(shows('2 orphans'))
   assert.ok(shows('1 other'))
+  assert.ok(shows('2 orphans found'))
+  assert.ok(shows('2 Dispatch records have no matching worktree.'))
 
   // DE-01: matched, exists, clean, doing, linked to board task
   assert.ok(rowText('DE-01').includes('doing'))
@@ -134,6 +137,7 @@ test('Workspaces lists Dispatch workspaces next to their Orca worktrees with bra
   assert.ok(rowText('DE-01').includes('clean'))
   assert.ok(rowText('DE-01').includes('antigravity-DE-01'))
   assert.ok(rowText('DE-01').includes('@antigravity'))
+  assert.equal(rowText('DE-01').includes('orphan'), false)
 
   // DE-02: dirty (2), branch mismatch shows Orca branch + Dispatch branch warning
   assert.ok(rowText('DE-02').includes('review'))
@@ -148,12 +152,14 @@ test('Workspaces lists Dispatch workspaces next to their Orca worktrees with bra
   assert.ok(rowText('DE-04').includes('done'))
   assert.ok(rowText('DE-04').includes('git status unknown'))
 
-  // DE-05: missing from disk and Orca
+  // DE-05: missing from disk and Orca -> flagged as orphan
   assert.ok(rowText('DE-05').includes('done'))
+  assert.ok(rowText('DE-05').includes('orphan · no worktree'))
   assert.ok(rowText('DE-05').includes('missing'))
   assert.ok(rowText('DE-05').includes('No matching Orca worktree'))
 
-  // DO-01: exists on disk, not in Orca, dirty (1)
+  // DO-01: exists on disk, not in Orca, dirty (1) -> flagged as orphan (no matching worktree)
+  assert.ok(rowText('DO-01').includes('orphan · no matching worktree'))
   assert.ok(rowText('DO-01').includes('exists · not in Orca'))
   assert.ok(rowText('DO-01').includes('dirty (1)'))
 
@@ -304,14 +310,18 @@ test('Workspaces renders missing-on-disk, remote host and deleted-task entries c
     stamp: 'stamp-1'
   }
   await mountBoard(() => ({ ok: true, data }), { persisted: { boardTab: 'workspaces' } })
+  assert.ok(shows('1 orphan'))
+  assert.ok(shows('1 orphan found'))
+  assert.ok(shows('1 Dispatch record has no matching worktree and a task no longer on the board.'))
   assert.ok(rowText('DE-01').includes('remote (ssh:devbox)'))
   assert.ok(rowText('DE-01').includes('(detached)'))
   assert.ok(
     view?.findAll({ type: 'Button', text: 'Open' }).some((b) => b.props.tooltip === 'Open claude-DE-01 on ssh:devbox in Orca (workspace.open)'),
     'remote Orca worktree gets an Open button naming its remote host'
   )
+  assert.equal(rowText('DE-01').includes('orphan'), false)
   assert.ok(rowText('ZZ-99').includes('(task not on board)'))
-  assert.ok(rowText('ZZ-99').includes('task unknown'))
+  assert.ok(rowText('ZZ-99').includes('orphan · task gone · no worktree'))
   assert.ok(rowText('ZZ-99').includes('missing on disk'))
   assert.deepEqual(view?.errors, [])
   assert.deepEqual(view?.warnings, [])
@@ -437,6 +447,142 @@ test('an in-flight open shows Opening… and disables other Open buttons; errors
   mode = 'ok'
   await view?.press(openFor('antigravity-DE-01')!)
   assert.equal(shows('Could not open'), false)
+  assert.deepEqual(view?.errors, [])
+  assert.deepEqual(view?.warnings, [])
+  assert.deepEqual(view?.refusals, [])
+})
+
+test('Workspaces flags orphaned worktrees whose task is gone separately from regular other worktrees (WS-03)', async () => {
+  const wsTaskGone = parseDispatchWorkspace({
+    id: 'DE-08',
+    task_id: 'DE-08',
+    task_state: null,
+    actor: 'claude',
+    path: '/work/workspaces/repo/claude-DE-08',
+    branch: 'claude-DE-08'
+  })!
+  const wtTaskGone = parseOrcaWorktree({
+    id: `${WS_REPO_ID}::/work/workspaces/repo/claude-DE-08`,
+    repoId: WS_REPO_ID,
+    hostId: 'local',
+    path: '/work/workspaces/repo/claude-DE-08',
+    branch: 'refs/heads/claude-DE-08',
+    displayName: 'claude-DE-08'
+  })!
+  const wtRunGone = parseOrcaWorktree({
+    id: `${WS_REPO_ID}::/work/workspaces/repo/renamed-wt`,
+    repoId: WS_REPO_ID,
+    hostId: 'local',
+    path: '/work/workspaces/repo/renamed-wt',
+    branch: 'refs/heads/custom-branch',
+    displayName: 'renamed-wt'
+  })!
+  const wtNameGone = parseOrcaWorktree({
+    id: `${WS_REPO_ID}::/work/workspaces/repo/codex-DE-99`,
+    repoId: WS_REPO_ID,
+    hostId: 'local',
+    path: '/work/workspaces/repo/codex-DE-99',
+    branch: 'refs/heads/codex-DE-99',
+    displayName: 'codex-DE-99'
+  })!
+  const wtExistingTask = parseOrcaWorktree({
+    id: `${WS_REPO_ID}::/work/workspaces/repo/claude-DE-01`,
+    repoId: WS_REPO_ID,
+    hostId: 'local',
+    path: '/work/workspaces/repo/claude-DE-01',
+    branch: 'refs/heads/claude-DE-01',
+    displayName: 'claude-DE-01'
+  })!
+  const wtManual = parseOrcaWorktree({
+    id: `${WS_REPO_ID}::/work/workspaces/repo/manual-spike`,
+    repoId: WS_REPO_ID,
+    hostId: 'local',
+    path: '/work/workspaces/repo/manual-spike',
+    branch: 'refs/heads/manual-spike',
+    displayName: 'manual-spike'
+  })!
+  const data: WorkspacesData = {
+    dir: DIR,
+    repoId: WS_REPO_ID,
+    entries: [
+      {
+        workspace: wsTaskGone,
+        worktree: wtTaskGone,
+        matchedBy: 'path',
+        branch: 'claude-DE-08',
+        path: wtTaskGone.path,
+        status: { exists: true, dirty: false, dirtyFiles: 0 }
+      }
+    ],
+    otherWorktrees: [
+      {
+        worktree: wtRunGone,
+        status: { exists: true, dirty: true, dirtyFiles: 1 },
+        trackedRun: { taskId: 'OLD-01', tasks: ['OLD-01'], agent: 'claude' }
+      },
+      {
+        worktree: wtNameGone,
+        status: { exists: true, dirty: false, dirtyFiles: 0 },
+        trackedRun: null
+      },
+      {
+        worktree: wtExistingTask,
+        status: { exists: true, dirty: false, dirtyFiles: 0 },
+        trackedRun: { taskId: 'DE-01', tasks: ['DE-01'], agent: 'claude' }
+      },
+      {
+        worktree: wtManual,
+        status: { exists: true, dirty: false, dirtyFiles: 0 },
+        trackedRun: null
+      }
+    ],
+    orcaTruncated: false,
+    stamp: 'stamp-1'
+  }
+
+  const counts = await mountBoard(() => ({ ok: true, data }), { persisted: { boardTab: 'workspaces' } })
+  assert.ok(shows('3 orphans'))
+  assert.ok(shows('2 other'))
+  assert.ok(shows('3 orphans found'))
+  assert.ok(shows('3 worktrees belong to tasks no longer on the board.'))
+
+  // Paired workspace whose task is gone.
+  assert.ok(rowText('DE-08').includes('orphan · task gone'))
+  assert.ok(rowText('DE-08').includes('Orphaned worktree: task DE-08 is no longer on the board.'))
+
+  // Unmatched worktrees whose task is gone move into Orphaned worktrees (2) and still have working Open buttons.
+  assert.ok(shows('Orphaned worktrees (2)'))
+  assert.ok(shows('Orphaned worktree: launched with claude for task OLD-01, which is no longer on the board.'))
+  assert.ok(shows('Orphaned worktree: names task DE-99, which is no longer on the board.'))
+  const orphanOpen = view
+    ?.findAll({ type: 'Button', text: 'Open' })
+    .find((b) => String(b.props.tooltip).startsWith('Open renamed-wt in Orca'))
+  assert.ok(orphanOpen, 'orphaned worktree still offers an Open button')
+  await view?.press(orphanOpen!)
+  assert.deepEqual(counts.openedIds(), [wtRunGone.id])
+
+  // Existing-task worktree and manual worktree remain in Other Orca worktrees (2) without orphan badges.
+  assert.ok(shows('Other Orca worktrees (2)'))
+  const existingRow = view?.findAll({ type: 'Box' }).find((b) => b.text.includes('claude-DE-01'))?.text ?? ''
+  const manualRow = view?.findAll({ type: 'Box' }).find((b) => b.text.includes('manual-spike'))?.text ?? ''
+  assert.equal(existingRow.includes('orphan'), false)
+  assert.equal(manualRow.includes('orphan'), false)
+
+  assert.deepEqual(view?.errors, [])
+  assert.deepEqual(view?.warnings, [])
+  assert.deepEqual(view?.refusals, [])
+})
+
+test('Workspaces suppresses no-orca-worktree orphans when Orca truncates its worktree list', async () => {
+  await mountBoard(() => ({ ok: true, data: sampleData({ orcaTruncated: true }) }), {
+    persisted: { boardTab: 'workspaces' }
+  })
+  // DE-05 (exists: false) is still flagged as an orphan, while DO-01 (exists: true) is not.
+  assert.ok(shows('Orca returned a partial worktree list'))
+  assert.ok(shows('1 orphan'))
+  assert.ok(shows('1 orphan found'))
+  assert.ok(rowText('DE-05').includes('orphan · no worktree'))
+  assert.equal(rowText('DO-01').includes('orphan'), false)
   assert.deepEqual(view?.errors, [])
   assert.deepEqual(view?.warnings, [])
   assert.deepEqual(view?.refusals, [])

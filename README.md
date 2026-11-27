@@ -96,8 +96,9 @@ repo's name:
   dependents, commits, workspace, linked issue and history.
 - **Workspaces tab:** lists the board's Dispatch workspaces next to their matching Orca worktrees
   (plus any other non-main Orca worktrees of the repo), showing branch, task state, whether the
-  worktree is dirty (`git status --porcelain`) and whether it still exists, with an **Open** button
-  (`workspace.open`) to focus any worktree in Orca.
+  worktree is dirty (`git status --porcelain`), whether it still exists, an **Open** button
+  (`workspace.open`) to focus any worktree in Orca, and orphan flags (Dispatch records with no
+  matching worktree, and worktrees whose task is no longer on the board).
 - **Actions**, each one `dispatch … --json` as actor `user` ([ADR 0008](docs/adr/0008-panel-actions.md)):
   - lifecycle in the inspector: Ready (or Ready without review), Start, Finish, Accept review,
     Unassign, offered by state;
@@ -205,8 +206,8 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/panel.tsx` | The components panel: follows the focused workspace; the no-repo and Create board states. |
 | `src/board-view.tsx` | A bound board as every surface draws it: counts, filters, groups, task rows, the inspector in place, the Workspaces tab, and the error view. |
 | `src/board-session.tsx` | The board a surface shows and how it stays current: re-reads on `board.changed`, the watch re-arm, action answers. Each surface sets how it asks for its board. |
-| `src/workspaces-panel.tsx` | The Workspaces tab: lists Dispatch workspaces next to their Orca worktrees and opens them in Orca. |
-| `src/workspaces.ts` | Parses Dispatch workspaces and Orca worktrees, pairs them, sorts them, computes summaries and formats `workspace.open` errors (pure). |
+| `src/workspaces-panel.tsx` | The Workspaces tab: lists Dispatch workspaces next to their Orca worktrees, opens them in Orca and flags orphans. |
+| `src/workspaces.ts` | Parses Dispatch workspaces and Orca worktrees, pairs them, classifies orphans, sorts them, computes summaries and formats `workspace.open` errors (pure). |
 | `src/inspector.tsx` | The task inspector, the task and group forms, and running actions. |
 | `src/actions.ts` | Actions → dispatch argv, Dispatch's results, which actions a task offers (pure). |
 | `src/worktree.ts` | The `orca worktree create` argv that links a task's issue (pure). |

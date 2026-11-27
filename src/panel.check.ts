@@ -78,6 +78,81 @@ const WS_DATA: WorkspacesData = (() => {
   }
 })()
 
+/** Workspaces tab scenario with every orphan category (WS-03): missing worktree, not in Orca, deleted task and unmatched orphan worktrees. */
+const WS_ORPHANS_DATA: WorkspacesData = {
+  dir: DIR,
+  repoId: repo.id,
+  entries: sortWorkspaceEntries([
+    ...WS_DATA.entries.filter((e) => e.workspace.id === 'DE-01' || e.workspace.id === 'DE-05' || e.workspace.id === 'DO-01'),
+    {
+      workspace: parseDispatchWorkspace({
+        id: 'DE-08',
+        task_id: 'DE-08',
+        task_state: null,
+        actor: 'claude',
+        path: '/work/workspaces/repo/claude-DE-08',
+        branch: 'claude-DE-08'
+      })!,
+      worktree: parseOrcaWorktree({
+        id: `${WS_REPO_ID}::/work/workspaces/repo/claude-DE-08`,
+        repoId: WS_REPO_ID,
+        hostId: 'local',
+        path: '/work/workspaces/repo/claude-DE-08',
+        branch: 'refs/heads/claude-DE-08',
+        displayName: 'claude-DE-08'
+      })!,
+      matchedBy: 'path',
+      branch: 'claude-DE-08',
+      path: '/work/workspaces/repo/claude-DE-08',
+      status: { exists: true, dirty: false, dirtyFiles: 0 }
+    },
+    {
+      workspace: parseDispatchWorkspace({
+        id: 'ZZ-99',
+        task_id: 'ZZ-99',
+        task_state: null,
+        actor: 'codex',
+        path: '/work/workspaces/repo/codex-ZZ-99',
+        branch: 'codex-ZZ-99'
+      })!,
+      worktree: null,
+      matchedBy: null,
+      branch: 'codex-ZZ-99',
+      path: '/work/workspaces/repo/codex-ZZ-99',
+      status: { exists: false, dirty: null, dirtyFiles: null }
+    }
+  ]),
+  otherWorktrees: [
+    {
+      worktree: parseOrcaWorktree({
+        id: `${WS_REPO_ID}::/work/workspaces/repo/claude-DE-09`,
+        repoId: WS_REPO_ID,
+        hostId: 'local',
+        path: '/work/workspaces/repo/claude-DE-09',
+        branch: 'refs/heads/claude-DE-09',
+        displayName: 'claude-DE-09'
+      })!,
+      status: { exists: true, dirty: true, dirtyFiles: 1 },
+      trackedRun: { taskId: 'DE-09', tasks: ['DE-09'], agent: 'claude' }
+    },
+    {
+      worktree: parseOrcaWorktree({
+        id: `${WS_REPO_ID}::/work/workspaces/repo/codex-DE-10`,
+        repoId: WS_REPO_ID,
+        hostId: 'local',
+        path: '/work/workspaces/repo/codex-DE-10',
+        branch: 'refs/heads/codex-DE-10',
+        displayName: 'codex-DE-10'
+      })!,
+      status: { exists: true, dirty: false, dirtyFiles: 0 },
+      trackedRun: null
+    },
+    ...WS_DATA.otherWorktrees
+  ],
+  orcaTruncated: false,
+  stamp: 'stamp-1'
+}
+
 /** Board with four doing tasks so every AG-02 progress hint renders in `orca plugin check`. */
 const PROGRESS_BOARD: BoardData = {
   ...RICH,
@@ -350,6 +425,15 @@ export default defineCheck(withSetup({
     requests: {
       'board.current': () => bound(RICH),
       'workspaces.list': () => ({ ok: true, data: WS_DATA })
+    }
+  },
+  /** Workspaces tab with orphans (WS-03): missing worktree, unmatched record, deleted tasks and orphaned Orca worktrees. */
+  'workspaces-orphans': {
+    events: focused,
+    persisted: { plugin: { boardTab: 'workspaces' } },
+    requests: {
+      'board.current': () => bound(RICH),
+      'workspaces.list': () => ({ ok: true, data: WS_ORPHANS_DATA })
     }
   },
   /** Board rows showing working, needs attention, idle and stopped hints with terminal links. */

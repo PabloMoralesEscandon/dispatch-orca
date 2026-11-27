@@ -104,6 +104,7 @@ import { runSkillsAction } from './setup-skills.ts'
 import { isRunAgent } from './run-plan.ts'
 import {
   externalWorktreeSelector,
+  matchTrackedRunForWorktree,
   pairWorkspaces,
   parseDispatchWorkspace,
   parseOrcaWorktree,
@@ -778,10 +779,20 @@ export default function activate(orca: OrcaWorkerApi): void {
       .map(parseOrcaWorktree)
       .filter((w): w is OrcaWorktree => w !== null && w.repoId === repoId)
 
+    let storedRuns: ReturnType<typeof parseStoredRuns> = []
+    try {
+      storedRuns = parseStoredRuns(await orca.storage.get(RUNS_KEY))
+    } catch {
+      // Storage read failure must not prevent listing workspaces.
+    }
+
     const normalize = await canonicalNormalizer([
+      dir,
       ...dispatchWorkspaces.map((w) => w.path),
       ...dispatchWorkspaces.map((w) => worktreePathFromWorkspaceId(externalWorktreeSelector(w.externalId)) ?? ''),
-      ...repoWorktrees.map((w) => w.path)
+      ...repoWorktrees.map((w) => w.path),
+      ...storedRuns.map((r) => r.dir),
+      ...storedRuns.map((r) => r.worktree.path)
     ])
     const { pairs, otherWorktrees } = pairWorkspaces(dispatchWorkspaces, repoWorktrees, normalize)
 
@@ -821,7 +832,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     )
     const unmatched: UnmatchedWorktree[] = otherWorktrees.map((wt) => {
       const isLocal = wt.hostId === 'local'
-      return { worktree: wt, status: statuses.get(jobKey(wt.path, isLocal)) ?? unknownStatus }
+      return {
+        worktree: wt,
+        status: statuses.get(jobKey(wt.path, isLocal)) ?? unknownStatus,
+        trackedRun: matchTrackedRunForWorktree(wt.path, dir, storedRuns, normalize)
+      }
     })
 
     return {
