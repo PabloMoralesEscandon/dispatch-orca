@@ -45,8 +45,9 @@ With that access, the plugin only:
 - runs `dispatch` in a bound board's directory: `list all`, `status`, `show` and `workspace list` to
   read (when the panel opens, on Refresh, when switching to the Workspaces tab, and when
   `dispatch.json` changes; `status` alone for the status bar item while the panel is closed);
-  `init` from Create board; and the
-  mutations of the action you press, as actor `user` ([ADR 0008](docs/adr/0008-panel-actions.md)).
+  `init` from Create board; `skills list` for the Setup check, and `skills install --global` or
+  `skills update` (one `--runner` each, never `--force`) when you press Install skills or Update skills; and
+  the mutations of the action you press, as actor `user` ([ADR 0008](docs/adr/0008-panel-actions.md)).
   Run with agent adds `workspace adopt` and `start` as the agent, and to undo a run that failed
   part-way, `unassign` and `workspace remove` ([ADR 0010](docs/adr/0010-run-with-agent.md)). It never
   writes `dispatch.json` itself;
@@ -156,7 +157,19 @@ the panel, open when a check fails and collapsed when all pass. It checks:
   JSON mutation results, `workspace adopt` and issue links (features are probed, not read off the
   version);
 - **Board health:** the warnings of `dispatch doctor --json` for the bound board, plus a missing
-  CLAUDE.md (shell completions and the workflow `dispatch` entry are only counted);
+  CLAUDE.md (shell completions and the workflow `dispatch` entry are only counted; doctor's skill
+  warnings move to the next check);
+- **Dispatch skills** (Dispatch#21 and #22): from `dispatch skills list --json`, whether
+  `dispatch-plan`, `dispatch-work` and `dispatch-board` are installed **globally** (`~/.claude/skills`,
+  `~/.agents/skills`) for the runners Run with agent launches (claude and codex), and whether those
+  copies are older than the binary. Only global copies count. Run with agent starts agents in Orca
+  worktrees outside the workflow directory, where the board's own copies (which `dispatch init`
+  installs) are not loaded (Dispatch#31). Skills found in the board only get a warning that
+  worktrees won't see them. Missing skills offer **Install skills globally**
+  (`dispatch skills install --global`, also with a board bound). Outdated ones offer **Update
+  skills** (`dispatch skills update`, run in the board so it covers both scopes). Copies you edited
+  are listed and left alone. A `dispatch` from before the skills says to update it. Nothing is
+  turned off: agents still have AGENTS.md / CLAUDE.md and their brief;
 - **orca CLI:** found (the setting, inside Orca, or PATH) and its version;
 - **gh:** installed and logged in, naming the issue features that need it (only Run with agent on a
   task with an issue; nothing in the panel is turned off).
@@ -167,7 +180,7 @@ install guide or the Dispatch change a feature needs. Actions that need a missin
 disabled with the reason next to them: every action without JSON mutation results, Run with agent
 without `workspace adopt` or the orca CLI, and the issue field and Unlink without issue links. The
 checks run when the panel opens, when a setting changes and on Refresh (or Check again); the worker
-keeps their results until then. Dispatch skills are not checked yet (ST-05).
+keeps their results until then; Install skills and Update skills check the skills again.
 
 A repo with no board gets a **Create board** form that runs `dispatch init <repo path>` in a
 directory you choose and binds it. Data comes from `dispatch list all --json` and
@@ -204,7 +217,7 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/filters.ts` | The board's filters, search and grouping (pure; the panel uses them). |
 | `src/tiers.ts` | Task tiers from dependencies for the graph view, with cycles and unknown ids reported (pure). |
 | `src/status-bar.ts` | Status bar counts formatting, tones, tooltips and plugin key selection (pure). |
-| `src/worker.ts` | `board.current`, `board.create`, `board.watch`, `board.act`, `task.show`, `task.run`, `terminal.switch`, `agent.progress`, `setup.check`, `workspaces.list` and `workspaces.open` handlers, `agent.status.changed`, `workspace.removed` and `workspace.changed` listeners, status bar updates and `open-panel` command. |
+| `src/worker.ts` | `board.current`, `board.create`, `board.watch`, `board.act`, `task.show`, `task.run`, `terminal.switch`, `agent.progress`, `setup.check`, `setup.skills`, `workspaces.list` and `workspaces.open` handlers, `agent.status.changed`, `workspace.removed` and `workspace.changed` listeners, status bar updates and `open-panel` command. |
 | `src/agent-events.ts` | Matches `agent.status.changed` and `workspace.removed` to launched runs by worktree path, drops repeats and classifies progress hints (pure). |
 | `src/agent-progress.ts` | Formats agent progress hints, matches them to `doing` tasks and sequences, and derives Attention filter ids (pure). |
 | `src/agent-progress-panel.tsx` | Board-row hint badge, inspector progress section and terminal switcher (`orca terminal switch`), reading plugin storage and live `agent.progress` posts. |
@@ -214,6 +227,7 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/dispatch.ts` | Runs `dispatch` with `--json` and an explicit cwd; parsed JSON or a typed error. |
 | `src/setup-dispatch.ts` | Setup check of the dispatch binary: where it is, its version, and probes for JSON reads and mutations, `workspace adopt` and issue links. |
 | `src/setup-doctor.ts` | Setup check of board health: the warnings of `dispatch doctor --json` (the text report on older builds), plus a missing CLAUDE.md. |
+| `src/setup-skills.ts` | Setup check of the Dispatch skills (`dispatch skills list --json`) per runner, and Install skills / Update skills (`dispatch skills install` / `update --json`). |
 | `src/orca-cli.ts` | Runs `orca … --json`; resolves the binary from the app bundle. |
 | `src/setup-cli.ts` | Setup check of the orca CLI (setting, bundled or PATH; its version) and gh (installed, logged in; which issue features need it). |
 | `src/setup.ts` | The Setup report: each check's cause and fix, which actions a missing feature turns off, and the worker's cache of the checks. |
@@ -230,6 +244,7 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/fixtures-setup-cli.ts` | Recorded `orca --version`, `gh --version` and `gh auth status` output (logged in, logged out, bad token). |
 | `src/fixtures-setup.ts` | Recorded Setup probe output from five Dispatch builds, from before JSON output to master. |
 | `src/fixtures-setup-report.ts` | Setup reports built from the recorded Setup output, for tests and check scenarios. |
+| `src/fixtures-skills.ts` | Recorded `dispatch skills list`, `install` and `update` output (installed, missing, outdated, edited, global, no board) and the build before `dispatch skills`. |
 | `src/fixtures-doctor.ts` | Recorded `dispatch doctor` output: master boards (fresh, clean, missing or old instructions, no board) and a build before `doctor --json`. |
 | `src/test-stubs.ts` | Test sandboxes: a temp directory with copies of the `test/bin` stubs. |
 | `test/bin/dispatch`, `test/bin/orca` | Stand-in binaries the tests run (copied per sandbox); run from `test/bin` itself, a tripwire. |

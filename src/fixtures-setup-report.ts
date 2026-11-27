@@ -1,5 +1,6 @@
 // Setup reports (ST-04) built from recorded output: the five Dispatch builds' probes
-// (src/fixtures-setup.ts), `dispatch doctor` (src/fixtures-doctor.ts) and orca and gh
+// (src/fixtures-setup.ts), `dispatch doctor` (src/fixtures-doctor.ts), `dispatch skills list`
+// (src/fixtures-skills.ts) and orca and gh
 // (src/fixtures-setup-cli.ts), parsed by the checks' own parsers. Tests and check scenarios use
 // these; Orca never loads this file.
 import { DOCTOR, type DoctorScenario } from './fixtures-doctor.ts'
@@ -20,6 +21,8 @@ import {
   type FeatureResult
 } from './setup-dispatch.ts'
 import { CLAUDE_MD_MISSING, parseDoctorJson, type BoardDoctorCheck } from './setup-doctor.ts'
+import { SKILLS, type SkillsScenario } from './fixtures-skills.ts'
+import { parseSkillsList, type SkillsCheck } from './setup-skills.ts'
 
 export const SETUP_BIN = '/Users/me/bin/dispatch'
 export const SETUP_DIR = '/Users/me/orca/dispatch-board'
@@ -67,6 +70,11 @@ export function recordedDoctor(scenario: DoctorScenario, { claudeMd = scenario !
   return { status: 'checked', format: 'json', boardLoaded: parsed.boardLoaded, warnings, ok: warnings.every((w) => w.shellOnly) }
 }
 
+/** What checkSkills finds for a recorded `skills list --json` (or the pre-skills build's answer). */
+export function recordedSkills(scenario: SkillsScenario): SkillsCheck {
+  return parseSkillsList(SKILLS[scenario])
+}
+
 export const ORCA_FOUND: OrcaCliCheck = {
   status: 'found',
   bin: '/Applications/Orca.app/Contents/Resources/bin/orca',
@@ -90,17 +98,22 @@ export const GH_MISSING: GhCliCheck = {
 export type ReportParts = {
   dispatch?: DispatchBinaryCheck
   doctor?: BoardDoctorCheck | null
+  skills?: SkillsCheck | null
   orca?: OrcaCliCheck
   gh?: GhCliCheck
   dir?: string | null
 }
 
-/** A report from recorded parts; by default every check passes (master build, a clean board, gh logged in). */
+/**
+ * A report from recorded parts; by default every check passes (master build, a clean board, the
+ * skills installed globally, gh logged in).
+ */
 export function recordedReport(parts: ReportParts = {}): SetupReport {
   const dir = parts.dir === undefined ? SETUP_DIR : parts.dir
   return buildSetupReport({
     dispatch: parts.dispatch ?? recordedDispatch('master'),
     doctor: parts.doctor === undefined ? (dir ? recordedDoctor('clean') : null) : parts.doctor,
+    skills: parts.skills === undefined ? recordedSkills(dir ? 'list_global' : 'list_no_board') : parts.skills,
     orca: parts.orca ?? ORCA_FOUND,
     gh: parts.gh ?? recordedGh('json_logged_in'),
     dir,

@@ -1,7 +1,8 @@
 // The panel's Setup section (ST-04, issue #21): the worker's `setup.check` report, open when a
 // check fails and collapsed when all pass. Each problem names its cause, what it turns off, and the
 // command or button that fixes it. `blockedReason` tells the inspector and the board which actions
-// a missing feature turns off, with the reason drawn next to them.
+// a missing feature turns off, with the reason drawn next to them. Install skills and Update skills
+// (ST-05) ask the worker to run `dispatch skills install|update`, then check again.
 import { atom, Badge, Box, Button, Code, Collapsible, plugin, read, RelativeTime, Row, set, settings, shell, Stack, Text } from 'orca'
 import { requestError } from './actions.ts'
 import type { SetupCheckView, SetupFix, SetupGate, SetupProblem, SetupReport, SetupStatus } from './protocol.ts'
@@ -20,6 +21,9 @@ export const setupState = atom<SetupState>('setupState', { status: 'idle' })
 const setupToggle = atom<{ signature: string; open: boolean } | null>('setupToggle', null)
 /** Why the last fix button failed. */
 const fixError = atom<string | null>('setupFixError', null)
+/** The skills action running, if any, and what the last one did. */
+const skillsBusy = atom<'install' | 'update' | null>('setupSkillsBusy', null)
+const skillsNotice = atom<{ ok: boolean; message: string; warnings: string[] } | null>('setupSkillsNotice', null)
 
 let seq = 0
 /** The board directory of the last check, so a re-read of the same board does not ask again. */
@@ -32,6 +36,8 @@ let lastDir: string | null | undefined = undefined
  */
 export async function checkSetup(dir: string | null, { force = false, always = false }: { force?: boolean; always?: boolean } = {}): Promise<void> {
   if (!force && !always && dir === lastDir && read(setupState).status !== 'idle') return
+  // What Install or Update skills did belongs to the board it ran for.
+  if (dir !== lastDir) set(skillsNotice, null)
   lastDir = dir
   const mine = ++seq
   const before = currentReport()
@@ -112,8 +118,9 @@ export function SetupSection() {
     >
       <Stack gap="sm">
         {report.checks.map((c) => (
-          <CheckBlock key={c.id} check={c} />
+          <CheckBlock key={c.id} check={c} dir={report.dir} />
         ))}
+        <SkillsNotice />
         {state.status === 'error' ? (
           <Text size="xs" tone="warning">
             {`Could not check again: ${state.message}`}
@@ -149,7 +156,24 @@ function CheckAgain({ dir }: { dir: string | null }) {
   )
 }
 
-function CheckBlock({ check }: { check: SetupCheckView }) {
+function SkillsNotice() {
+  const n = read(skillsNotice)
+  if (!n) return null
+  return (
+    <Stack gap="xs">
+      <Text size="xs" tone={n.ok ? 'success' : 'danger'}>
+        {n.message}
+      </Text>
+      {n.warnings.map((w) => (
+        <Text key={w} size="xs" tone="warning">
+          {w}
+        </Text>
+      ))}
+    </Stack>
+  )
+}
+
+function CheckBlock({ check, dir }: { check: SetupCheckView; dir: string | null }) {
   return (
     <Box border radius="sm" paddingX="sm" paddingY="xs">
       <Stack gap="xs">
@@ -163,7 +187,7 @@ function CheckBlock({ check }: { check: SetupCheckView }) {
           {check.summary}
         </Text>
         {check.problems.map((p, i) => (
-          <ProblemBlock key={`${i}:${p.cause}`} problem={p} />
+          <ProblemBlock key={`${i}:${p.cause}`} problem={p} dir={dir} />
         ))}
         {check.details.map((d) => (
           <Text key={d} size="xs" muted>
@@ -175,7 +199,7 @@ function CheckBlock({ check }: { check: SetupCheckView }) {
   )
 }
 
-function ProblemBlock({ problem }: { problem: SetupProblem }) {
+function ProblemBlock({ problem, dir }: { problem: SetupProblem; dir: string | null }) {
   const commands = problem.fixes.filter((f): f is Extract<SetupFix, { kind: 'command' }> => f.kind === 'command')
   const buttons = problem.fixes.filter((f): f is Exclude<SetupFix, { kind: 'command' }> => f.kind !== 'command')
   return (
@@ -200,7 +224,7 @@ function ProblemBlock({ problem }: { problem: SetupProblem }) {
       {buttons.length > 0 ? (
         <Row gap="xs" wrap>
           {buttons.map((b) => (
-            <FixButton key={b.kind === 'link' ? b.url : `${b.key}=${b.value}`} fix={b} />
+            <FixButton key={fixKey(b)} fix={b} dir={dir} />
           ))}
         </Row>
       ) : null}
@@ -208,7 +232,29 @@ function ProblemBlock({ problem }: { problem: SetupProblem }) {
   )
 }
 
-function FixButton({ fix }: { fix: Exclude<SetupFix, { kind: 'command' }> }) {
+function fixKey(b: Exclude<SetupFix, { kind: 'command' }>): string {
+  if (b.kind === 'link') return b.url
+  if (b.kind === 'skills') return `skills:${b.action}`
+  return `${b.key}=${b.value}`
+}
+
+function FixButton({ fix, dir }: { fix: Exclude<SetupFix, { kind: 'command' }>; dir: string | null }) {
+  if (fix.kind === 'skills') {
+    const busy = read(skillsBusy)
+    const where = fix.action === 'install' || fix.global ? 'in your user skills folders' : `in your user skills folders and ${dir ?? 'the board'}`
+    return (
+      <Button
+        size="xs"
+        variant="solid"
+        icon={fix.action === 'install' ? 'download' : 'refresh'}
+        disabled={busy !== null || read(setupState).status === 'loading'}
+        tooltip={`Runs dispatch skills ${fix.action} for ${fix.runners.join(' and ')} ${where}. Copies you edited are left alone.`}
+        onPress={() => runSkills(fix.action, fix.runners, dir)}
+      >
+        {busy === fix.action ? `${fix.label}…` : fix.label}
+      </Button>
+    )
+  }
   if (fix.kind === 'link')
     return (
       <Button size="xs" variant="ghost" icon="open-external" tooltip={fix.url} onPress={() => openLink(fix.url)}>
@@ -230,6 +276,23 @@ async function applySetting(key: string, value: string): Promise<void> {
   } catch (e) {
     set(fixError, `Could not change ${key}: ${requestError(e).message}`)
   }
+}
+
+/** Runs Install or Update skills in the worker, shows what it did, then checks the skills again. */
+async function runSkills(action: 'install' | 'update', runners: string[], dir: string | null): Promise<void> {
+  if (read(skillsBusy)) return
+  set(fixError, null)
+  set(skillsNotice, null)
+  set(skillsBusy, action)
+  try {
+    const answer = await plugin.request('setup.skills', { dir, action, runners }, { timeoutMs: 120_000 })
+    set(skillsNotice, answer)
+  } catch (e) {
+    set(skillsNotice, { ok: false, message: `Could not ${action} skills: ${requestError(e).message}`, warnings: [] })
+  } finally {
+    set(skillsBusy, null)
+  }
+  await checkSetup(dir, { always: true })
 }
 
 async function openLink(url: string): Promise<void> {

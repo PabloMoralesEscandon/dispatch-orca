@@ -22,10 +22,10 @@ cmd="$1"
 json=no
 for a in "$@"; do [ "$a" = "--json" ] && json=yes; done
 # Recorded answers written by answerWith(): answer-<command>.{out,err,code} next to the board, keyed
-# by the command words (start, task_add, dep_remove, …; doctor and doctor_--json apart). They win
+# by the command words (start, task_add, dep_remove, skills_list, …; doctor and doctor_--json apart). They win
 # over everything below.
 case "$cmd" in
-  task|group|dep|workspace) key="$1_$2" ;;
+  task|group|dep|workspace|skills) key="$1_$2" ;;
   doctor) key=doctor; [ "$json" = yes ] && key=doctor_--json ;;
   *) key="$1" ;;
 esac

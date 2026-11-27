@@ -9,6 +9,7 @@ import {
   recordedDoctor,
   recordedGh,
   recordedReport,
+  recordedSkills,
   SETUP_DIR
 } from './fixtures-setup-report.ts'
 import type { SetupCheckView, SetupReport } from './protocol.ts'
@@ -22,7 +23,7 @@ test('all passing: ok, nothing turned off, every check ok', () => {
   const r = recordedReport()
   assert.equal(r.ok, true)
   assert.deepEqual(r.blocked, {})
-  assert.deepEqual(r.checks.map((c) => [c.id, c.status]), [['dispatch', 'ok'], ['board', 'ok'], ['orca', 'ok'], ['gh', 'ok']])
+  assert.deepEqual(r.checks.map((c) => [c.id, c.status]), [['dispatch', 'ok'], ['board', 'ok'], ['skills', 'ok'], ['orca', 'ok'], ['gh', 'ok']])
   assert.equal(check(r, 'dispatch').summary, 'dispatch 0.1.0, every feature the panel uses')
   assert.equal(r.dir, SETUP_DIR)
 })
@@ -164,6 +165,7 @@ function counting() {
   const runners: SetupRunners = {
     dispatch: async (bin) => (calls.push(`dispatch ${bin}`), recordedDispatch('master')),
     doctor: async (bin, dir) => (calls.push(`doctor ${dir}`), recordedDoctor('clean')),
+    skills: async (bin, dir) => (calls.push(`skills ${dir}`), recordedSkills(dir ? 'list_global' : 'list_no_board')),
     orca: async (setting) => (calls.push(`orca ${setting}`), ORCA_FOUND),
     gh: async () => (calls.push('gh'), recordedGh('json_logged_in')),
     now: () => now++
@@ -176,14 +178,25 @@ const cfg = { dispatchPath: 'dispatch', orcaPath: '' }
 test('results are cached: a second report runs nothing; another board runs only doctor', async () => {
   const { calls, checker } = counting()
   const first = await checker.report(cfg, '/b1')
-  assert.deepEqual(calls.splice(0), ['dispatch dispatch', 'orca ', 'gh', 'doctor /b1'])
+  assert.deepEqual(calls.splice(0), ['dispatch dispatch', 'orca ', 'gh', 'doctor /b1', 'skills /b1'])
   const again = await checker.report(cfg, '/b1')
   assert.deepEqual(calls, [])
   assert.equal(again.checkedAt, first.checkedAt, 'the cached results keep their time')
   await checker.report(cfg, '/b2')
-  assert.deepEqual(calls.splice(0), ['doctor /b2'])
+  assert.deepEqual(calls.splice(0), ['doctor /b2', 'skills /b2'])
+  await checker.report(cfg, null)
+  assert.deepEqual(calls.splice(0), ['skills null'], 'the global skills, once')
   await checker.report(cfg, null)
   assert.deepEqual(calls, [])
+})
+
+test('clearSkills runs only the skills check again (after Install or Update skills)', async () => {
+  const { calls, checker } = counting()
+  await checker.report(cfg, '/b1')
+  calls.length = 0
+  checker.clearSkills()
+  await checker.report(cfg, '/b1')
+  assert.deepEqual(calls, ['skills /b1'])
 })
 
 test('force and clear run every check again; a changed setting runs its own check', async () => {
@@ -191,18 +204,18 @@ test('force and clear run every check again; a changed setting runs its own chec
   await checker.report(cfg, '/b1')
   calls.length = 0
   await checker.report(cfg, '/b1', true)
-  assert.deepEqual(calls.splice(0), ['dispatch dispatch', 'orca ', 'gh', 'doctor /b1'])
+  assert.deepEqual(calls.splice(0), ['dispatch dispatch', 'orca ', 'gh', 'doctor /b1', 'skills /b1'])
   checker.clear()
   await checker.report(cfg, null)
-  assert.deepEqual(calls.splice(0), ['dispatch dispatch', 'orca ', 'gh'])
+  assert.deepEqual(calls.splice(0), ['dispatch dispatch', 'orca ', 'gh', 'skills null'])
   await checker.report({ dispatchPath: '/opt/dispatch', orcaPath: '' }, '/b1')
-  assert.deepEqual(calls.splice(0), ['dispatch /opt/dispatch', 'doctor /b1'])
+  assert.deepEqual(calls.splice(0), ['dispatch /opt/dispatch', 'doctor /b1', 'skills /b1'])
 })
 
 test('concurrent reports share one run of each check', async () => {
   const { calls, checker } = counting()
   await Promise.all([checker.report(cfg, '/b1'), checker.report(cfg, '/b1'), checker.report(cfg, '/b1')])
-  assert.deepEqual(calls.sort(), ['dispatch dispatch', 'doctor /b1', 'gh', 'orca '])
+  assert.deepEqual(calls.sort(), ['dispatch dispatch', 'doctor /b1', 'gh', 'orca ', 'skills /b1'])
 })
 
 test('a check that throws is not cached', async () => {
@@ -215,6 +228,7 @@ test('a check that throws is not cached', async () => {
         return recordedDispatch('master')
       },
       doctor: async () => recordedDoctor('clean'),
+      skills: async () => recordedSkills('list_no_board'),
       orca: async () => ORCA_FOUND,
       gh: async () => recordedGh('json_logged_in'),
       now: () => 1

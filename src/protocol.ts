@@ -355,6 +355,13 @@ export type SetupFix =
   | { kind: 'setting'; key: 'dispatchPath' | 'orcaPath'; value: string; label: string }
   /** A button that opens a page (an install guide, the Dispatch change a feature needs). */
   | { kind: 'link'; url: string; label: string }
+  /**
+   * Install skills / Update skills (ST-05): `setup.skills` runs `dispatch skills install --global`
+   * or `dispatch skills update` for `runners`. Install is always global: agents started in Orca
+   * worktrees load only the global copies. `global` on an update: no board was listed, so it
+   * reaches only the global copies.
+   */
+  | { kind: 'skills'; action: 'install' | 'update'; runners: string[]; global: boolean; label: string }
 
 export type SetupProblem = {
   /** What is wrong, in a sentence. */
@@ -367,7 +374,7 @@ export type SetupProblem = {
 }
 
 export type SetupCheckView = {
-  id: 'dispatch' | 'board' | 'orca' | 'gh'
+  id: 'dispatch' | 'board' | 'skills' | 'orca' | 'gh'
   title: string
   status: SetupStatus
   /** One line: what was found, or the main problem. */
@@ -391,6 +398,9 @@ export type SetupReport = {
   /** Only gates that are closed are present. */
   blocked: Partial<Record<SetupGate, string>>
 }
+
+/** What Install skills or Update skills did (ST-05). `warnings`: copies Dispatch kept (edited, unstamped, newer). */
+export type SkillsAnswer = { ok: boolean; message: string; warnings: string[] }
 
 /** One Dispatch workspace record, from `dispatch workspace list --json`. */
 export type DispatchWorkspace = {
@@ -553,10 +563,18 @@ declare module 'orca' {
     }
     /**
      * The Setup checks (ST-04): the dispatch binary and its features, `dispatch doctor` on the
-     * board in `dir` (none when null), the orca CLI and gh. Results are cached until a setting
-     * changes; `force` (Refresh, Check again) runs them all again.
+     * board in `dir` (none when null), the Dispatch skills (ST-05), the orca CLI and gh. Results
+     * are cached until a setting changes; `force` (Refresh, Check again) runs them all again.
      */
     'setup.check': { input: { dir: string | null; force?: boolean }; output: SetupReport }
+    /**
+     * Install skills / Update skills (ST-05): `dispatch skills install --global` or `dispatch
+     * skills update`, with `--json --runner <r>` for each of `runners` (Run with agent's runners
+     * only), never with --force. Run in the board in `dir` (update then covers its copies too), or a
+     * temp directory when null. Drops the cached skills check, so the next `setup.check` reads
+     * them again.
+     */
+    'setup.skills': { input: { dir: string | null; action: 'install' | 'update'; runners: string[] }; output: SkillsAnswer }
     /**
      * Dispatch workspaces in `dir` paired with Orca worktrees of `repoId`, with filesystem
      * existence and git dirty status for each local worktree (WS-01, DO-09).
