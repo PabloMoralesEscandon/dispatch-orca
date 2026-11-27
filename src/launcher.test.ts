@@ -1,6 +1,7 @@
 // The board file format (src/launcher.ts): what names a board directory, and what the editor writes.
 import { assert, test } from 'orca/testing'
-import { formatLauncher, isBoardPath, LAUNCHER_MAX_BYTES, parseLauncher } from './launcher.ts'
+import { readFile } from 'node:fs/promises'
+import { formatLauncher, isBoardPath, LAUNCHER_EXTENSION, LAUNCHER_MAX_BYTES, parseLauncher } from './launcher.ts'
 
 test('a board file names its directory under "board", absolute or from ~', () => {
   assert.deepEqual(parseLauncher('{"board": "~/orca/dispatch-board"}'), { ok: true, dir: '~/orca/dispatch-board', rest: {} })
@@ -45,4 +46,11 @@ test('the editor writes the directory first and keeps the rest of the file', () 
 test('board paths', () => {
   for (const ok of ['/a', '~', '~/a', 'C:\\a', 'c:/a', '\\\\server\\share']) assert.ok(isBoardPath(ok), ok)
   for (const bad of ['a', './a', '../a', '~a', 'C:a', '']) assert.ok(!isBoardPath(bad), bad)
+})
+
+test('the board editor opens the extension the board file format names', async () => {
+  const manifest = JSON.parse(await readFile(new URL('../orca-plugin.json', import.meta.url).pathname, 'utf8'))
+  const editor = manifest.contributes.customEditors.find((e: { id: string }) => e.id === 'board')
+  assert.deepEqual(editor.extensions, [LAUNCHER_EXTENSION])
+  assert.equal(editor.priority, 'default')
 })

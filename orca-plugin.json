@@ -54,7 +54,7 @@
       {
         "id": "counts",
         "icon": "blocks",
-        "tooltip": "Dispatch \u2014 click to open panel",
+        "tooltip": "Dispatch — click to open panel",
         "command": "open-panel"
       }
     ],
