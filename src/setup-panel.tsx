@@ -9,9 +9,9 @@ import type { SetupCheckView, SetupFix, SetupGate, SetupProblem, SetupReport, Se
 
 type SetupState =
   | { status: 'idle' }
-  | { status: 'loading'; report: SetupReport | null }
-  | { status: 'ok'; report: SetupReport }
-  | { status: 'error'; message: string; report: SetupReport | null }
+  | { status: 'loading'; dir: string | null; repoId: string | null; report: SetupReport | null }
+  | { status: 'ok'; dir: string | null; repoId: string | null; report: SetupReport }
+  | { status: 'error'; dir: string | null; repoId: string | null; message: string; report: SetupReport | null }
 
 export const setupState = atom<SetupState>('setupState', { status: 'idle' })
 /**
@@ -26,28 +26,33 @@ const skillsBusy = atom<'install' | 'update' | null>('setupSkillsBusy', null)
 const skillsNotice = atom<{ ok: boolean; message: string; warnings: string[] } | null>('setupSkillsNotice', null)
 
 let seq = 0
-/** The board directory of the last check, so a re-read of the same board does not ask again. */
-let lastDir: string | null | undefined = undefined
 
 /**
  * Asks the worker for the Setup report. The worker caches the checks; `force` runs them again
- * (Refresh, Check again). Without `force`, a check for the same board as last time is skipped
- * unless `always` is set (the panel opened, or a setting changed).
+ * (Refresh, Check again). Without `force`, a check for the same board and repo as last time is
+ * skipped unless `always` is set (the panel opened, or a setting changed).
  */
-export async function checkSetup(dir: string | null, { force = false, always = false }: { force?: boolean; always?: boolean } = {}): Promise<void> {
-  if (!force && !always && dir === lastDir && read(setupState).status !== 'idle') return
+export async function checkSetup(
+  dir: string | null,
+  { force = false, always = false, repoId = null }: { force?: boolean; always?: boolean; repoId?: string | null } = {}
+): Promise<void> {
+  const prev = read(setupState)
+  if (!force && !always && prev.status !== 'idle' && dir === prev.dir && repoId === prev.repoId) return
   // What Install or Update skills did belongs to the board it ran for.
-  if (dir !== lastDir) set(skillsNotice, null)
-  lastDir = dir
+  if (prev.status !== 'idle' && dir !== prev.dir) set(skillsNotice, null)
   const mine = ++seq
   const before = currentReport()
-  set(setupState, { status: 'loading', report: before })
+  set(setupState, { status: 'loading', dir, repoId, report: before })
   try {
-    // Probing dispatch, doctor and gh auth status can take several seconds on a cold start.
-    const report = await plugin.request('setup.check', { dir, ...(force ? { force: true } : {}) }, { timeoutMs: 60_000 })
-    if (mine === seq) set(setupState, { status: 'ok', report })
+    // Probing dispatch, doctor, harnesses and gh auth status can take several seconds on a cold start.
+    const report = await plugin.request(
+      'setup.check',
+      { dir, ...(repoId ? { repoId } : {}), ...(force ? { force: true } : {}) },
+      { timeoutMs: 60_000 }
+    )
+    if (mine === seq) set(setupState, { status: 'ok', dir, repoId, report })
   } catch (e) {
-    if (mine === seq) set(setupState, { status: 'error', message: requestError(e).message, report: before })
+    if (mine === seq) set(setupState, { status: 'error', dir, repoId, message: requestError(e).message, report: before })
   }
 }
 
@@ -97,7 +102,7 @@ export function SetupSection() {
           <Text size="sm" tone="warning">
             {state.message}
           </Text>
-          <CheckAgain dir={lastDir ?? null} />
+          <CheckAgain dir={state.dir} repoId={state.repoId} />
         </Stack>
       </Collapsible>
     ) : (
@@ -132,7 +137,7 @@ export function SetupSection() {
           </Text>
         ) : null}
         <Row gap="xs" align="center">
-          <CheckAgain dir={report.dir} />
+          <CheckAgain dir={state.dir} repoId={state.repoId} />
           {state.status === 'loading' ? (
             <Text muted size="xs">
               Checking…
@@ -148,9 +153,15 @@ export function SetupSection() {
   )
 }
 
-function CheckAgain({ dir }: { dir: string | null }) {
+function CheckAgain({ dir, repoId }: { dir: string | null; repoId: string | null }) {
   return (
-    <Button size="xs" variant="outline" icon="refresh" disabled={read(setupState).status === 'loading'} onPress={() => checkSetup(dir, { force: true })}>
+    <Button
+      size="xs"
+      variant="outline"
+      icon="refresh"
+      disabled={read(setupState).status === 'loading'}
+      onPress={() => checkSetup(dir, { force: true, repoId })}
+    >
       Check again
     </Button>
   )
@@ -292,7 +303,8 @@ async function runSkills(action: 'install' | 'update', runners: string[], dir: s
   } finally {
     set(skillsBusy, null)
   }
-  await checkSetup(dir, { always: true })
+  const current = read(setupState)
+  await checkSetup(dir, { always: true, repoId: current.status === 'idle' ? null : current.repoId })
 }
 
 async function openLink(url: string): Promise<void> {

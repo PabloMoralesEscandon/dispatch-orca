@@ -1,13 +1,15 @@
 // The Setup section's report (ST-04, issue #21): the checks of src/setup-dispatch.ts,
-// src/setup-doctor.ts, src/setup-skills.ts (ST-05) and src/setup-cli.ts turned into what the panel
-// draws. Each failing check
+// src/setup-doctor.ts, src/setup-skills.ts (ST-05), src/setup-cli.ts and src/harnesses.ts (ST-06)
+// turned into what the panel draws. Each failing check
 // names its cause and the command or button that fixes it, and the report says which panel actions
 // a missing feature turns off (`blocked`), with the reason the panel shows next to them.
 //
 // `buildSetupReport` is pure. `SetupChecker` runs the checks and caches each result: the binaries
-// per setting, doctor and the skills per board directory. A settings change (`clear`) or Refresh (`force`) runs
-// them again; concurrent asks share one run.
-import type { SetupCheckView, SetupFix, SetupGate, SetupProblem, SetupReport, SetupStatus } from './protocol.ts'
+// per setting, doctor and the skills per board directory, and harnesses per repo. A settings change
+// (`clear`) or Refresh (`force`) runs them again; concurrent asks share one run.
+import { AGENT_INSTALLED_SINCE, FALLBACK_HARNESSES, harnessListFrom } from './harnesses.ts'
+import { resolveOrcaBin, runOrca } from './orca-cli.ts'
+import type { Harness, HarnessList, SetupCheckView, SetupFix, SetupGate, SetupProblem, SetupReport, SetupStatus } from './protocol.ts'
 import { checkGhCli, checkOrcaCli, GH_AFFECTS, GH_UNAFFECTED, ORCA_NEEDS, type GhCliCheck, type OrcaCliCheck } from './setup-cli.ts'
 import { checkDispatchBinary, DISPATCH_FEATURES, FEATURE_INFO, type DispatchBinaryCheck, type DispatchFeature } from './setup-dispatch.ts'
 import { checkBoardDoctor, type BoardDoctorCheck, type DoctorWarning } from './setup-doctor.ts'
@@ -23,6 +25,8 @@ export type SetupInputs = {
   /** Null when dispatch was not found. */
   skills: SkillsCheck | null
   orca: OrcaCliCheck
+  /** Null when the orca CLI was not found. */
+  harnesses: HarnessList | null
   gh: GhCliCheck
   /** The board directory doctor ran in. */
   dir: string | null
@@ -36,6 +40,7 @@ export function buildSetupReport(input: SetupInputs): SetupReport {
     boardView(input.doctor, input.dispatch, input.dir, skillsChecked),
     skillsView(input.skills, input.dispatch, input.dir),
     orcaView(input.orca),
+    harnessesView(input.harnesses, input.orca),
     ghView(input.gh)
   ]
   return {
@@ -328,6 +333,100 @@ function orcaView(c: OrcaCliCheck): SetupCheckView {
   }
 }
 
+// --------------------------------------------------------------------------------------- harnesses
+
+/**
+ * The agent harnesses Orca reports (`orca agent installed`, ST-06, issue #23). When the command is
+ * missing (Orca older than 1.4.263) or fails, Run with agent falls back to claude and codex, so
+ * this warns and turns nothing off.
+ */
+function harnessesView(h: HarnessList | null, orca: OrcaCliCheck): SetupCheckView {
+  const title = 'Agent harnesses'
+  if (orca.status === 'missing' || !h)
+    return { id: 'harnesses', title, status: 'skip', summary: 'Needs the orca CLI to list available harnesses', problems: [], details: [] }
+  const hostNote = h.command && !h.command.includes(' --worktree ') ? ['Listed for this host.'] : []
+
+  if (h.source === 'orca') {
+    if (h.harnesses.length === 0)
+      return {
+        id: 'harnesses',
+        title,
+        status: 'warn',
+        summary: 'No installed harnesses reported by Orca',
+        problems: [
+          {
+            cause: h.message ?? 'Orca reports no installed agents that can start. Install one, or turn one on in Settings → Agents.',
+            affects: 'Run with agent',
+            fixes: [],
+            note: 'After installing or enabling an agent, press Check again.'
+          }
+        ],
+        details: hostNote
+      }
+    return {
+      id: 'harnesses',
+      title,
+      status: 'ok',
+      summary: h.harnesses.map(harnessSummaryLabel).join(', '),
+      problems: [],
+      details: [...h.harnesses.map(harnessDetailLine), ...hostNote]
+    }
+  }
+
+  const fallbackHarnesses = h.harnesses.length > 0 ? h.harnesses : FALLBACK_HARNESSES
+  const fallbackIds = list(fallbackHarnesses.map((item) => item.id))
+  const affects = `Run with agent offers only ${fallbackIds} instead of every harness installed in Orca`
+  const details = [`Fallback: ${fallbackHarnesses.map(harnessSummaryLabel).join(', ')}`]
+
+  if (h.reason === 'unsupported')
+    return {
+      id: 'harnesses',
+      title,
+      status: 'warn',
+      summary: `This Orca cannot list harnesses (needs Orca ${AGENT_INSTALLED_SINCE} or newer)`,
+      problems: [
+        {
+          cause:
+            h.message ??
+            `This Orca cannot list installed agents: \`orca agent installed\` needs Orca ${AGENT_INSTALLED_SINCE} or newer. Offering ${fallbackIds}.`,
+          affects,
+          fixes: [],
+          note: `Update Orca to ${AGENT_INSTALLED_SINCE} or newer, then press Check again.`
+        }
+      ],
+      details
+    }
+
+  return {
+    id: 'harnesses',
+    title,
+    status: 'warn',
+    summary: 'Could not list harnesses from Orca',
+    problems: [
+      {
+        cause: h.message ?? `Orca could not list installed agents. Offering ${fallbackIds}.`,
+        affects,
+        fixes: h.command ? [{ kind: 'command', command: quoteHarnessCommand(h.command) }] : []
+      }
+    ],
+    details
+  }
+}
+
+function harnessSummaryLabel(h: Harness): string {
+  return h.default ? `${h.name} (default)` : h.name
+}
+
+function harnessDetailLine(h: Harness): string {
+  if (h.name === h.id) return h.default ? `${h.id} (default)` : h.id
+  return h.default ? `${h.name} (${h.id}, default)` : `${h.name} (${h.id})`
+}
+
+function quoteHarnessCommand(command: string): string {
+  const m = /^(orca agent installed --worktree )(.+)( --json)$/.exec(command)
+  return m ? `${m[1]}${shellQuote(m[2])}${m[3]}` : command
+}
+
 // ---------------------------------------------------------------------------------------------- gh
 
 function ghView(c: GhCliCheck): SetupCheckView {
@@ -402,17 +501,30 @@ export type SetupRunners = {
   doctor: (bin: string, dir: string) => Promise<BoardDoctorCheck>
   skills: (bin: string, dir: string | null) => Promise<SkillsCheck>
   orca: (setting: string) => Promise<OrcaCliCheck>
+  harnesses: (setting: string, repoId: string | null) => Promise<HarnessList>
   gh: () => Promise<GhCliCheck>
   now: () => number
 }
 
 /** The real checks. `ghBin` is for tests: the plugin has no setting for gh and finds it on PATH. */
-export function defaultRunners(ghBin = 'gh', execPath: string = process.execPath): SetupRunners {
+export function defaultRunners(
+  ghBin = 'gh',
+  execPath: string = process.execPath,
+  harnesses?: (setting: string, repoId: string | null) => Promise<HarnessList>
+): SetupRunners {
   return {
     dispatch: (bin) => checkDispatchBinary({ bin }),
     doctor: (bin, cwd) => checkBoardDoctor({ bin, cwd }),
     skills: (bin, dir) => checkSkills({ bin, dir }),
     orca: (setting) => checkOrcaCli({ setting, execPath }),
+    harnesses:
+      harnesses ??
+      (async (setting) => {
+        const bin = resolveOrcaBin(setting, execPath)
+        const args = ['agent', 'installed']
+        const out = await runOrca(args, { bin, timeoutMs: 15_000 })
+        return harnessListFrom(out, ['orca', ...args, '--json'].join(' '), Date.now())
+      }),
     gh: () => checkGhCli({ bin: ghBin }),
     now: () => Date.now()
   }
@@ -422,7 +534,7 @@ type Cached<T> = { key: string; at: number; value: Promise<T> }
 
 /**
  * Runs the Setup checks and keeps each result until `clear` (a setting changed) or a forced run.
- * The keys hold what a result depends on, so a different binary or board runs its check anew.
+ * The keys hold what a result depends on, so a different binary, board or repo runs its check anew.
  */
 export class SetupChecker {
   private dispatch: Cached<DispatchBinaryCheck> | null = null
@@ -431,6 +543,8 @@ export class SetupChecker {
   private doctors = new Map<string, Cached<BoardDoctorCheck>>()
   /** Keyed by board directory, '' for none. */
   private skills = new Map<string, Cached<SkillsCheck>>()
+  /** Keyed by Orca repo id, '' for this host (no repo focused). */
+  private harnesses = new Map<string, Cached<HarnessList>>()
 
   constructor(private readonly runners: SetupRunners) {}
 
@@ -440,6 +554,7 @@ export class SetupChecker {
     this.gh = null
     this.doctors.clear()
     this.skills.clear()
+    this.harnesses.clear()
   }
 
   /** Drops the skills results (Install or Update skills ran), so the next report lists them again. */
@@ -447,37 +562,56 @@ export class SetupChecker {
     this.skills.clear()
   }
 
-  async report(cfg: SetupConfig, dir: string | null, force = false): Promise<SetupReport> {
+  /** Drops the harness results (`agents.installed` was forced), so the next report reads them again. */
+  clearHarnesses(): void {
+    this.harnesses.clear()
+  }
+
+  async report(cfg: SetupConfig, dir: string | null, force = false, repoId: string | null = null): Promise<SetupReport> {
     if (force) this.clear()
     const dispatchKey = cfg.dispatchPath
+    const orcaKey = cfg.orcaPath
     this.dispatch = this.reuse(this.dispatch, dispatchKey, () => this.runners.dispatch(cfg.dispatchPath))
-    this.orca = this.reuse(this.orca, cfg.orcaPath, () => this.runners.orca(cfg.orcaPath))
+    this.orca = this.reuse(this.orca, orcaKey, () => this.runners.orca(cfg.orcaPath))
     this.gh = this.reuse(this.gh, '', () => this.runners.gh())
     const dispatch = this.dispatch
     const orca = this.orca
     const gh = this.gh
-    let doctor: Cached<BoardDoctorCheck> | null = null
-    let skills: Cached<SkillsCheck> | null = null
-    const binary = await dispatch.value
-    if (dir && binary.status === 'found') {
-      const doctorKey = `${dispatchKey}\n${dir}`
-      doctor = this.reuse(this.doctors.get(dir) ?? null, doctorKey, () => this.runners.doctor(cfg.dispatchPath, dir))
-      this.doctors.set(dir, doctor)
-    }
-    if (binary.status === 'found') {
-      const skillsKey = `${dispatchKey}\n${dir ?? ''}`
-      skills = this.reuse(this.skills.get(dir ?? '') ?? null, skillsKey, () => this.runners.skills(cfg.dispatchPath, dir))
-      this.skills.set(dir ?? '', skills)
-    }
-    const [o, g, d, k] = await Promise.all([orca.value, gh.value, doctor?.value ?? null, skills?.value ?? null])
+    const dispatchReady = dispatch.value.then((binary) => {
+      let doctor: Cached<BoardDoctorCheck> | null = null
+      let skills: Cached<SkillsCheck> | null = null
+      if (dir && binary.status === 'found') {
+        const doctorKey = `${dispatchKey}\n${dir}`
+        doctor = this.reuse(this.doctors.get(dir) ?? null, doctorKey, () => this.runners.doctor(cfg.dispatchPath, dir))
+        if (this.dispatch === dispatch) this.doctors.set(dir, doctor)
+      }
+      if (binary.status === 'found') {
+        const skillsKey = `${dispatchKey}\n${dir ?? ''}`
+        skills = this.reuse(this.skills.get(dir ?? '') ?? null, skillsKey, () => this.runners.skills(cfg.dispatchPath, dir))
+        if (this.dispatch === dispatch) this.skills.set(dir ?? '', skills)
+      }
+      return { binary, doctor, skills }
+    })
+    const orcaReady = orca.value.then((o) => {
+      let harnesses: Cached<HarnessList> | null = null
+      if (o.status === 'found') {
+        const harnessKey = `${orcaKey}\n${repoId ?? ''}`
+        harnesses = this.reuse(this.harnesses.get(repoId ?? '') ?? null, harnessKey, () => this.runners.harnesses(cfg.orcaPath, repoId))
+        if (this.orca === orca) this.harnesses.set(repoId ?? '', harnesses)
+      }
+      return { orca: o, harnesses }
+    })
+    const [{ binary, doctor, skills }, { orca: o, harnesses: hCached }, g] = await Promise.all([dispatchReady, orcaReady, gh.value])
+    const [d, k, h] = await Promise.all([doctor?.value ?? null, skills?.value ?? null, hCached?.value ?? null])
     return buildSetupReport({
       dispatch: binary,
       doctor: d,
       skills: k,
       orca: o,
+      harnesses: h,
       gh: g,
       dir,
-      checkedAt: Math.min(dispatch.at, orca.at, gh.at, doctor?.at ?? Infinity, skills?.at ?? Infinity)
+      checkedAt: Math.min(dispatch.at, orca.at, gh.at, doctor?.at ?? Infinity, skills?.at ?? Infinity, hCached?.at ?? Infinity)
     })
   }
 
@@ -491,6 +625,7 @@ export class SetupChecker {
       if (this.gh === (entry as unknown)) this.gh = null
       for (const [k, v] of this.doctors) if (v === (entry as unknown)) this.doctors.delete(k)
       for (const [k, v] of this.skills) if (v === (entry as unknown)) this.skills.delete(k)
+      for (const [k, v] of this.harnesses) if (v === (entry as unknown)) this.harnesses.delete(k)
     })
     return entry
   }

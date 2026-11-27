@@ -384,7 +384,7 @@ export type SetupProblem = {
 }
 
 export type SetupCheckView = {
-  id: 'dispatch' | 'board' | 'skills' | 'orca' | 'gh'
+  id: 'dispatch' | 'board' | 'skills' | 'orca' | 'harnesses' | 'gh'
   title: string
   status: SetupStatus
   /** One line: what was found, or the main problem. */
@@ -636,10 +636,11 @@ declare module 'orca' {
     'agent.sendBack': { input: { dir: string; id: string }; output: SendBackAnswer }
     /**
      * The Setup checks (ST-04): the dispatch binary and its features, `dispatch doctor` on the
-     * board in `dir` (none when null), the Dispatch skills (ST-05), the orca CLI and gh. Results
-     * are cached until a setting changes; `force` (Refresh, Check again) runs them all again.
+     * board in `dir` (none when null), the Dispatch skills (ST-05), the orca CLI, the available
+     * agent harnesses for `repoId` (ST-06, or this host when null) and gh. Results are cached
+     * until a setting changes; `force` (Refresh, Check again) runs them all again.
      */
-    'setup.check': { input: { dir: string | null; force?: boolean }; output: SetupReport }
+    'setup.check': { input: { dir: string | null; repoId?: string | null; force?: boolean }; output: SetupReport }
     /**
      * Install skills / Update skills (ST-05): `dispatch skills install --global` or `dispatch
      * skills update`, with `--json --runner <r>` for each of `runners` (Run with agent's runners

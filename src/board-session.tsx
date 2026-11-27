@@ -101,7 +101,7 @@ export async function refresh({ reuse = false, retried = false, forceSetup = fal
     }
     // A re-read of the same board keeps its Setup results; a new focus, a setting or Refresh asks
     // again (the worker answers from its cache unless forced).
-    void checkSetup(setupDir(answer), { always: !reuse, force: forceSetup })
+    void checkSetup(setupDir(answer), { always: !reuse, force: forceSetup, repoId: setupRepoId(answer) })
   } catch (e) {
     if (mine !== seq || controller.signal.aborted) return
     set(view, { state: 'error', repo: null, dir: null, error: requestError(e) })
@@ -136,6 +136,13 @@ export function applyBoard(board: BoardData | null): void {
 export function setupDir(v: BoardView): string | null {
   if (v.state === 'bound') return v.board.dir
   if (v.state === 'error') return v.dir
+  return null
+}
+
+/** The Orca repo Setup lists available harnesses for, or null when none is focused. */
+export function setupRepoId(v: BoardView): string | null {
+  if (v.state === 'bound' || v.state === 'unbound') return v.repo.id
+  if (v.state === 'error') return v.repo?.id ?? null
   return null
 }
 
