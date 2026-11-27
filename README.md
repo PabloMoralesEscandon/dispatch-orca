@@ -39,6 +39,7 @@ panel in the right sidebar and bind a board (below).
 | `workspace:read` | The focused workspace's name, branch and terminals, to find its repo ([ADR 0005](docs/adr/0005-board-binding.md)), keep the status bar counts current on focus changes (`workspace.changed`), and `workspace.removed` events for launched runs. |
 | `workspace:write` | Opens a workspace in Orca (`workspace.open`) when you press Open in the Workspaces tab. |
 | `agent:read` | `agent.status.changed` events, matched by worktree path to runs this plugin started (ignoring foreign workspaces and repeats) as read-only progress hints ([ADR 0003](docs/adr/0003-task-state-only-through-dispatch.md)). |
+| `notifications:show` | A desktop notification when an agent this plugin started needs attention (`blocked`, `waiting`, a failure) or the health check flags it dead, stalled or not finished (AG-04). |
 
 With that access, the plugin only:
 
@@ -64,6 +65,10 @@ With that access, the plugin only:
   terminal send` to type its brief once the task is started. To undo a failed run, `orca terminal
   close`, `orca terminal show`, `git status --porcelain` in the new worktree and
   `orca worktree rm --delete-branch`, but only for a worktree the run created and left clean;
+- when you press Send back on a task whose agent did not finish: `dispatch show` (read-only) to
+  check the task is still `doing` as that agent, then `orca terminal send --enter --wait-submit`
+  to type a one-line nudge into the terminal of the run this plugin started. It never changes
+  task state;
 - watches `dispatch.json` in the focused board's directory (for the status bar item) and in the
   board directories open panels show;
 - listens to `agent.status.changed` and `workspace.removed` for runs this plugin started, ignoring
@@ -144,6 +149,12 @@ repo's name:
   `agent idle` for bare `done` — never "finished", and `agent stopped` for cancellation/interruption),
   linked to the agent's terminal (`orca terminal switch`). Tasks whose agent needs attention also
   join the Attention filter. Progress hints live in plugin storage and never write `dispatch.json`.
+- **Attention notifications and send back** (AG-04): when such an agent starts needing attention,
+  or the periodic check flags it dead, stalled or not finished (idle or stopped while its task is
+  still `doing`), Orca shows a desktop notification, once per change. On a not-finished flag the
+  inspector's Agent progress offers **Finish** (`dispatch finish` as `user`, like the lifecycle
+  button) and **Send back**, which types a nudge telling the agent to carry on and finish the task
+  itself with `dispatch commit add` and `dispatch finish` as its own actor.
 
 Actions need a Dispatch with JSON mutation results
 ([Dispatch#10](https://github.com/PabloMoralesEscandon/Dispatch/pull/10)), and issue links need

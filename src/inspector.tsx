@@ -32,11 +32,11 @@ import {
 import { ACTION_LABELS, actionArgs, actionErrorTitle, describeResult, issueRef, offeredActions, requestError } from './actions.ts'
 import { acting, applied, isActing, scopeKey, screenClosed } from './acting.ts'
 import { progressBadge, progressForTask } from './agent-progress.ts'
-import { AgentProgressSection, readAgentProgress } from './agent-progress-panel.tsx'
+import { AgentProgressSection, readAgentProgress, sendAgentBack } from './agent-progress-panel.tsx'
 import { issueLabel } from './filters.ts'
 import { RunSection } from './run-panel.tsx'
 import { BlockedNote, blockedReason } from './setup-panel.tsx'
-import type { ActionAnswer, ActionError, ActionResult, BoardData, TaskAction, TaskDetail, TaskView, ViewError } from './protocol.ts'
+import type { ActionAnswer, ActionError, ActionResult, BoardData, SendBackAnswer, TaskAction, TaskDetail, TaskView, ViewError } from './protocol.ts'
 
 /** What the board area shows instead of the task list, per board directory. */
 export type Screen =
@@ -225,6 +225,19 @@ export function reportTerminalOutcome(dir: string, scope: string, error: ActionE
     setOutcome(dir, scope, null)
 }
 
+/** Shows what Send back did at `scope` (AG-04): a short notice when it reached the agent, else why not. */
+export function reportSendBackOutcome(dir: string, scope: string, answer: SendBackAnswer): void {
+  if (!answer.ok) {
+    setOutcome(dir, scope, { ok: false, error: answer.error })
+    return
+  }
+  const who = answer.agent.trim() || 'The agent'
+  const text = answer.confirmed
+    ? `Sent ${who} back to ${answer.taskId}: it started working on it.`
+    : `Typed the nudge into ${who}'s terminal, but Orca did not see it start a turn. Open its terminal to check.`
+  setOutcome(dir, scope, { ok: true, text })
+}
+
 /**
  * Opens a linked issue in the browser (`shell.openExternal`; it must run from a press). Orca may
  * ask the person first; a cancel says nothing. Anything else that keeps it closed shows at `scope`.
@@ -326,6 +339,12 @@ export function OutcomeNote({ dir, scope, children }: { dir: string; scope: stri
       <Text size="sm">{o.text}</Text>
     </Box>
   )
+}
+
+/** The `dispatch finish` command the Agent progress section's Finish runs, for its tooltip (AG-04). */
+function finishTooltip(id: string): string | undefined {
+  const built = actionArgs({ kind: 'finish', id })
+  return built.ok ? `dispatch ${built.args.join(' ')} --json` : undefined
 }
 
 /** An action is running, or Setup found the dispatch build cannot run actions (ST-04). */
@@ -469,6 +488,13 @@ function TaskBody({ board, task, slug, repoId }: { board: BoardData; task: TaskD
           taskId={task.id}
           progress={progress}
           onTerminalResult={(error) => reportTerminalOutcome(dir, scope, error)}
+          actions={{
+            taskState: task.state,
+            disabled: busy(),
+            finishTooltip: finishTooltip(task.id),
+            onFinish: () => act(dir, scope, { kind: 'finish', id: task.id }),
+            onSendBack: () => sendAgentBack(dir, task.id, (answer) => reportSendBackOutcome(dir, scope, answer))
+          }}
         />
       ) : null}
 

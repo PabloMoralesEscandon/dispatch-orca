@@ -10,7 +10,7 @@ import { HEALTH_TERMINAL_SHOW, recordedTerminalShow } from './fixtures-agent-hea
 import { LIST_RICH, SHOW_RICH, STATUS_RICH } from './fixtures-actions.ts'
 import { recordedReport } from './fixtures-setup-report.ts'
 import { LIST_MIXED, recordedBoard, STATUS_MIXED } from './fixtures.ts'
-import type { AgentProgress, AgentRun, BoardData, BoardView, TaskDetail, TerminalSwitchAnswer } from './protocol.ts'
+import type { AgentProgress, AgentRun, BoardData, BoardView, SendBackAnswer, TaskDetail, TerminalSwitchAnswer } from './protocol.ts'
 import { orcaTerminalShowAnswer, sandbox, worktreeRow, writeBoard } from './test-stubs.ts'
 import { RUNS_KEY } from './worker.ts'
 
@@ -878,4 +878,79 @@ test('re-attaching a stale handle updates the mounted panel Terminal link withou
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.refusals, [])
   await worker.deactivate()
+})
+
+test('a did-not-finish task offers Finish and Send back in the inspector; each goes through its worker request', async () => {
+  const board = fourDoingBoard()
+  const acts: unknown[] = []
+  const sendBacks: unknown[] = []
+  let sendBackAnswer: SendBackAnswer = { ok: true, taskId: 'DE-03', agent: 'claude', terminal: 'term_dnf-3', confirmed: true, stage: 'turn_started' }
+  const dnf = (taskId: string, terminal: string, terminalConnected: boolean) =>
+    makeProgress({
+      taskId,
+      agent: 'claude',
+      terminal,
+      hint: 'idle',
+      state: 'done',
+      mainAgentState: 'done',
+      check: {
+        flag: 'did-not-finish',
+        reason: 'claude is idle while this task is still doing.',
+        flaggedAt: 1_794_924_800_000,
+        lastOutputAt: 1_794_924_780_000,
+        checkedAt: 1_794_924_800_000,
+        terminalConnected,
+        worktreePresent: true
+      }
+    })
+  const host = mockHost({
+    storage: {
+      [PROGRESS_KEY]: {
+        [runStorageKey(DIR, 'DE-03')]: dnf('DE-03', 'term_dnf-3', true),
+        [runStorageKey(DIR, 'DE-01')]: makeProgress({ taskId: 'DE-01', terminal: 'term_ok-1' })
+      } as never
+    },
+    requests: {
+      'board.current': () => bound(board),
+      'task.show': ({ id }) => ({ ok: true, task: { ...RICH_DETAIL, id, state: 'doing', storedState: 'doing', assignedTo: 'claude' }, stamp: 'stamp-1' }),
+      'board.act': (input) => {
+        acts.push(input)
+        return { ok: false, error: { code: 'invalid_state', message: 'stub refusal', command: 'dispatch finish DE-03 --actor user --json' } }
+      },
+      'agent.sendBack': (input) => {
+        sendBacks.push(input)
+        return sendBackAnswer
+      }
+    }
+  })
+  view = await mount(panel, { host })
+  await view.emit('workspace.changed', ctx)
+
+  // A healthy working task has no such offer.
+  await view.press({ type: 'Link', text: 'Working task' })
+  assert.equal(view.find({ type: 'Button', text: 'Send back' }), null)
+  await view.press({ type: 'Button', text: 'Back to board' })
+
+  await view.press({ type: 'Link', text: 'Idle task' })
+  assert.ok(showsPart('send claude back to carry on and finish it itself'))
+  const sendBack = view.find({ type: 'Button', text: 'Send back' })
+  assert.ok(sendBack)
+  assert.ok(String(sendBack?.props.tooltip).includes('orca terminal send --terminal term_dnf-3'))
+
+  await view.press({ type: 'Button', text: 'Send back' })
+  assert.deepEqual(sendBacks, [{ dir: DIR, id: 'DE-03' }])
+  assert.ok(shows('Sent claude back to DE-03: it started working on it.'))
+  assert.deepEqual(acts, [], 'Send back never runs a Dispatch action')
+
+  sendBackAnswer = { ok: false, error: { code: 'terminal_not_writable', message: "claude's terminal is closed, so nothing was sent." } }
+  await view.press({ type: 'Button', text: 'Send back' })
+  assert.ok(shows("claude's terminal is closed, so nothing was sent."))
+
+  // The section's Finish is the same `board.act` finish as the lifecycle button (the last of the two).
+  const finishes = view.findAll({ type: 'Button', text: 'Finish' })
+  assert.equal(finishes.length, 2)
+  await view.press(finishes[1])
+  assert.deepEqual(acts, [{ dir: DIR, action: { kind: 'finish', id: 'DE-03' } }])
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.refusals, [])
 })

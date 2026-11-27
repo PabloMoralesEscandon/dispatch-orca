@@ -43,6 +43,10 @@ showed on Orca 1.4.256 that it cannot carry that weight:
   - it has been `working` with no output (`lastOutputAt`) for longer than a threshold (stalled);
   - the agent is idle (`done`) while the task is still `doing` (did not finish).
 - `workspace.removed` triggers the same check at once for tasks in that workspace.
+- A run that starts needing attention, or gets one of these flags, raises one desktop notification
+  per change (AG-04). On did not finish the panel offers Finish (the Dispatch command, as `user`)
+  or sending the agent back with `orca terminal send`; sending back types text to the agent and
+  never changes task state, so the agent still finishes the task itself.
 
 ## Consequences
 

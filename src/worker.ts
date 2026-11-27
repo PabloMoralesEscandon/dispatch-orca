@@ -8,6 +8,9 @@
 // task an Orca worktree and a launched agent (src/run-task.ts, ADR 0010). `agent.status.changed` and
 // `workspace.removed` are matched to launched runs by worktree path with repeats dropped, as
 // plugin-side progress hints that never write dispatch.json (src/agent-events.ts, ADR 0003).
+// A launched agent that starts needing attention, or that the health check flags, raises a desktop
+// notification; `agent.sendBack` types a nudge into a did-not-finish agent's terminal (AG-04,
+// src/agent-attention.ts).
 // `setup.check` runs the Setup checks and caches them until a setting changes (src/setup.ts);
 // `setup.skills` runs Install skills / Update skills (src/setup-skills.ts).
 // `agents.installed` lists the harnesses Orca can launch for a repo, falling back to claude and
@@ -16,6 +19,7 @@ import type { Disposable, OrcaWorkerApi } from 'orca/worker'
 import { mkdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { actionArgs } from './actions.ts'
+import { flagNotice, SEND_BACK_TIMEOUT_MS, SEND_BACK_WAIT_S, sendBackError, sendBackRun, sendBackText, statusNotice, type AttentionNotice } from './agent-attention.ts'
 import {
   AgentEventTracker,
   normalizeWorktreePath,
@@ -70,6 +74,7 @@ import type {
   RepoSummary,
   RunAnswer,
   RunRequest,
+  SendBackAnswer,
   SkillsAnswer,
   StateCounts,
   TaskAction,
@@ -101,7 +106,7 @@ import {
 import { BoardWatchers, boardStamp } from './watch.ts'
 import { defaultRunners, SetupChecker } from './setup.ts'
 import { runSkillsAction } from './setup-skills.ts'
-import { isRunAgent } from './run-plan.ts'
+import { isRunAgent, parseBriefSend } from './run-plan.ts'
 import {
   externalWorktreeSelector,
   matchTrackedRunForWorktree,
@@ -974,14 +979,71 @@ export default function activate(orca: OrcaWorkerApi): void {
       const stored = parseStoredProgress(await orca.storage.get(PROGRESS_KEY))
       const update = tracker.onStatus(event, candidates, stored, normalize)
       if (!update) return
+      const notice = statusNotice(stored[update.key], update.progress)
       await saveProgress(stored, [update])
       orca.log(
         `agent ${update.progress.taskId} (${update.progress.agent}): ${update.progress.hint} (state=${update.progress.state}${update.progress.outcome ? `, outcome=${update.progress.outcome}` : ''})`
       )
       orca.panels.post('agent.progress', json({ kind: update.kind, progress: update.progress }))
+      if (notice) await notify(notice)
     } catch (e) {
       orca.log(`agent.status.changed failed: ${(e as Error).message}`)
     }
+  }
+
+  /**
+   * A desktop notification that a launched agent needs attention (AG-04). Best effort: without
+   * `notifications.show` (an older Orca, or the grant was refused) the panel's hints still show it.
+   */
+  async function notify(notice: AttentionNotice): Promise<void> {
+    if (deactivated) return
+    try {
+      if (!orca.grantedCapabilities.includes('notifications:show') || !orca.host.has('notifications.show')) return
+      const shown = await orca.host.call('notifications.show', notice)
+      orca.log(`notified: ${notice.title}${shown.delivered ? '' : ' (not delivered)'}`)
+    } catch (e) {
+      orca.log(`could not notify "${notice.title}": ${(e as Error).message}`)
+    }
+  }
+
+  /**
+   * Sends a did-not-finish agent back to work (AG-04): one line typed into the terminal of the run
+   * this plugin launched for the task, with `orca terminal send --enter --wait-submit`. It reads
+   * the task first (`dispatch show`, read-only) and refuses unless it is still `doing` as that
+   * run's agent, so a task the agent finished meanwhile is left alone. Never changes task state.
+   */
+  async function sendBack(input: unknown, signal?: AbortSignal): Promise<SendBackAnswer> {
+    const raw = typeof input === 'object' && input !== null ? (input as { dir?: unknown; id?: unknown }) : {}
+    const dir = boardDir(raw.dir)
+    const id = typeof raw.id === 'string' ? raw.id.trim() : ''
+    if (!dir) return { ok: false, error: { code: 'invalid_action', message: `Not a board directory: ${String(raw.dir)}` } }
+    if (!id || id.startsWith('-')) return { ok: false, error: { code: 'invalid_action', message: `Not a task id: ${String(raw.id)}` } }
+    const run = sendBackRun(dir, id, parseStoredRuns(await orca.storage.get(RUNS_KEY)))
+    if (!run) return { ok: false, error: { code: 'no_run', message: `No agent was started on ${id} from this panel, so there is no terminal to send it back to.` } }
+    if (!TERMINAL_HANDLE.test(run.terminal))
+      return { ok: false, error: { code: 'invalid_action', message: `Not a terminal handle: ${run.terminal}` } }
+    const shown = await show(dir, id, signal)
+    if (!shown.ok) return { ok: false, error: shown.error }
+    const task = shown.task
+    if (task.state !== 'doing')
+      return { ok: false, error: { code: 'invalid_state', message: `${id} is ${task.state} now, not doing: there is nothing to send ${run.agent || 'the agent'} back to.` } }
+    if (run.agent && task.assignedTo && task.assignedTo !== run.agent)
+      return { ok: false, error: { code: 'invalid_state', message: `${id} is assigned to ${task.assignedTo} now, not ${run.agent}.` } }
+    const cfg = await config()
+    const text = sendBackText({ id, agent: run.agent, dir })
+    const out = await runOrca<unknown>(['terminal', 'send', '--terminal', run.terminal, '--text', text, '--enter', '--wait-submit', String(SEND_BACK_WAIT_S)], {
+      bin: resolveOrcaBin(cfg.orcaPath),
+      timeoutMs: SEND_BACK_TIMEOUT_MS,
+      signal
+    })
+    const command = `orca terminal send --terminal ${run.terminal} --text <nudge> --enter --wait-submit ${SEND_BACK_WAIT_S} --json`
+    if (!out.ok) {
+      orca.log(`send back ${id} (${run.agent}): ${out.error.orcaCode ?? out.error.code}`)
+      return { ok: false, error: sendBackError({ ...out.error, command }, run.agent) }
+    }
+    const sent = parseBriefSend(out.value)
+    orca.log(`sent ${run.agent} back to ${id} (${sent.stage ?? 'no stage'})`)
+    return { ok: true, taskId: id, agent: run.agent, terminal: run.terminal, confirmed: sent.confirmed, stage: sent.stage }
   }
 
   /**
@@ -1263,6 +1325,8 @@ export default function activate(orca: OrcaWorkerApi): void {
             orca.log(`agent ${u.progress.taskId} (${u.progress.agent}): cleared ${u.previousFlag}`)
           }
           orca.panels.post('agent.progress', json({ kind: 'check', progress: u.progress }))
+          const notice = flagNotice(u.previousFlag, u.progress)
+          if (notice) await notify(notice)
         }
       })
 
@@ -1373,6 +1437,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('task.run', async (input) => json(await runWithAgent(input)))
   orca.panels.handle('terminal.switch', async (input, { signal }) => json(await switchTerminal(input, signal)))
   orca.panels.handle('agent.progress', async (input) => json(await readProgress(input?.dir)))
+  orca.panels.handle('agent.sendBack', async (input, { signal }) => json(await sendBack(input, signal)))
   orca.panels.handle('agent.check', async (input, { signal }) => json(await handleAgentCheck(input, signal)))
   orca.panels.handle('setup.check', async (input) => {
     const cfg = await config()
