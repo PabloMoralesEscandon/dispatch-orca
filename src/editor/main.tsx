@@ -12,6 +12,7 @@ import type { BoardView } from '../protocol.ts'
 import { SetupSection } from '../setup-panel.tsx'
 import { openLauncher, type LauncherDoc } from './launcher-doc.ts'
 import { boot } from './runtime.ts'
+import { resetGraphInteraction, TierGraph } from './tier-graph.ts'
 
 /** The board file as last read; null until Orca sends it. */
 const launcher = atom<Launcher | null>(null)
@@ -36,6 +37,7 @@ function took(next: Launcher): void {
   set(saveError, null)
   // Another directory is another board: drop the one on screen before asking for it.
   if (!before || !before.ok || !next.ok || before.dir !== next.dir) {
+    resetGraphInteraction()
     set(view, null)
     if (next.ok) void refresh()
   }
@@ -133,7 +135,17 @@ function Body() {
   if (!l.ok) return <LauncherProblem l={l} />
   const v = read(view)
   if (!v) return <Skeleton lines={3} label="Loading the board" />
-  if (v.state === 'bound') return <Board v={v} />
+  if (v.state === 'bound') {
+    return (
+      <Board
+        v={v}
+        renderGraph={({ board, matchedIds, onSelectTask }) => (
+          <TierGraph board={board} matchedIds={matchedIds} onSelectTask={onSelectTask} />
+        )}
+        onLeaveGraph={resetGraphInteraction}
+      />
+    )
+  }
   if (v.state === 'error') return <OpenError v={v} dir={l.dir} />
   return <Text>{`Unexpected answer from the worker: ${v.state}.`}</Text>
 }

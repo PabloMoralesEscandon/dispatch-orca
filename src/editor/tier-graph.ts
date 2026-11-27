@@ -299,8 +299,10 @@ function summaryText(layout: GraphLayout, highlight: GraphHighlight | null, matc
     plural(layout.nodes.length, 'task'),
     plural(layout.edges.length, 'dependency', 'dependencies')
   ]
-  if (matchedIds !== undefined && matchedIds.size < layout.nodes.length) {
-    parts.push(`${matchedIds.size} matching`)
+  if (matchedIds !== undefined) {
+    let matched = 0
+    for (const node of layout.nodes) if (matchedIds.has(node.id)) matched++
+    if (matched < layout.nodes.length) parts.push(`${matched} matching`)
   }
   return parts.join(' · ')
 }
@@ -319,7 +321,8 @@ export function TierGraph(props: TierGraphProps): OElement {
           board.groups.length === 0
             ? 'Add a group, then tasks in it, here or with the dispatch CLI. The graph updates by itself.'
             : 'Add a task here or with dispatch task add. The graph updates by itself.'
-      })
+      }),
+      { key: 'tier-graph' }
     )
   }
 
@@ -347,67 +350,80 @@ export function TierGraph(props: TierGraphProps): OElement {
 
   const warnings = GraphWarnings(layout)
 
-  return dom('div', { class: 'tg-root' }, [
-    ...warnings,
-    dom('div', { class: 'tg-bar' }, [
-      dom('span', { class: 'tg-summary' }, summaryText(layout, highlight, matchedIds)),
-      dom('span', { class: 'tg-hint' }, highlight ? 'Highlighting dependencies and dependents' : 'Hover a task to highlight dependencies')
-    ]),
-    dom(
-      'div',
-      {
-        class: 'tg-viewport',
-        role: 'region',
-        'aria-label': 'Task dependency graph by tiers'
-      },
+  return dom(
+    'div',
+    { class: 'tg-root' },
+    [
+      ...warnings,
+      dom('div', { class: 'tg-bar' }, [
+        dom('span', { class: 'tg-summary' }, summaryText(layout, highlight, matchedIds)),
+        dom(
+          'span',
+          { class: 'tg-hint' },
+          highlight
+            ? 'Highlighting dependencies and dependents'
+            : onSelectTask
+              ? 'Hover to highlight dependencies · Click a task to inspect'
+              : 'Hover a task to highlight dependencies'
+        )
+      ]),
       dom(
         'div',
         {
-          class: cls('tg-canvas', highlight ? 'has-highlight' : null),
-          style: `width:${layout.width}px;height:${layout.height}px`
+          class: 'tg-viewport',
+          role: 'region',
+          'aria-label': 'Task dependency graph by tiers'
         },
-        [
-          dom(
-            'div',
-            { class: 'tg-columns' },
-            layout.columns.map((col) => drawColumn(col, layout.height))
-          ),
-          svg(
-            'svg',
-            {
-              class: 'tg-edges',
-              width: String(layout.width),
-              height: String(layout.height),
-              viewBox: `0 0 ${layout.width} ${layout.height}`,
-              'aria-hidden': 'true'
-            },
-            [edgeDefs(), svg('g', { class: 'tg-edge-group' }, [...backEdges, ...topEdges], { key: 'edges' })],
-            { key: 'svg-edges' }
-          ),
-          dom(
-            'div',
-            { class: 'tg-nodes' },
-            layout.nodes.map((node) =>
-              drawNode(board.dir, node, highlight, { selectedId, matchedIds, controlledHover, pointerHover, onSelectTask, onHoverTask })
+        dom(
+          'div',
+          {
+            class: cls('tg-canvas', highlight ? 'has-highlight' : null),
+            style: `width:${layout.width}px;height:${layout.height}px`
+          },
+          [
+            dom(
+              'div',
+              { class: 'tg-columns' },
+              layout.columns.map((col) => drawColumn(col, layout.height))
+            ),
+            svg(
+              'svg',
+              {
+                class: 'tg-edges',
+                width: String(layout.width),
+                height: String(layout.height),
+                viewBox: `0 0 ${layout.width} ${layout.height}`,
+                'aria-hidden': 'true'
+              },
+              [edgeDefs(), svg('g', { class: 'tg-edge-group' }, [...backEdges, ...topEdges], { key: 'edges' })],
+              { key: 'svg-edges' }
+            ),
+            dom(
+              'div',
+              { class: 'tg-nodes' },
+              layout.nodes.map((node) =>
+                drawNode(board.dir, node, highlight, { selectedId, matchedIds, controlledHover, pointerHover, onSelectTask, onHoverTask })
+              )
             )
-          )
-        ],
-        {
-          on: {
-            mouseleave: () => {
-              if (!controlledHover) {
-                const cur = read(hoveredTask)
-                if (cur && cur.dir === board.dir) {
-                  set(hoveredTask, null)
+          ],
+          {
+            on: {
+              mouseleave: () => {
+                if (!controlledHover) {
+                  const cur = read(hoveredTask)
+                  if (cur && cur.dir === board.dir) {
+                    set(hoveredTask, null)
+                    onHoverTask?.(null)
+                  }
+                } else if (pointerHover !== null) {
                   onHoverTask?.(null)
                 }
-              } else if (pointerHover !== null) {
-                onHoverTask?.(null)
               }
             }
           }
-        }
+        )
       )
-    )
-  ])
+    ],
+    { key: 'tier-graph' }
+  )
 }

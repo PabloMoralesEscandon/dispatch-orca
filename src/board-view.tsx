@@ -25,6 +25,7 @@ import {
   Tab,
   Tabs,
   Text,
+  Toolbar,
   type OrcaNode
 } from 'orca'
 import {
@@ -37,6 +38,7 @@ import {
   filterCounts,
   isStateFilter,
   issueLabel,
+  matchingTaskIds,
   STATE_FILTERS,
   visibleSections,
   type Filters,
@@ -54,6 +56,18 @@ import { WorkspacesView } from './workspaces-panel.tsx'
 /** A board drawn with more rows than this is cut, to stay inside Orca's render limits. */
 export const MAX_ROWS = 200
 
+/** Whether the Tasks tab shows the grouped list or the tier graph (main-area editor only). */
+export type TasksViewMode = 'list' | 'graph'
+
+export type GraphViewProps = {
+  board: BoardData
+  filters: Filters
+  /** Ids of tasks matching the active filters/search; tasks outside this set dim instead of hiding. */
+  matchedIds: ReadonlySet<string>
+  /** Opens the same task inspector as clicking a task in the list. */
+  onSelectTask: (id: string) => void
+}
+
 /** The state filter, the same for every board. */
 const stateFilter = atom<string>('stateFilter', DEFAULT_FILTERS.state, { persist: 'plugin' })
 /** Group and actor filters per board directory: groups and actors differ between boards. */
@@ -61,6 +75,8 @@ const scoped = atom<Record<string, { group: string; actor: string }>>('boardFilt
 const search = atom('search', '')
 /** Collapsed groups, keyed `<board dir>\n<group id>`. */
 const collapsed = atom<Record<string, boolean>>('collapsedGroups', {}, { persist: 'plugin' })
+/** List or graph view in the Tasks tab; only used by surfaces that pass `renderGraph` (the main-area editor). */
+const tasksView = atom<string>('tasksView', 'list', { persist: 'plugin' })
 
 /** The filters as the person set them for the board in `dir`. */
 function filtersFor(dir: string): Filters {
@@ -144,7 +160,19 @@ export function RefreshButton() {
 const SOURCE_BADGE: Record<BoundView['source'], string> = { setting: 'Bound', detected: 'Found', file: 'Not bound' }
 
 /** A bound board: its header, then the inspector or form open on it, or the Tasks and Workspaces tabs. */
-export function Board({ v, headerAction, banner }: { v: BoundView; headerAction?: OrcaNode; banner?: OrcaNode }) {
+export function Board({
+  v,
+  headerAction,
+  banner,
+  renderGraph,
+  onLeaveGraph
+}: {
+  v: BoundView
+  headerAction?: OrcaNode
+  banner?: OrcaNode
+  renderGraph?: (props: GraphViewProps) => OrcaNode
+  onLeaveGraph?: () => void
+}) {
   const board = v.board
   const filters = effectiveFilters(board, filtersFor(board.dir))
   const screen = screenOf(board.dir)
@@ -166,9 +194,16 @@ export function Board({ v, headerAction, banner }: { v: BoundView; headerAction?
       {screen ? (
         <ScreenView board={board} screen={screen} slug={v.repo.slug} repoId={v.repo.id} />
       ) : (
-        <Tabs label="Board views" value={tab} onChange={(value) => selectTab(v, value)}>
+        <Tabs
+          label="Board views"
+          value={tab}
+          onChange={(value) => {
+            if (value !== 'tasks' && renderGraph && read(tasksView) === 'graph') onLeaveGraph?.()
+            selectTab(v, value)
+          }}
+        >
           <Tab value="tasks" label="Tasks" icon="blocks">
-            <BoardList v={v} filters={filters} />
+            <BoardList v={v} filters={filters} renderGraph={renderGraph} onLeaveGraph={onLeaveGraph} />
           </Tab>
           <Tab value="workspaces" label="Workspaces" icon="branch">
             <WorkspacesView board={board} repo={v.repo} />
@@ -179,22 +214,81 @@ export function Board({ v, headerAction, banner }: { v: BoundView; headerAction?
   )
 }
 
-function BoardList({ v, filters }: { v: BoundView; filters: Filters }) {
+function TasksViewSwitch({ mode, onChange }: { mode: TasksViewMode; onChange: (next: TasksViewMode) => void }) {
+  return (
+    <Toolbar label="Task view" gap="xs">
+      <Button
+        size="sm"
+        variant={mode === 'list' ? 'solid' : 'outline'}
+        icon="layers"
+        tooltip="Show tasks grouped in a list"
+        onPress={() => onChange('list')}
+      >
+        List
+      </Button>
+      <Button
+        size="sm"
+        variant={mode === 'graph' ? 'solid' : 'outline'}
+        icon="branch"
+        tooltip="Show tasks as a tier dependency graph"
+        onPress={() => onChange('graph')}
+      >
+        Graph
+      </Button>
+    </Toolbar>
+  )
+}
+
+function BoardList({
+  v,
+  filters,
+  renderGraph,
+  onLeaveGraph
+}: {
+  v: BoundView
+  filters: Filters
+  renderGraph?: (props: GraphViewProps) => OrcaNode
+  onLeaveGraph?: () => void
+}) {
   const board = v.board
   const actionsOff = blockedReason('actions') !== null
   const progressMap = progressByTask(board, readAgentProgress())
   const attentionIds = attentionTaskIds(progressMap)
+  const mode: TasksViewMode = renderGraph && read(tasksView) === 'graph' ? 'graph' : 'list'
+  const selectMode = (next: TasksViewMode) => {
+    if (next !== 'graph' && mode === 'graph') onLeaveGraph?.()
+    set(tasksView, next)
+  }
+  const openForm = (screen: { kind: 'new-task' } | { kind: 'new-group' }) => {
+    if (mode === 'graph') onLeaveGraph?.()
+    openScreen(board.dir, screen)
+  }
+  const selectGraphTask = (id: string) => {
+    onLeaveGraph?.()
+    openTask(board, id)
+  }
+  const matchedIds = mode === 'graph' ? matchingTaskIds(board, filters, attentionIds) : null
+  const createButtons = (
+    <Row gap="xs" wrap>
+      <Button size="sm" variant="outline" icon="add" disabled={board.groups.length === 0 || actionsOff} onPress={() => openForm({ kind: 'new-task' })}>
+        New task
+      </Button>
+      <Button size="sm" variant="outline" icon="layers" disabled={actionsOff} onPress={() => openForm({ kind: 'new-group' })}>
+        New group
+      </Button>
+    </Row>
+  )
   return (
     <Stack gap="md">
       <Counts counts={board.counts} total={board.total} />
-      <Row gap="xs" wrap>
-        <Button size="sm" variant="outline" icon="add" disabled={board.groups.length === 0 || actionsOff} onPress={() => openScreen(board.dir, { kind: 'new-task' })}>
-          New task
-        </Button>
-        <Button size="sm" variant="outline" icon="layers" disabled={actionsOff} onPress={() => openScreen(board.dir, { kind: 'new-group' })}>
-          New group
-        </Button>
-      </Row>
+      {renderGraph ? (
+        <Row justify="between" align="center" gap="xs" wrap>
+          {createButtons}
+          <TasksViewSwitch mode={mode} onChange={selectMode} />
+        </Row>
+      ) : (
+        createButtons
+      )}
       <BlockedNote gate="actions" />
       <BoardOutcome dir={board.dir} />
       <BoardNotes v={v} />
@@ -211,7 +305,14 @@ function BoardList({ v, filters }: { v: BoundView; filters: Filters }) {
       ) : (
         <>
           <FilterBar board={board} filters={filters} attentionIds={attentionIds} />
-          <Sections board={board} filters={filters} slug={v.repo.slug} progressMap={progressMap} attentionIds={attentionIds} />
+          {mode === 'graph' && renderGraph && matchedIds ? (
+            <Stack gap="sm">
+              {matchedIds.size === 0 ? <GraphNothingMatches key="graph-empty" board={board} filters={filters} /> : null}
+              {renderGraph({ board, filters, matchedIds, onSelectTask: selectGraphTask })}
+            </Stack>
+          ) : (
+            <Sections board={board} filters={filters} slug={v.repo.slug} progressMap={progressMap} attentionIds={attentionIds} />
+          )}
         </>
       )}
     </Stack>
@@ -414,6 +515,31 @@ function IssueBadge({ dir, label, url }: { dir: string; label: string; url: stri
         Open
       </Button>
     </Row>
+  )
+}
+
+function GraphNothingMatches({ board, filters }: { board: BoardData; filters: Filters }) {
+  const narrowed = filters.group !== ALL || filters.actor !== ALL || filters.search.trim() !== ''
+  const allDone = !narrowed && filters.state === 'not-done' && board.tasks.every((t) => t.state === 'done')
+  return (
+    <Box direction="row" justify="between" align="center" gap="xs" wrap border radius="sm" paddingX="sm" paddingY="xs" background="muted">
+      <Text size="xs" muted>
+        {allDone
+          ? `${plural(board.tasks.length, 'task')} on this board, every one done; all tasks in the graph are dimmed.`
+          : narrowed
+            ? 'No tasks match these filters and search; all tasks in the graph are dimmed.'
+            : `No task is ${FILTER_LABELS[filters.state].toLowerCase()}; all tasks in the graph are dimmed.`}
+      </Text>
+      {allDone ? (
+        <Button variant="outline" size="xs" onPress={() => set(stateFilter, 'all' satisfies StateFilter)}>
+          Show all tasks
+        </Button>
+      ) : (
+        <Button variant="outline" size="xs" onPress={() => clearFilters(board.dir)}>
+          Clear filters
+        </Button>
+      )}
+    </Box>
   )
 }
 
