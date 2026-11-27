@@ -12,6 +12,11 @@
 
 /** The extension Orca opens in the board editor (`contributes.customEditors`). */
 export const LAUNCHER_EXTENSION = '.dispatch'
+/** Default board file name created inside the board directory by Open board (MV-03). */
+export const LAUNCHER_FILENAME = `board${LAUNCHER_EXTENSION}`
+/** Manifest custom editor id (`contributes.customEditors`) and palette command id (`contributes.commands`). */
+export const BOARD_EDITOR_ID = 'board'
+export const OPEN_BOARD_COMMAND_ID = 'open-board'
 /** The longest board file the editor reads; a board file is one short line of JSON. */
 export const LAUNCHER_MAX_BYTES = 16 * 1024
 
@@ -57,4 +62,24 @@ export function parseLauncher(text: string): Launcher {
 export function formatLauncher(dir: string, rest: Record<string, unknown> = {}): string {
   const { board: _replaced, ...others } = rest
   return `${JSON.stringify({ board: dir.trim(), ...others }, null, 2)}\n`
+}
+
+/** Short callout title when Open board fails in the sidebar panel. */
+export function openBoardErrorTitle(code: string): string {
+  switch (code) {
+    case 'missing_dir':
+      return 'Board directory not found'
+    case 'no_board':
+      return 'No board in this directory'
+    case 'invalid_dir':
+      return 'Invalid board directory'
+    case 'launcher_failed':
+      return `Could not create ${LAUNCHER_FILENAME}`
+    case 'orca_not_found':
+      return 'The orca CLI was not found'
+    case 'plugin_not_found':
+      return 'Could not find Dispatch Orca'
+    default:
+      return 'Could not open the board'
+  }
 }

@@ -63,7 +63,8 @@ With that access, the plugin only:
   `orca worktree rm` (never `--force` or `--delete-branch`) when you confirm **Prune done** on
   verified-clean local worktrees whose tasks are done, and
   `orca plugin list` and `orca plugin open` when you click the status bar item (or run "Open
-  Dispatch panel") to show the panel;
+  Dispatch panel") to show the panel, or press **Open board** (or run "Open Dispatch board") to
+  create `<board dir>/board.dispatch` when missing and open it in the main-area editor;
 - when you press Run with agent: `orca worktree create --agent`, which starts the agent you chose
   as the first tab of a new worktree, where it works with that agent's own access, and `orca
   terminal send` to type its brief once the task is started. To undo a failed run, `orca terminal
@@ -236,8 +237,9 @@ The editor reads the board through the worker (`board.open`) and changes it only
 commands, so an action in either surface shows in the other. It never writes `dispatch.json`; the
 only file it writes is the `.dispatch` file, and only its `board` key, when the file names no
 directory or one that cannot be opened. A board whose repo no Boards line binds to that directory
-still opens, marked **Not bound**. Creating the file and opening it from the panel comes with MV-03;
-until then, create it by hand anywhere and open it in Orca.
+still opens, marked **Not bound**. Press **Open board** in the sidebar panel's header, or run
+**Open Dispatch board** from the command palette, to create `<board dir>/board.dispatch` when
+missing (existing files are left untouched) and open it in the main area.
 
 Settings (Orca → Settings → Dispatch Orca):
 
@@ -276,7 +278,7 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/tiers.ts` | Task tiers from dependencies for the graph view, with cycles and unknown ids reported (pure). |
 | `src/graph-layout.ts` | Tier graph column layout, crossing-reducing order, SVG edge routing and hover highlighting (pure). |
 | `src/status-bar.ts` | Status bar counts formatting, tones, tooltips and plugin key selection (pure). |
-| `src/worker.ts` | `board.current`, `board.open`, `board.create`, `board.watch`, `board.act`, `task.show`, `task.skills`, `task.run`, `agents.installed`, `terminal.switch`, `agent.progress`, `setup.check`, `setup.skills`, `workspaces.list`, `workspaces.open` and `workspaces.prune` handlers, `agent.status.changed`, `workspace.removed` and `workspace.changed` listeners, status bar updates and `open-panel` command. |
+| `src/worker.ts` | `board.current`, `board.open`, `board.openEditor`, `board.create`, `board.watch`, `board.act`, `task.show`, `task.skills`, `task.run`, `agents.installed`, `terminal.switch`, `agent.progress`, `setup.check`, `setup.skills`, `workspaces.list`, `workspaces.open` and `workspaces.prune` handlers, `agent.status.changed`, `workspace.removed` and `workspace.changed` listeners, status bar updates, `open-panel` and `open-board` commands. |
 | `src/agent-events.ts` | Matches `agent.status.changed` and `workspace.removed` to launched runs by worktree path, drops repeats and classifies progress hints (pure). |
 | `src/agent-progress.ts` | Formats agent progress hints, matches them to `doing` tasks and sequences, and derives Attention filter ids (pure). |
 | `src/agent-progress-panel.tsx` | Board-row hint badge, inspector progress section and terminal switcher (`orca terminal switch`), reading plugin storage and live `agent.progress` posts. |

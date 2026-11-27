@@ -1,7 +1,17 @@
 // The board file format (src/launcher.ts): what names a board directory, and what the editor writes.
 import { assert, test } from 'orca/testing'
 import { readFile } from 'node:fs/promises'
-import { formatLauncher, isBoardPath, LAUNCHER_EXTENSION, LAUNCHER_MAX_BYTES, parseLauncher } from './launcher.ts'
+import {
+  BOARD_EDITOR_ID,
+  formatLauncher,
+  isBoardPath,
+  LAUNCHER_EXTENSION,
+  LAUNCHER_FILENAME,
+  LAUNCHER_MAX_BYTES,
+  OPEN_BOARD_COMMAND_ID,
+  openBoardErrorTitle,
+  parseLauncher
+} from './launcher.ts'
 
 test('a board file names its directory under "board", absolute or from ~', () => {
   assert.deepEqual(parseLauncher('{"board": "~/orca/dispatch-board"}'), { ok: true, dir: '~/orca/dispatch-board', rest: {} })
@@ -48,9 +58,24 @@ test('board paths', () => {
   for (const bad of ['a', './a', '../a', '~a', 'C:a', '']) assert.ok(!isBoardPath(bad), bad)
 })
 
-test('the board editor opens the extension the board file format names', async () => {
+test('the board editor and Open board command match the manifest', async () => {
   const manifest = JSON.parse(await readFile(new URL('../orca-plugin.json', import.meta.url).pathname, 'utf8'))
-  const editor = manifest.contributes.customEditors.find((e: { id: string }) => e.id === 'board')
+  const editor = manifest.contributes.customEditors.find((e: { id: string }) => e.id === BOARD_EDITOR_ID)
+  assert.ok(editor)
   assert.deepEqual(editor.extensions, [LAUNCHER_EXTENSION])
   assert.equal(editor.priority, 'default')
+  assert.equal(LAUNCHER_FILENAME, `board${LAUNCHER_EXTENSION}`)
+  const command = manifest.contributes.commands.find((c: { id: string }) => c.id === OPEN_BOARD_COMMAND_ID)
+  assert.ok(command, 'manifest contributes the open-board palette command')
+  assert.equal(command.when, 'workspace')
+})
+
+test('openBoardErrorTitle gives clear titles for Open board failures', () => {
+  assert.equal(openBoardErrorTitle('missing_dir'), 'Board directory not found')
+  assert.equal(openBoardErrorTitle('no_board'), 'No board in this directory')
+  assert.equal(openBoardErrorTitle('invalid_dir'), 'Invalid board directory')
+  assert.equal(openBoardErrorTitle('launcher_failed'), 'Could not create board.dispatch')
+  assert.equal(openBoardErrorTitle('orca_not_found'), 'The orca CLI was not found')
+  assert.equal(openBoardErrorTitle('plugin_not_found'), 'Could not find Dispatch Orca')
+  assert.equal(openBoardErrorTitle('orca_failed'), 'Could not open the board')
 })

@@ -24,7 +24,8 @@ import {
   Stack,
   Tab,
   Tabs,
-  Text
+  Text,
+  type OrcaNode
 } from 'orca'
 import {
   ALL,
@@ -143,23 +144,25 @@ export function RefreshButton() {
 const SOURCE_BADGE: Record<BoundView['source'], string> = { setting: 'Bound', detected: 'Found', file: 'Not bound' }
 
 /** A bound board: its header, then the inspector or form open on it, or the Tasks and Workspaces tabs. */
-export function Board({ v }: { v: BoundView }) {
+export function Board({ v, headerAction, banner }: { v: BoundView; headerAction?: OrcaNode; banner?: OrcaNode }) {
   const board = v.board
   const filters = effectiveFilters(board, filtersFor(board.dir))
   const screen = screenOf(board.dir)
   const tab: BoardTab = read(boardTab) === 'workspaces' ? 'workspaces' : 'tasks'
   return (
     <Stack gap="md">
-      <Row justify="between" align="center">
+      <Row justify="between" align="center" gap="xs" wrap>
         <Heading level={2}>{v.repo.name || board.name || 'Dispatch board'}</Heading>
         <Row gap="xs" align="center">
           <Badge tone={v.source === 'file' ? 'neutral' : 'success'}>{SOURCE_BADGE[v.source]}</Badge>
+          {headerAction ?? null}
           <IconButton icon="refresh" label="Refresh" tooltip="Read the board again" size="sm" variant="ghost" disabled={read(loading)} onPress={refreshAll} />
         </Row>
       </Row>
       <Text muted size="xs" truncate>
         {`${v.repo.slug ?? v.repo.name} · ${board.dir}`}
       </Text>
+      {banner ?? null}
       {screen ? (
         <ScreenView board={board} screen={screen} slug={v.repo.slug} repoId={v.repo.id} />
       ) : (

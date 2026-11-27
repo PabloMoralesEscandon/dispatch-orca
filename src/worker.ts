@@ -3,7 +3,9 @@
 // it with `dispatch list all --json` and `dispatch status --json`. It watches the board's
 // dispatch.json and tells the panel when it changes (ADR 0006). It also keeps the status bar item
 // (`contributes.statusBarItems`) current with the focused board's ready and review counts, and
-// handles its click command (`open-panel`) by opening the Dispatch panel. The panel's actions run
+// handles its click command (`open-panel`) by opening the Dispatch panel. `board.openEditor` and
+// the `open-board` palette command create `<dir>/board.dispatch` when missing and open it in the
+// main-area board editor (MV-03, ADR 0012). The panel's actions run
 // one `dispatch … --json` mutation each, as actor `user` (ADR 0008). "Run with agent" gives a ready
 // task an Orca worktree and a launched agent (src/run-task.ts, ADR 0010). `agent.status.changed` and
 // `workspace.removed` are matched to launched runs by worktree path with repeats dropped, as
@@ -17,7 +19,7 @@
 // codex, and caches them the same way (src/harnesses.ts); `task.run` accepts only an agent from that
 // list (AG-09). Orca transpiles this file on load.
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
-import { mkdir, realpath, stat } from 'node:fs/promises'
+import { mkdir, realpath, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { actionArgs } from './actions.ts'
 import { flagNotice, SEND_BACK_TIMEOUT_MS, SEND_BACK_WAIT_S, sendBackError, sendBackRun, sendBackText, statusNotice, type AttentionNotice } from './agent-attention.ts'
@@ -61,6 +63,7 @@ import {
   type DispatchResult
 } from './dispatch.ts'
 import { HarnessCache, harnessListFrom, isHarnessId, repoWorktreeSelector } from './harnesses.ts'
+import { BOARD_EDITOR_ID, formatLauncher, LAUNCHER_FILENAME, OPEN_BOARD_COMMAND_ID } from './launcher.ts'
 import { resolveOrcaBin, runOrca, type OrcaError } from './orca-cli.ts'
 import type {
   ActionAnswer,
@@ -68,6 +71,7 @@ import type {
   AgentProgress,
   AgentRun,
   BoardData,
+  BoardOpenEditorAnswer,
   BoardView,
   DispatchWorkspace,
   HarnessList,
@@ -201,7 +205,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   cleanup?.()
   let deactivated = false
   let repoCache: { at: number; bin: string; repos: Repo[] } | null = null
-  let pluginKeyCache: { at: number; bin: string; key: string } | null = null
+  let pluginKeyCache: { at: number; bin: string; key: string; hasBoardEditor: boolean } | null = null
   /** Context key -> repo id, from the last time that context was resolved. */
   const resolved = new Map<string, string>()
   let focusedContext: WorkspaceContext | null | undefined = undefined
@@ -764,46 +768,260 @@ export default function activate(orca: OrcaWorkerApi): void {
   async function resolvePluginKey(
     bin: string,
     force: boolean,
+    editorId: string | null,
     signal?: AbortSignal
   ): Promise<{ ok: true; key: string; cached: boolean } | { ok: false; error: ViewError }> {
-    if (!force && pluginKeyCache && pluginKeyCache.bin === bin && Date.now() - pluginKeyCache.at < REPO_CACHE_MS)
+    if (
+      !force &&
+      pluginKeyCache &&
+      pluginKeyCache.bin === bin &&
+      Date.now() - pluginKeyCache.at < REPO_CACHE_MS &&
+      (!editorId || pluginKeyCache.hasBoardEditor)
+    )
       return { ok: true, key: pluginKeyCache.key, cached: true }
     const out = await runOrca<{ plugins?: PluginListRow[] }>(['plugin', 'list'], { bin, signal })
     if (!out.ok) return { ok: false, error: fromOrca(out.error) }
-    const key = findPluginKey(out.value?.plugins ?? [], { pluginId: PLUGIN_ID, panelId: PANEL_ID })
+    const rows = out.value?.plugins ?? []
+    const key = findPluginKey(rows, { pluginId: PLUGIN_ID, panelId: PANEL_ID, ...(editorId ? { editorId } : {}) })
     if (!key)
       return {
         ok: false,
-        error: { code: 'plugin_not_found', message: 'Could not find the enabled Dispatch Orca plugin to open its panel.' }
+        error: {
+          code: 'plugin_not_found',
+          message: editorId
+            ? 'Could not find the enabled Dispatch Orca plugin to open the board editor.'
+            : 'Could not find the enabled Dispatch Orca plugin to open its panel.'
+        }
       }
-    pluginKeyCache = { at: Date.now(), bin, key }
+    const hasBoardEditor =
+      editorId === BOARD_EDITOR_ID ||
+      findPluginKey(rows, { pluginId: PLUGIN_ID, panelId: PANEL_ID, editorId: BOARD_EDITOR_ID }) === key
+    pluginKeyCache = { at: Date.now(), bin, key, hasBoardEditor }
     return { ok: true, key, cached: false }
+  }
+
+  async function runPluginOpen(
+    bin: string,
+    targetArgs: readonly string[],
+    { editorId, label, signal }: { editorId: string | null; label: string; signal?: AbortSignal }
+  ): Promise<{ ok: true } | { ok: false; error: ViewError }> {
+    const resolvedKey = await resolvePluginKey(bin, false, editorId, signal)
+    if (!resolvedKey.ok) {
+      orca.log(`${label}: ${resolvedKey.error.message}`)
+      return resolvedKey
+    }
+    let opened = await runOrca(['plugin', 'open', resolvedKey.key, ...targetArgs], { bin, signal })
+    if (!opened.ok && resolvedKey.cached) {
+      pluginKeyCache = null
+      const fresh = await resolvePluginKey(bin, true, editorId, signal)
+      if (!fresh.ok) {
+        orca.log(`${label}: ${fresh.error.message}`)
+        return fresh
+      }
+      if (fresh.key !== resolvedKey.key)
+        opened = await runOrca(['plugin', 'open', fresh.key, ...targetArgs], { bin, signal })
+    }
+    if (!opened.ok) {
+      pluginKeyCache = null
+      const error = fromOrca(opened.error)
+      orca.log(`${label}: ${error.message}`)
+      return { ok: false, error }
+    }
+    return { ok: true }
   }
 
   async function openPanel(signal?: AbortSignal): Promise<void> {
     const cfg = await config()
     const bin = resolveOrcaBin(cfg.orcaPath)
-    const resolvedKey = await resolvePluginKey(bin, false, signal)
-    if (!resolvedKey.ok) {
-      orca.log(`open-panel: ${resolvedKey.error.message}`)
-      throw new Error(resolvedKey.error.message)
-    }
-    let opened = await runOrca(['plugin', 'open', resolvedKey.key, '--panel', PANEL_ID], { bin, signal })
-    if (!opened.ok && resolvedKey.cached) {
-      pluginKeyCache = null
-      const fresh = await resolvePluginKey(bin, true, signal)
-      if (!fresh.ok) {
-        orca.log(`open-panel: ${fresh.error.message}`)
-        throw new Error(fresh.error.message)
+    const opened = await runPluginOpen(bin, ['--panel', PANEL_ID], { editorId: null, label: 'open-panel', signal })
+    if (!opened.ok) throw new Error(opened.error.message)
+  }
+
+  /**
+   * Ensures `<dir>/board.dispatch` exists without overwriting an existing file and without
+   * touching `dispatch.json` (MV-03, ADR 0012).
+   */
+  async function ensureLauncherFile(
+    dir: string
+  ): Promise<{ ok: true; file: string; created: boolean } | { ok: false; error: ViewError }> {
+    if (!(await dirExists(dir)))
+      return { ok: false, error: { code: 'missing_dir', message: `${dir} does not exist or is not a directory.` } }
+    if (!(await exists(path.join(dir, 'dispatch.json'))))
+      return {
+        ok: false,
+        error: {
+          code: 'no_board',
+          message: `${dir} holds no dispatch.json. Create the board from the Dispatch panel, or run dispatch init there.`
+        }
       }
-      if (fresh.key !== resolvedKey.key)
-        opened = await runOrca(['plugin', 'open', fresh.key, '--panel', PANEL_ID], { bin, signal })
+    const file = path.join(dir, LAUNCHER_FILENAME)
+    try {
+      await writeFile(file, formatLauncher(dir), { flag: 'wx', encoding: 'utf8' })
+      return { ok: true, file, created: true }
+    } catch (e) {
+      const code = (e as { code?: unknown })?.code
+      if (code === 'EEXIST') {
+        try {
+          const info = await stat(file)
+          if (info.isFile()) return { ok: true, file, created: false }
+          return { ok: false, error: { code: 'launcher_failed', message: `${file} already exists and is not a regular file.` } }
+        } catch (statErr) {
+          return {
+            ok: false,
+            error: { code: 'launcher_failed', message: `Could not read ${file}: ${(statErr as Error).message}` }
+          }
+        }
+      }
+      return { ok: false, error: { code: 'launcher_failed', message: `Could not create ${file}: ${(e as Error).message}` } }
     }
-    if (!opened.ok) {
-      pluginKeyCache = null
-      orca.log(`open-panel: ${opened.error.message}`)
-      throw new Error(opened.error.message)
+  }
+
+  /**
+   * Creates `<dir>/board.dispatch` when missing and opens it in Orca's main-area board editor
+   * (`orca plugin open <key> --editor <file>`, MV-03).
+   */
+  async function openBoardInMain(rawDir: unknown, signal?: AbortSignal): Promise<BoardOpenEditorAnswer> {
+    const raw = typeof rawDir === 'string' ? expandHome(rawDir.trim()) : ''
+    if (!raw || !path.isAbsolute(raw))
+      return { ok: false, error: { code: 'invalid_dir', message: `Not a board directory: ${String(rawDir)}` } }
+    if (signal?.aborted) return { ok: false, error: { code: 'cancelled', message: 'Cancelled.' } }
+    const dir = path.resolve(raw)
+    const ensured = await ensureLauncherFile(dir)
+    if (!ensured.ok) {
+      orca.log(`open-board: ${ensured.error.message}`)
+      return ensured
     }
+    if (signal?.aborted) return { ok: false, error: { code: 'cancelled', message: 'Cancelled.' } }
+    const cfg = await config()
+    const bin = resolveOrcaBin(cfg.orcaPath)
+    const opened = await runPluginOpen(bin, ['--editor', ensured.file], {
+      editorId: BOARD_EDITOR_ID,
+      label: 'open-board',
+      signal
+    })
+    if (!opened.ok) return opened
+    orca.log(`open-board: opened ${ensured.file}${ensured.created ? ' (created)' : ''}`)
+    return { ok: true, file: ensured.file, created: ensured.created }
+  }
+
+  /**
+   * When the focused workspace is a local folder workspace (not a Git worktree) that holds
+   * `dispatch.json` — for example the board folder Orca opened for `board.dispatch` — returns its path.
+   */
+  async function folderBoardDir(ctx: WorkspaceContext, signal?: AbortSignal): Promise<string | null> {
+    if (!orca.host.has('workspace.list')) return null
+    try {
+      const listed = await orca.host.call('workspace.list', undefined, signal ? { signal } : undefined)
+      const folders = (listed?.workspaces ?? []).filter((w) => {
+        const hostId = (w as { hostId?: unknown }).hostId
+        return (
+          w.kind === 'folder' &&
+          (hostId === undefined || hostId === null || hostId === 'local') &&
+          typeof w.path === 'string' &&
+          w.path !== ''
+        )
+      })
+      const rawId = (ctx as { workspaceId?: unknown }).workspaceId
+      const ctxId = typeof rawId === 'string' && rawId !== '' ? rawId : null
+      let match = ctxId ? folders.find((w) => w.id === ctxId) : undefined
+      if (!match && ctx.branch === '') {
+        const byName = folders.filter((w) => w.name === ctx.displayName)
+        if (byName.length === 1) match = byName[0]
+      }
+      if (match && (await exists(path.join(match.path, 'dispatch.json')))) return match.path
+    } catch {
+      // Fall through to the normal no-repo error.
+    }
+    return null
+  }
+
+  /**
+   * Resolves the board directory for `repo` without reading all tasks: uses a Boards binding
+   * directly when its `dispatch.json` exists, otherwise checks Dispatch's parent-dir layout with
+   * `dispatch status --json` to confirm it belongs to this repo.
+   */
+  async function boardDirForRepo(
+    repo: Repo,
+    cfg: Config,
+    signal?: AbortSignal
+  ): Promise<
+    | { kind: 'bound'; dir: string }
+    | { kind: 'unbound'; fromSetting: true; dir: string }
+    | { kind: 'unbound'; fromSetting: false }
+    | { kind: 'error'; error: ViewError }
+  > {
+    const parsed = parseBindings(cfg.boards)
+    const binding = findBinding(parsed.bindings, keys(repo))
+    if (binding) {
+      if ((await dirExists(binding.dir)) && (await exists(path.join(binding.dir, 'dispatch.json'))))
+        return { kind: 'bound', dir: binding.dir }
+      return { kind: 'unbound', fromSetting: true, dir: binding.dir }
+    }
+    const parent = path.dirname(repo.path)
+    if (await exists(path.join(parent, 'dispatch.json'))) {
+      const status = await dispatchStatus({ bin: cfg.dispatchPath, cwd: parent, signal })
+      if (!status.ok) {
+        if (status.error.code === 'no_board') return { kind: 'unbound', fromSetting: false }
+        return { kind: 'error', error: fromDispatch(status.error) }
+      }
+      if (await samePath(path.resolve(parent, status.value.board.repo_path), repo.path))
+        return { kind: 'bound', dir: parent }
+    }
+    return { kind: 'unbound', fromSetting: false }
+  }
+
+  /** Command palette entry `open-board`: resolves the focused workspace's board and opens it in the main area. */
+  async function openBoardCommand(signal?: AbortSignal): Promise<void> {
+    let ctx = focusedContext
+    if (ctx === undefined && orca.host.has('workspace.readContext')) {
+      try {
+        ctx = await orca.host.call('workspace.readContext', undefined, signal ? { signal } : undefined)
+      } catch {
+        ctx = null
+      }
+    }
+    if (!ctx) {
+      const msg = 'No workspace is focused. Open a workspace to open its Dispatch board.'
+      orca.log(`open-board: ${msg}`)
+      throw new Error(msg)
+    }
+    const cfg = await config()
+    const found = await resolveRepo(ctx, resolveOrcaBin(cfg.orcaPath), false, signal)
+    let dir: string | null = null
+    if (!found.ok) {
+      if (found.kind === 'error') {
+        orca.log(`open-board: ${found.error.message}`)
+        throw new Error(found.error.message)
+      }
+      const folderDir = await folderBoardDir(ctx, signal)
+      if (folderDir) {
+        dir = folderDir
+      } else {
+        const msg =
+          found.reason === 'ambiguous'
+            ? `Could not tell which repo "${ctx.displayName}" belongs to (${found.candidates.length} matching worktrees). Open a terminal in this workspace and try again.`
+            : `"${ctx.displayName}" is not a worktree of a repo Orca knows.`
+        orca.log(`open-board: ${msg}`)
+        throw new Error(msg)
+      }
+    } else {
+      const resolvedBoard = await boardDirForRepo(found.repo, cfg, signal)
+      if (resolvedBoard.kind === 'error') {
+        orca.log(`open-board: ${resolvedBoard.error.message}`)
+        throw new Error(resolvedBoard.error.message)
+      }
+      if (resolvedBoard.kind === 'unbound') {
+        const name = found.repo.slug ?? found.repo.name
+        const msg = resolvedBoard.fromSetting
+          ? `Boards binds ${name} to ${resolvedBoard.dir}, but it has no dispatch.json yet. Open the Dispatch panel to create the board there.`
+          : `No Dispatch board is bound for ${name}. Open the Dispatch panel to create one, or bind it in Settings → Boards.`
+        orca.log(`open-board: ${msg}`)
+        throw new Error(msg)
+      }
+      dir = resolvedBoard.dir
+    }
+    const opened = await openBoardInMain(dir, signal)
+    if (!opened.ok) throw new Error(opened.error.message)
   }
 
   /**
@@ -1816,6 +2034,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return json(view)
   })
   orca.panels.handle('board.open', async ({ dir }, { signal }) => json(await openBoard(dir, signal)))
+  orca.panels.handle('board.openEditor', async (input, { signal }) => json(await openBoardInMain(input?.dir, signal)))
   orca.panels.handle('board.create', async ({ repoId, dir }, { signal }) => json(await create(repoId, dir, signal)))
   orca.panels.handle('board.watch', async ({ dir }) => json(await watchBoard(dir)))
   orca.panels.handle('board.act', async ({ dir, action }, { signal }) => json(await act(dir, action, signal)))
@@ -1854,6 +2073,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     }),
     orca.commands.register(OPEN_PANEL_COMMAND_ID, async (_args, { signal }) => {
       await openPanel(signal)
+    }),
+    orca.commands.register(OPEN_BOARD_COMMAND_ID, async (_args, { signal }) => {
+      await openBoardCommand(signal)
     }),
     orca.events.on('workspace.changed', async ({ context: next }) => {
       const previous = focusedContext

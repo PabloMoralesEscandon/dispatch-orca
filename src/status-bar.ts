@@ -39,6 +39,7 @@ export type PluginListRow = {
   status?: unknown
   isDev?: unknown
   panels?: readonly { id?: unknown }[]
+  customEditors?: readonly { id?: unknown }[]
 }
 
 /** Single-line printable text within `maxLength`, so Orca's display-text check never rejects a patch. */
@@ -129,17 +130,29 @@ export function statusBarPatchEqual(a: StatusBarPatch | null, b: StatusBarPatch)
 /**
  * Picks this plugin's live `pluginKey` (`local.dispatch-orca`, `PabloMoralesEscandon.dispatch-orca`, …)
  * from `orca plugin list --json`. Prefers `running` over `idle` since this worker is running now.
+ * When `editorId` is given, excludes plugins that explicitly list `customEditors` without it and
+ * prefers rows that advertise `editorId`.
  */
 export function findPluginKey(
   plugins: readonly PluginListRow[],
-  { pluginId = PLUGIN_ID, panelId = PANEL_ID }: { pluginId?: string; panelId?: string } = {}
+  { pluginId = PLUGIN_ID, panelId = PANEL_ID, editorId }: { pluginId?: string; panelId?: string; editorId?: string } = {}
 ): string | null {
+  const hasEditor = (row: PluginListRow) =>
+    Boolean(editorId) &&
+    Array.isArray(row.customEditors) &&
+    row.customEditors.some((e) => typeof e === 'object' && e !== null && e.id === editorId)
   const matches = plugins.filter((row): row is PluginListRow & { pluginKey: string; status: string } => {
     if (typeof row.pluginKey !== 'string' || typeof row.status !== 'string') return false
     if (row.status !== 'running' && row.status !== 'idle') return false
     if (row.pluginKey !== pluginId && !row.pluginKey.endsWith(`.${pluginId}`)) return false
     if (!Array.isArray(row.panels)) return false
-    return row.panels.some((p) => typeof p === 'object' && p !== null && p.id === panelId)
+    if (!row.panels.some((p) => typeof p === 'object' && p !== null && p.id === panelId)) return false
+    if (editorId && Array.isArray(row.customEditors) && !hasEditor(row)) return false
+    return true
   })
+  if (editorId) {
+    const withEditor = matches.filter(hasEditor)
+    if (withEditor.length > 0) return (withEditor.find((m) => m.status === 'running') ?? withEditor[0])?.pluginKey ?? null
+  }
   return (matches.find((m) => m.status === 'running') ?? matches[0])?.pluginKey ?? null
 }
