@@ -300,7 +300,7 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/fixtures.ts` | Recorded `dispatch … --json` output for tests and check scenarios. |
 | `src/fixtures-actions.ts` | Recorded mutation results and errors (Dispatch#10 build), and the old build's refusals. |
 | `src/fixtures-issues.ts` | Recorded issue link, unlink and refusal output (Dispatch#1 build), and the old build's refusals. |
-| `src/fixtures-run.ts` | Recorded `workspace adopt`/`start`/`unassign`/`workspace remove` and orca worktree, reference, agent launch and terminal output. |
+| `src/fixtures-run.ts` | Recorded `workspace adopt`/`start`/`unassign`/`workspace remove`/`show` and orca worktree, reference, first-tab agent launch (claude and antigravity) and terminal output. |
 | `src/fixtures-workspaces.ts` | Recorded `dispatch workspace list --json` and `orca worktree list --json` output for Workspaces tests and check scenarios. |
 | `src/fixtures-setup-cli.ts` | Recorded `orca --version`, `gh --version` and `gh auth status` output (logged in, logged out, bad token). |
 | `src/fixtures-setup.ts` | Recorded Setup probe output from five Dispatch builds, from before JSON output to master. |

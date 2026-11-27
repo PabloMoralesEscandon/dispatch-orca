@@ -144,7 +144,20 @@ test('a ready task offers Run with Orca\'s default; it checks skills, sends task
 })
 
 test('the picker offers every installed harness by display name; the id is what runs and is remembered for the board', async () => {
-  const { runs, skillsChecks } = await open(READY)
+  const antigravityRun: AgentRun = {
+    ...RUN,
+    agent: 'antigravity',
+    worktree: {
+      id: `${REPO.id}::/work/workspaces/repo/antigravity-DE-01`,
+      path: '/work/workspaces/repo/antigravity-DE-01',
+      branch: 'PabloMoralesEscandon/antigravity-DE-01',
+      name: 'antigravity-DE-01'
+    },
+    externalId: `orca:${REPO.id}::/work/workspaces/repo/antigravity-DE-01`,
+    terminal: 'term_7523f9ad-13e0-4cf7-9966-080b9a63e86a',
+    prompt: { delivery: 'supported', outcome: 'turn_started', confirmed: true }
+  }
+  const { runs, switches, skillsChecks } = await open(READY, () => ({ ok: true, run: antigravityRun, board: null }))
   const text = tree()
   for (const name of ['"Claude"', '"Claude Agent Teams"', '"Codex"', '"Antigravity"', '"Cursor"']) assert.ok(text.includes(name), `offers ${name}`)
   await view?.select({ label: 'Agent' }, 'antigravity')
@@ -154,7 +167,13 @@ test('the picker offers every installed harness by display name; the id is what 
   await view?.press({ text: 'Run with Antigravity' })
   assert.deepEqual(skillsChecks, [{ dir: DIR, agent: 'antigravity' }])
   assert.deepEqual(runs, [{ dir: DIR, repoId: REPO.id, id: 'DE-01', agent: 'antigravity' }], 'rules-only brief when dispatch does not manage skills for the picked harness')
+  assert.ok(shows('antigravity is working on DE-01'))
+  assert.ok(shows('antigravity took the brief in terminal term_7523f9ad-13e0-4cf7-9966-080b9a63e86a.'))
+  assert.ok(shows('PabloMoralesEscandon/antigravity-DE-01'))
   assert.ok(shows('Launched with the rules-only brief: This dispatch build does not manage skills for antigravity.'))
+  assert.equal(view?.find({ type: 'Callout', label: 'antigravity is working on DE-01' })?.props.tone, 'warning', 'warning tone carries the rules-only brief note')
+  await view?.press({ text: 'Open terminal' })
+  assert.deepEqual(switches, [{ handle: 'term_7523f9ad-13e0-4cf7-9966-080b9a63e86a' }])
   assert.deepEqual(view?.persisted.plugin.runAgents, { [DIR]: 'antigravity' })
 })
 

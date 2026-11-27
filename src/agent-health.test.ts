@@ -23,6 +23,7 @@ import {
   recordedTerminalShow,
   recordedWorktreeList
 } from './fixtures-agent-health.ts'
+import { RUN_ORCA } from './fixtures-run.ts'
 import type { AgentProgress } from './protocol.ts'
 
 const DIR = '/work/board'
@@ -502,4 +503,71 @@ test('resolveStaleTerminal re-attaches to a connected matching agent terminal in
   assert.ok(update, 're-attached terminal emits progress update even when healthy')
   assert.equal(update?.progress.terminal, 'term_claude-new')
   assert.equal(update?.progress.check?.flag, null)
+})
+
+test('recorded Orca 1.4.278 antigravity terminal show: live, closed and stale-handle re-attachment match agentIdentity (AG-11)', () => {
+  const agPath = '/work/workspaces/repo/antigravity-DE-01'
+  const agHandle = 'term_7523f9ad-13e0-4cf7-9966-080b9a63e86a'
+  const agLastOutput = 1_795_809_819_800
+  const agRun = makeRun({
+    agent: 'antigravity',
+    terminal: agHandle,
+    worktree: { path: agPath, id: `${HEALTH_REPO_ID}::${agPath}` },
+    startedAt: agLastOutput - 5_000
+  })
+
+  const live = parseTerminalShowOutput(RUN_ORCA.terminal_show_antigravity.stdout)
+  assert.equal(live.kind, 'ok')
+  if (live.kind === 'ok') {
+    assert.equal(live.terminal.connected, true)
+    assert.equal(live.terminal.title, 'Terminal 1')
+    assert.equal(live.terminal.agentIdentity, 'antigravity')
+    assert.equal(live.terminal.lastOutputAt, agLastOutput)
+  }
+
+  const healthy = evaluateAgentHealth({
+    run: agRun,
+    progress: makeProgress({
+      agent: 'antigravity',
+      terminal: agHandle,
+      worktreePath: agPath,
+      title: 'Terminal 1',
+      stateStartedAt: agLastOutput - 1_000
+    }),
+    terminal: live,
+    worktrees: worktreesPresent([agPath]),
+    now: agLastOutput + 10_000
+  })
+  assert.equal(healthy?.flag, null)
+  assert.equal(healthy?.terminalConnected, true)
+
+  const closed = parseTerminalShowOutput(RUN_ORCA.terminal_show_antigravity_closed.stdout)
+  assert.equal(closed.kind, 'ok')
+  if (closed.kind === 'ok') {
+    assert.equal(closed.terminal.connected, false)
+    assert.equal(closed.terminal.orphaned, true)
+    assert.equal(closed.terminal.agentIdentity, 'antigravity')
+    assert.deepEqual(closed.terminal.exitCause, { kind: 'operator_close' })
+  }
+  const dead = evaluateAgentHealth({
+    run: agRun,
+    progress: makeProgress({ agent: 'antigravity', terminal: agHandle, worktreePath: agPath }),
+    terminal: closed,
+    worktrees: worktreesPresent([agPath]),
+    now: agLastOutput + 60_000
+  })
+  assert.equal(dead?.flag, 'dead')
+  assert.match(dead?.reason ?? '', /antigravity's terminal was closed/)
+
+  const gone = parseTerminalShowOutput(HEALTH_TERMINAL_SHOW.stale_handle.stdout)
+  assert.equal(gone.kind, 'gone')
+  if (gone.kind !== 'gone') return
+  const list = parseTerminalListOutput(
+    recordedTerminalList([
+      { handle: 'term_shell', worktreePath: agPath, title: 'Terminal 1', agentIdentity: null, lastOutputAt: agLastOutput + 2_000 },
+      { handle: agHandle, worktreePath: agPath, title: 'Terminal 1', agentIdentity: 'antigravity', lastOutputAt: agLastOutput }
+    ])
+  )
+  const reattached = resolveStaleTerminal(gone, list, agRun)
+  assert.equal(reattached.reattached, agHandle, 're-attaches by agentIdentity: antigravity even though title is Terminal 1')
 })

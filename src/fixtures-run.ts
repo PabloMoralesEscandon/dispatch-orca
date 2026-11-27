@@ -24,6 +24,16 @@
 //   - `terminal_send_blocked`: codex showing its update dialog; the text sat unsubmitted in its input.
 //   - `terminal_send_closed`: a terminal already closed.
 //   `terminal_show_live` is a live, idle shell tab, renamed the same way.
+// - AG-11 (2026-11-27, Orca 1.4.278 and Dispatch 0.1.0, issue #23): real `runTask` run with
+//   `antigravity` on a scratch board bound to this repo, through to `dispatch finish`:
+//   `worktree_create_antigravity`, `terminal_send_antigravity`, `terminal_show_antigravity`,
+//   `terminal_close_antigravity`, `terminal_show_antigravity_closed`, and `RUN_DISPATCH.show_antigravity_done`.
+//   The throwaway worktree (`antigravity-PR-01`, removed afterwards along with its branch) is
+//   renamed to `antigravity-DE-01` under `/work/workspaces/repo`, the scratch board to `/work/board`,
+//   the repo path to `/work/board/repo`, the user/host to `me@host`, and `--text` to `<brief>`.
+//   Notice Orca's `gitUsername`-prefixed branch (`PabloMoralesEscandon/antigravity-DE-01`),
+//   `provider: "antigravity"`, `observation: "supported"`, `turn_started` confirmation, and
+//   `agentIdentity: "antigravity"` with `title: "Terminal 1"`.
 // - WORKSPACE_HELP: `dispatch workspace --help` from master and from the installed build (ba42f53,
 //   before workspace adopt).
 import type { RecordedRun } from './fixtures-actions.ts'
@@ -282,6 +292,16 @@ export const RUN_DISPATCH: Record<string, RecordedRun> = {
     ],
     "code": 0,
     "stdout": "{\n  \"schema_version\": 1,\n  \"command\": \"status\",\n  \"board\": {\n    \"name\": \"Dispatch\",\n    \"repo_path\": \"/work/board/repo\",\n    \"groups\": [\n      {\n        \"id\": \"DE\",\n        \"name\": \"Development\",\n        \"prefix\": \"DE\",\n        \"description\": \"\"\n      }\n    ]\n  },\n  \"query\": {\n    \"task_id\": null,\n    \"group\": null,\n    \"include_done\": null,\n    \"states\": [\n      \"ready\",\n      \"review\"\n    ]\n  },\n  \"summary\": {\n    \"total\": 5,\n    \"returned\": 1,\n    \"states\": {\n      \"proposed\": 1,\n      \"ready\": 1,\n      \"blocked\": 2,\n      \"doing\": 1,\n      \"review\": 0,\n      \"done\": 0,\n      \"paused\": 0\n    },\n    \"agents\": {\n      \"enabled\": 0,\n      \"archived\": 0,\n      \"with_current_task\": 0\n    },\n    \"workspaces\": {\n      \"active\": 1,\n      \"removed\": 0\n    }\n  },\n  \"tasks\": [\n    {\n      \"id\": \"DE-01\",\n      \"title\": \"Say hello\",\n      \"description\": \"Add hello.txt with one line: hello.\",\n      \"group\": \"DE\",\n      \"state\": \"ready\",\n      \"stored_state\": \"ready\",\n      \"requires_review\": true,\n      \"priority\": 0,\n      \"assigned_to\": null,\n      \"started_by\": null,\n      \"completed_by\": null,\n      \"depends_on\": [],\n      \"blocked_by\": [],\n      \"blocks\": [],\n      \"commits\": [],\n      \"issue\": {\n        \"repo\": \"PabloMoralesEscandon/dispatch-orca\",\n        \"number\": 7,\n        \"url\": \"https://github.com/PabloMoralesEscandon/dispatch-orca/issues/7\"\n      },\n      \"workspace\": null,\n      \"created_at\": 1794924064,\n      \"started_at\": null,\n      \"completed_at\": null,\n      \"updated_at\": 1794924064,\n      \"history\": [\n        {\n          \"actor\": \"user\",\n          \"action\": \"created\",\n          \"note\": \"\",\n          \"timestamp\": 1794924064\n        },\n        {\n          \"actor\": \"user\",\n          \"action\": \"issue_link\",\n          \"note\": \"PabloMoralesEscandon/dispatch-orca#7\",\n          \"timestamp\": 1794924064\n        },\n        {\n          \"actor\": \"user\",\n          \"action\": \"ready\",\n          \"note\": \"\",\n          \"timestamp\": 1794924064\n        },\n        {\n          \"actor\": \"claude\",\n          \"action\": \"workspace_adopt\",\n          \"note\": \"path=/work/workspaces/repo/claude-DE-01 branch=claude-DE-01 external=orca:2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/work/workspaces/repo/claude-DE-01\",\n          \"timestamp\": 1794924064\n        },\n        {\n          \"actor\": \"claude\",\n          \"action\": \"assigned\",\n          \"note\": \"\",\n          \"timestamp\": 1794924064\n        },\n        {\n          \"actor\": \"claude\",\n          \"action\": \"started\",\n          \"note\": \"\",\n          \"timestamp\": 1794924064\n        },\n        {\n          \"actor\": \"user\",\n          \"action\": \"unassigned\",\n          \"note\": \"\",\n          \"timestamp\": 1794924064\n        }\n      ]\n    }\n  ],\n  \"warnings\": []\n}\n",
+    "stderr": ""
+  },
+  "show_antigravity_done": {
+    "argv": [
+      "show",
+      "DE-01",
+      "--json"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"schema_version\": 1,\n  \"command\": \"show\",\n  \"board\": {\n    \"name\": \"Dispatch\",\n    \"repo_path\": \"/work/board/repo\",\n    \"groups\": [\n      {\n        \"id\": \"DE\",\n        \"name\": \"Development\",\n        \"prefix\": \"DE\",\n        \"description\": \"\"\n      }\n    ]\n  },\n  \"query\": {\n    \"task_id\": \"DE-01\",\n    \"group\": null,\n    \"include_done\": null,\n    \"states\": []\n  },\n  \"summary\": {\n    \"total\": 1,\n    \"returned\": 1,\n    \"states\": {\n      \"proposed\": 0,\n      \"ready\": 0,\n      \"blocked\": 0,\n      \"doing\": 0,\n      \"review\": 0,\n      \"done\": 1,\n      \"paused\": 0\n    },\n    \"agents\": {\n      \"enabled\": 0,\n      \"archived\": 0,\n      \"with_current_task\": 0\n    },\n    \"workspaces\": {\n      \"active\": 1,\n      \"removed\": 0\n    }\n  },\n  \"tasks\": [\n    {\n      \"id\": \"DE-01\",\n      \"title\": \"Add hello.txt\",\n      \"description\": \"Create hello.txt in the worktree root with the single line: hello\\nCommit it and finish the task. Do not modify any other file and do not run tests.\",\n      \"group\": \"DE\",\n      \"state\": \"done\",\n      \"stored_state\": \"done\",\n      \"requires_review\": false,\n      \"priority\": 0,\n      \"assigned_to\": null,\n      \"started_by\": \"antigravity\",\n      \"completed_by\": \"antigravity\",\n      \"depends_on\": [],\n      \"blocked_by\": [],\n      \"blocks\": [],\n      \"commits\": [\n        \"97258c706b7270ea8ddf03125049b75d35ca9cc7\"\n      ],\n      \"issue\": null,\n      \"workspace\": {\n        \"id\": \"DE-01\",\n        \"actor\": \"antigravity\",\n        \"path\": \"/work/workspaces/repo/antigravity-DE-01\",\n        \"branch\": \"PabloMoralesEscandon/antigravity-DE-01\",\n        \"state\": \"active\",\n        \"adopted\": true,\n        \"external_id\": \"orca:2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/work/workspaces/repo/antigravity-DE-01\"\n      },\n      \"created_at\": 1795809815,\n      \"started_at\": 1795809817,\n      \"completed_at\": 1795809861,\n      \"updated_at\": 1795809861,\n      \"history\": [\n        {\n          \"actor\": \"user\",\n          \"action\": \"created\",\n          \"note\": \"\",\n          \"timestamp\": 1795809815\n        },\n        {\n          \"actor\": \"user\",\n          \"action\": \"ready\",\n          \"note\": \"\",\n          \"timestamp\": 1795809815\n        },\n        {\n          \"actor\": \"antigravity\",\n          \"action\": \"workspace_adopt\",\n          \"note\": \"path=/work/workspaces/repo/antigravity-DE-01 branch=PabloMoralesEscandon/antigravity-DE-01 external=orca:2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/work/workspaces/repo/antigravity-DE-01\",\n          \"timestamp\": 1795809817\n        },\n        {\n          \"actor\": \"antigravity\",\n          \"action\": \"assigned\",\n          \"note\": \"\",\n          \"timestamp\": 1795809817\n        },\n        {\n          \"actor\": \"antigravity\",\n          \"action\": \"started\",\n          \"note\": \"\",\n          \"timestamp\": 1795809817\n        },\n        {\n          \"actor\": \"antigravity\",\n          \"action\": \"commit\",\n          \"note\": \"97258c706b7270ea8ddf03125049b75d35ca9cc7\",\n          \"timestamp\": 1795809861\n        },\n        {\n          \"actor\": \"antigravity\",\n          \"action\": \"finished\",\n          \"note\": \"\",\n          \"timestamp\": 1795809861\n        }\n      ],\n      \"issue_siblings\": []\n    }\n  ],\n  \"warnings\": []\n}\n",
     "stderr": ""
   }
 }
@@ -559,6 +579,78 @@ export const RUN_ORCA: Record<string, RecordedRun> = {
     ],
     "code": 0,
     "stdout": "{\n  \"id\": \"e58c402c-22ca-4b6b-b27d-c9f594df5706\",\n  \"ok\": true,\n  \"result\": {\n    \"terminal\": {\n      \"handle\": \"term_a0d99dc6-68e5-4663-be9b-4de13230cd64\",\n      \"ptyId\": \"2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/work/workspaces/repo/claude-DE-01@@787c8797\",\n      \"incarnationId\": \"679cea67-6952-4350-8218-1a3f32851d3a\",\n      \"orphaned\": false,\n      \"worktreeId\": \"2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/work/workspaces/repo/claude-DE-01\",\n      \"worktreePath\": \"/work/workspaces/repo/claude-DE-01\",\n      \"branch\": \"refs/heads/claude-DE-01\",\n      \"tabId\": \"542c3cef-3904-4122-b092-2804d4886618\",\n      \"leafId\": \"34bdcca5-9f6c-4cea-ad46-28667b97fdf1\",\n      \"title\": \"Terminal 1\",\n      \"connected\": true,\n      \"writable\": true,\n      \"lastOutputAt\": 1795680588289,\n      \"preview\": \"me@mac claude-DE-01 %\",\n      \"executionHostId\": \"local\",\n      \"paneRuntimeId\": -1,\n      \"rendererGraphEpoch\": 0,\n      \"agentWait\": null\n    }\n  },\n  \"_meta\": {\n    \"runtimeId\": \"b17e2d3c-724a-45c3-ba34-7c4b19df4f4d\"\n  }\n}\n",
+    "stderr": ""
+  },
+  "worktree_create_antigravity": {
+    "argv": [
+      "worktree",
+      "create",
+      "--repo",
+      "id:2095c085-d1ae-479e-b9f7-d66d2d4c40bf",
+      "--name",
+      "antigravity-DE-01",
+      "--no-parent",
+      "--agent",
+      "antigravity",
+      "--surface",
+      "terminal",
+      "--json"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"id\": \"034dbe44-7cfc-4348-a5b9-fba4588c6c32\",\n  \"ok\": true,\n  \"result\": {\n    \"worktree\": {\n      \"id\": \"2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/work/workspaces/repo/antigravity-DE-01\",\n      \"identity\": {\n        \"key\": \"wt2:local:99332c43-af37-4e94-b38a-2ced621f4623\",\n        \"executionHostId\": \"local\",\n        \"instanceId\": \"99332c43-af37-4e94-b38a-2ced621f4623\"\n      },\n      \"instanceId\": \"99332c43-af37-4e94-b38a-2ced621f4623\",\n      \"repoId\": \"2095c085-d1ae-479e-b9f7-d66d2d4c40bf\",\n      \"projectId\": \"github:pablomoralesescandon/dispatch-orca\",\n      \"hostId\": \"local\",\n      \"projectHostSetupId\": \"2095c085-d1ae-479e-b9f7-d66d2d4c40bf\",\n      \"creatorProvenance\": {\n        \"kind\": \"host\"\n      },\n      \"path\": \"/work/workspaces/repo/antigravity-DE-01\",\n      \"head\": \"d350651de6ed1b1a73f29dfb7a4a591a3df69461\",\n      \"branch\": \"refs/heads/PabloMoralesEscandon/antigravity-DE-01\",\n      \"isBare\": false,\n      \"isMainWorktree\": false,\n      \"displayName\": \"antigravity-DE-01\",\n      \"displayNameMode\": \"fixed\",\n      \"comment\": \"\",\n      \"linkedIssue\": null,\n      \"linkedPR\": null,\n      \"linkedLinearIssue\": null,\n      \"linkedLinearIssueWorkspaceId\": null,\n      \"linkedLinearIssueOrganizationUrlKey\": null,\n      \"linkedGitLabMR\": null,\n      \"linkedGitLabIssue\": null,\n      \"linkedBitbucketPR\": null,\n      \"linkedAzureDevOpsPR\": null,\n      \"linkedGiteaPR\": null,\n      \"linkedWorkItem\": null,\n      \"linkedTaskSourceContext\": null,\n      \"isArchived\": false,\n      \"isUnread\": false,\n      \"isPinned\": false,\n      \"sortOrder\": 1795807018428,\n      \"lastActivityAt\": 1795809817515,\n      \"createdAt\": 1795809817515,\n      \"createdWithAgent\": \"antigravity\",\n      \"cliProvenance\": {\n        \"kind\": \"created-by-cli\",\n        \"createdAt\": 1795809816591,\n        \"callerTerminalHandle\": \"term_45c996a1-2eb5-4270-8802-022187acd00e\",\n        \"startupAgent\": \"antigravity\"\n      },\n      \"baseRef\": \"refs/remotes/origin/main\",\n      \"workspaceStatus\": \"in-progress\",\n      \"parentWorktreeId\": null,\n      \"childWorktreeIds\": [],\n      \"lineage\": null,\n      \"git\": {\n        \"path\": \"/work/workspaces/repo/antigravity-DE-01\",\n        \"head\": \"d350651de6ed1b1a73f29dfb7a4a591a3df69461\",\n        \"branch\": \"refs/heads/PabloMoralesEscandon/antigravity-DE-01\",\n        \"isBare\": false,\n        \"isMainWorktree\": false\n      },\n      \"linkedItems\": [],\n      \"workspaceLineage\": null\n    },\n    \"lineage\": null,\n    \"workspaceLineage\": null,\n    \"crossStoreLineage\": null,\n    \"launch\": {\n      \"outcome\": {\n        \"kind\": \"terminal\",\n        \"handle\": \"term_7523f9ad-13e0-4cf7-9966-080b9a63e86a\",\n        \"paneKey\": \"ee102b1b-5e2e-46e1-ad6c-7381bdcd7241:7d3e1805-b238-47f4-8b30-40e67b144cd4\"\n      },\n      \"worktreeId\": \"2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/work/workspaces/repo/antigravity-DE-01\",\n      \"receipt\": {\n        \"mode\": \"terminal\",\n        \"preferred\": \"terminal\",\n        \"reason\": \"requested\",\n        \"detail\": \"Started a terminal agent, as requested.\"\n      },\n      \"operationId\": \"1795809816588-48cd634878664c1488ef0a07fe7dcf0c\"\n    }\n  },\n  \"_meta\": {\n    \"runtimeId\": \"710a0e65-06d4-4d0b-aea2-ae9d93fe4e00\"\n  }\n}\n",
+    "stderr": ""
+  },
+  "terminal_send_antigravity": {
+    "argv": [
+      "terminal",
+      "send",
+      "--terminal",
+      "term_7523f9ad-13e0-4cf7-9966-080b9a63e86a",
+      "--text",
+      "<brief>",
+      "--enter",
+      "--wait-submit",
+      "25",
+      "--json"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"id\": \"6791176a-9b0f-4fc8-a611-5dd869d212b1\",\n  \"ok\": true,\n  \"result\": {\n    \"send\": {\n      \"handle\": \"term_7523f9ad-13e0-4cf7-9966-080b9a63e86a\",\n      \"accepted\": true,\n      \"bytesWritten\": 1706,\n      \"prompt\": {\n        \"requestId\": \"129983ce-1bd7-4fb6-a918-e5bdd01f101f\",\n        \"stages\": [\n          \"input_accepted\",\n          \"turn_started\"\n        ],\n        \"provider\": \"antigravity\",\n        \"observation\": \"supported\",\n        \"processIncarnation\": \"7ec9d484-4888-41f8-a332-e0e5fa9fa600\",\n        \"generation\": 67,\n        \"baselineWorkingSequence\": 0,\n        \"baselineExplicitWorkingStartedAt\": null,\n        \"baselinePermissionSequence\": 0,\n        \"submit\": {\n          \"pastedAt\": 1795809817798,\n          \"enteredAt\": 1795809819473\n        }\n      }\n    },\n    \"mutation\": {\n      \"requestId\": \"129983ce-1bd7-4fb6-a918-e5bdd01f101f\",\n      \"replayed\": false\n    }\n  },\n  \"_meta\": {\n    \"runtimeId\": \"710a0e65-06d4-4d0b-aea2-ae9d93fe4e00\"\n  }\n}\n",
+    "stderr": ""
+  },
+  "terminal_show_antigravity": {
+    "argv": [
+      "terminal",
+      "show",
+      "--terminal",
+      "term_7523f9ad-13e0-4cf7-9966-080b9a63e86a",
+      "--json"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"id\": \"9361b5db-8839-4e52-9b58-f60358b2b862\",\n  \"ok\": true,\n  \"result\": {\n    \"terminal\": {\n      \"handle\": \"term_7523f9ad-13e0-4cf7-9966-080b9a63e86a\",\n      \"ptyId\": \"2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/work/workspaces/repo/antigravity-DE-01@@e570fdea\",\n      \"incarnationId\": \"7ec9d484-4888-41f8-a332-e0e5fa9fa600\",\n      \"orphaned\": false,\n      \"worktreeId\": \"2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/work/workspaces/repo/antigravity-DE-01\",\n      \"worktreePath\": \"/work/workspaces/repo/antigravity-DE-01\",\n      \"branch\": \"refs/heads/PabloMoralesEscandon/antigravity-DE-01\",\n      \"tabId\": \"ee102b1b-5e2e-46e1-ad6c-7381bdcd7241\",\n      \"leafId\": \"7d3e1805-b238-47f4-8b30-40e67b144cd4\",\n      \"title\": \"Terminal 1\",\n      \"connected\": true,\n      \"writable\": true,\n      \"lastOutputAt\": 1795809819800,\n      \"preview\": \", and never infer task state from it.\\n- Pass --actor antigravity on every dispatch command that changes something.\\n- The board's full rules are in /work/board/AGENTS.md. Read it before planning or creating tasks or groups.\\n⡿  Generating...\",\n      \"executionHostId\": \"local\",\n      \"agentIdentity\": \"antigravity\",\n      \"paneRuntimeId\": -1,\n      \"rendererGraphEpoch\": 0,\n      \"agentWait\": null\n    }\n  },\n  \"_meta\": {\n    \"runtimeId\": \"710a0e65-06d4-4d0b-aea2-ae9d93fe4e00\"\n  }\n}\n",
+    "stderr": ""
+  },
+  "terminal_close_antigravity": {
+    "argv": [
+      "terminal",
+      "close",
+      "--terminal",
+      "term_7523f9ad-13e0-4cf7-9966-080b9a63e86a",
+      "--json"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"id\": \"4298db41-6d85-48da-93b1-aadd894728b5\",\n  \"ok\": true,\n  \"result\": {\n    \"close\": {\n      \"handle\": \"term_7523f9ad-13e0-4cf7-9966-080b9a63e86a\",\n      \"tabId\": \"ee102b1b-5e2e-46e1-ad6c-7381bdcd7241\",\n      \"ptyKilled\": true\n    }\n  },\n  \"_meta\": {\n    \"runtimeId\": \"710a0e65-06d4-4d0b-aea2-ae9d93fe4e00\"\n  }\n}\n",
+    "stderr": ""
+  },
+  "terminal_show_antigravity_closed": {
+    "argv": [
+      "terminal",
+      "show",
+      "--terminal",
+      "term_7523f9ad-13e0-4cf7-9966-080b9a63e86a",
+      "--json"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"id\": \"9a48f99f-eb97-4d48-9733-263746745497\",\n  \"ok\": true,\n  \"result\": {\n    \"terminal\": {\n      \"handle\": \"term_7523f9ad-13e0-4cf7-9966-080b9a63e86a\",\n      \"ptyId\": \"2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/work/workspaces/repo/antigravity-DE-01@@e570fdea\",\n      \"incarnationId\": \"7ec9d484-4888-41f8-a332-e0e5fa9fa600\",\n      \"orphaned\": true,\n      \"recordedPaneKey\": \"ee102b1b-5e2e-46e1-ad6c-7381bdcd7241:7d3e1805-b238-47f4-8b30-40e67b144cd4\",\n      \"worktreeId\": \"2095c085-d1ae-479e-b9f7-d66d2d4c40bf::/work/workspaces/repo/antigravity-DE-01\",\n      \"worktreePath\": \"/work/workspaces/repo/antigravity-DE-01\",\n      \"branch\": \"refs/heads/PabloMoralesEscandon/antigravity-DE-01\",\n      \"tabId\": \"ee102b1b-5e2e-46e1-ad6c-7381bdcd7241\",\n      \"leafId\": \"7d3e1805-b238-47f4-8b30-40e67b144cd4\",\n      \"title\": null,\n      \"connected\": false,\n      \"writable\": false,\n      \"lastOutputAt\": 1795809865788,\n      \"preview\": \"ee root path with exact content constraints respected. Initial hesitation regarding unintended file modifications requires verifying the repository...\\nResume with -c (or command below):\\nagy --conversation=3a2c118d-d134-42a4-a0b6-b669831bdf25\\nme@host antigravity-DE-01 %\",\n      \"exitCause\": {\n        \"kind\": \"operator_close\"\n      },\n      \"executionHostId\": \"local\",\n      \"agentIdentity\": \"antigravity\",\n      \"paneRuntimeId\": -1,\n      \"rendererGraphEpoch\": 0\n    }\n  },\n  \"_meta\": {\n    \"runtimeId\": \"710a0e65-06d4-4d0b-aea2-ae9d93fe4e00\"\n  }\n}\n",
     "stderr": ""
   }
 }
