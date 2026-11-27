@@ -118,8 +118,11 @@ repo's name:
   - records it with `dispatch workspace adopt --external orca:<worktree id>`;
   - starts the task as the agent;
   - only then types the brief into the agent (`orca terminal send --enter --wait-submit`): the
-    task, the issue, the Dispatch protocol (commit on the branch, never push, `dispatch finish`),
-    Dispatch's critical rules and the path of the board's AGENTS.md.
+    task, the issue, the worktree and board paths, not pushing or opening a pull request,
+    Dispatch's critical rules and the path of the board's AGENTS.md. When the Dispatch skills are
+    installed (`skills: true`), the brief points the agent to `dispatch-work` and `dispatch-plan`
+    instead of repeating the protocol steps they cover; otherwise it includes the full Dispatch
+    protocol (`dispatch commit add`, `dispatch finish`, review stop).
 
   The panel shows each step. If a step fails, the run is undone: the agent's terminal closed, the
   task unassigned, the workspace record removed, and the worktree removed if it is still clean. The

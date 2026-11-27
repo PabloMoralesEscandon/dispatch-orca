@@ -64,15 +64,25 @@ export type BriefInput = {
   /** `--sequence`: the chain after this task, in order, with titles; empty for a single task. */
   next: { id: string; title: string }[]
   reviewGate: string | null
+  /**
+   * True when the Dispatch skills (`dispatch-work`, `dispatch-plan`) are installed for `agent`:
+   * point the agent to them and omit the workflow steps they already cover (AG-06). Default false
+   * (self-contained rules-only brief).
+   */
+  skills?: boolean
 }
 
 /**
- * The brief `orca terminal send` types into the agent's first tab once the task is started. Self-contained: what to do, where,
- * Dispatch's critical rules with the path of the board's AGENTS.md, and the protocol (ADR 0003: the
+ * The brief `orca terminal send` types into the agent's first tab once the task is started.
+ * Always carries what to do, where (worktree, board directory, exact dispatch command, and that
+ * the task is already started), Dispatch's critical rules and the board's AGENTS.md path. When
+ * `skills` is true (AG-06), points to `dispatch-work` and `dispatch-plan` and drops the protocol
+ * steps they already cover; otherwise stays self-contained with the full protocol (ADR 0003: the
  * agent finishes the task itself; commit, never push).
  */
 export function agentBrief(b: BriefInput): string {
   const { id } = b.task
+  const skills = b.skills === true
   // Spelled out once; the steps below say `dispatch` for it.
   const at = `cd ${shellQuote(b.boardDir)} && ${b.dispatch}`
   const description = b.task.description.trim()
@@ -87,29 +97,54 @@ export function agentBrief(b: BriefInput): string {
     description === '' ? '(none)' : cut ? `${description.slice(0, BRIEF_DESCRIPTION_LIMIT)}… (cut: dispatch show ${id} prints all of it)` : description,
     '',
     'Where:',
-    `- Worktree: ${b.worktree.path}, branch ${b.worktree.branch}. Make every change here.`,
-    `- Board: Dispatch keeps the task board in ${b.boardDir} and takes its lock there. Run every dispatch command below as: ${at} <command>`,
-    `- ${id} is already started and assigned to you (actor "${b.agent}"). Do not run dispatch start for it.`
+    skills
+      ? `- Worktree: ${b.worktree.path}, branch ${b.worktree.branch}. Make every change here. Do not push, and do not open a pull request.`
+      : `- Worktree: ${b.worktree.path}, branch ${b.worktree.branch}. Make every change here.`,
+    `- Board: Dispatch keeps the task board in ${b.boardDir} and takes its lock there. Run every dispatch command${skills ? '' : ' below'} as: ${at} <command>`,
+    skills
+      ? `- This worktree is already adopted, and ${id} is already started and assigned to you (actor "${b.agent}"). Do not run dispatch start for ${id}, and do not create or adopt another workspace.`
+      : `- ${id} is already started and assigned to you (actor "${b.agent}"). Do not run dispatch start for it.`
   ]
   if (b.next.length > 0) {
     const chain = [id, ...b.next.map((t) => t.id)].join(' → ')
+    if (skills) {
+      lines.push(
+        '',
+        `Sequence: this worktree covers ${chain}${b.reviewGate ? `; ${b.reviewGate} needs review` : ''}.`,
+        ...b.next.map((t) => `- ${t.id}: ${t.title}`)
+      )
+    } else {
+      lines.push(
+        '',
+        `Sequence: this worktree covers ${chain}${b.reviewGate ? `; ${b.reviewGate} needs review` : ''}. Do them in order, on this branch, one commit each.`,
+        ...b.next.map((t) => `- ${t.id}: ${t.title}`),
+        `After finishing a task, start the next one: dispatch show <id>, then dispatch start <id> --actor ${b.agent}.`,
+        'Stop when finish says a task needs review, or after the last one.'
+      )
+    }
+  }
+  if (skills) {
     lines.push(
       '',
-      `Sequence: this worktree covers ${chain}${b.reviewGate ? `; ${b.reviewGate} needs review` : ''}. Do them in order, on this branch, one commit each.`,
-      ...b.next.map((t) => `- ${t.id}: ${t.title}`),
-      `After finishing a task, start the next one: dispatch show <id>, then dispatch start <id> --actor ${b.agent}.`,
-      'Stop when finish says a task needs review, or after the last one.'
+      'Dispatch skills:',
+      b.next.length > 0
+        ? '- Use the dispatch-work skill to work through this sequence.'
+        : '- Use the dispatch-work skill for this task.',
+      '- Use the dispatch-plan skill before planning or creating tasks.'
+    )
+  } else {
+    lines.push(
+      '',
+      b.next.length > 0 ? `Protocol (for ${id}, then for each next task with its own id):` : 'Protocol:',
+      `1. Read the task: dispatch show ${id}`,
+      '2. Do the work in the worktree and run the checks that apply.',
+      `3. Commit on branch ${b.worktree.branch}. Do not push, and do not open a pull request.`,
+      `4. Record the commit: dispatch commit add ${id} <sha> --actor ${b.agent}   (<sha> from git rev-parse HEAD)`,
+      `5. Finish: dispatch finish ${id} --actor ${b.agent}`,
+      `6. If finish says the task needs review, stop and wait for the user.`
     )
   }
   lines.push(
-    '',
-    b.next.length > 0 ? `Protocol (for ${id}, then for each next task with its own id):` : 'Protocol:',
-    `1. Read the task: dispatch show ${id}`,
-    '2. Do the work in the worktree and run the checks that apply.',
-    `3. Commit on branch ${b.worktree.branch}. Do not push, and do not open a pull request.`,
-    `4. Record the commit: dispatch commit add ${id} <sha> --actor ${b.agent}   (<sha> from git rev-parse HEAD)`,
-    `5. Finish: dispatch finish ${id} --actor ${b.agent}`,
-    `6. If finish says the task needs review, stop and wait for the user.`,
     '',
     'Dispatch rules (always):',
     '- Change workflow state only with dispatch commands.',

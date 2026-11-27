@@ -184,7 +184,8 @@ export async function runTask(req: RunRequest, deps: RunDeps): Promise<RunOutcom
     boardDir: dir,
     worktree: { path: worktree.path, branch: worktree.branch || worktree.name },
     next: later.map((t) => ({ id: t, title: titles.get(t) ?? '' })),
-    reviewGate: record.reviewGate
+    reviewGate: record.reviewGate,
+    skills: req.skills === true
   })
 
   // The brief goes in only now, so the agent's first act is on a task that is already `doing` as it.

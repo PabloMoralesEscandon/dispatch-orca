@@ -196,8 +196,13 @@ export type HarnessList = {
   listedAt: number
 }
 
-/** "Run with agent" on a ready task (DO-07, ADR 0010): `repoId` is the Orca repo the board is bound to. `agent` is one of `RUN_AGENTS` (src/brief.ts). */
-export type RunRequest = { dir: string; repoId: string; id: string; agent: string; sequence?: boolean }
+/**
+ * "Run with agent" on a ready task (DO-07, ADR 0010): `repoId` is the Orca repo the board is bound
+ * to. `agent` is one of `RUN_AGENTS` (src/run-plan.ts). `skills`: true when the Dispatch skills
+ * are installed for `agent`, so the brief points to `dispatch-work` and `dispatch-plan` instead of
+ * repeating what they cover (AG-06); omitted or false sends the self-contained rules-only brief.
+ */
+export type RunRequest = { dir: string; repoId: string; id: string; agent: string; sequence?: boolean; skills?: boolean }
 
 /** The steps of a run, in order; an error names the one that failed. */
 export type RunStep = 'check' | 'worktree' | 'reference' | 'adopt' | 'start' | 'brief'
