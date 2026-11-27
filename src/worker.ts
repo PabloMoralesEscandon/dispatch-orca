@@ -67,6 +67,7 @@ import type {
   DispatchWorkspace,
   HarnessList,
   OrcaWorktree,
+  PruneItemOutcome,
   RepoSummary,
   RunAnswer,
   RunRequest,
@@ -81,6 +82,8 @@ import type {
   WorkspaceEntry,
   WorkspaceOpenAnswer,
   WorkspacesAnswer,
+  WorkspacesPruneAnswer,
+  WorkspacesPruneRequest,
   WorktreeStatus
 } from './protocol.ts'
 import { matchWorkspace, type RepoRow, type TerminalRow, type WorktreeRow } from './resolve.ts'
@@ -103,13 +106,17 @@ import { defaultRunners, SetupChecker } from './setup.ts'
 import { runSkillsAction } from './setup-skills.ts'
 import { isRunAgent } from './run-plan.ts'
 import {
+  boardTaskIndex,
+  classifyPruneEntry,
   externalWorktreeSelector,
   matchTrackedRunForWorktree,
   pairWorkspaces,
   parseDispatchWorkspace,
   parseOrcaWorktree,
   parsePorcelainStatus,
+  planPruneDone,
   sortWorkspaceEntries,
+  workspaceLabel,
   workspaceOpenError
 } from './workspaces.ts'
 
@@ -168,12 +175,16 @@ const RUNS_LIMIT = 100
 const TERMINAL_HANDLE = /^term_[A-Za-z0-9-]{1,100}$/
 /** An Orca repo id passed to `--repo id:<id>`; never starts with `-` or holds spaces. */
 const REPO_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/
+/** A Dispatch workspace id passed to `dispatch workspace remove <id>`; never starts with `-` or holds spaces. */
+const WORKSPACE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 /** Max concurrent local `git status --porcelain` probes when listing workspaces. */
 const WORKTREE_PROBE_CONCURRENCY = 6
 /** Max concurrent `orca terminal show` probes per periodic health check sweep. */
 const HEALTH_PROBE_CONCURRENCY = 4
 /** Per-worktree timeout for `git status --porcelain`. */
 const GIT_STATUS_TIMEOUT_MS = 10_000
+/** Timeout for `orca worktree rm` when pruning a clean done worktree. */
+const WORKTREE_RM_TIMEOUT_MS = 60_000
 /** How many focused contexts the worker remembers the repo of, for `board.current` with `reuse`. */
 const RESOLVED_LIMIT = 32
 
@@ -196,6 +207,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   const harnesses = new HarnessCache()
   /** Install / Update skills run one at a time: two at once would write the same folders. */
   let skillsQueue: Promise<unknown> = Promise.resolve()
+  /** Safe workspace pruning runs one at a time so concurrent requests never race on the same worktrees. */
+  let pruneQueue: Promise<unknown> = Promise.resolve()
 
   async function skillsAction(input: { dir?: unknown; action?: unknown; runners?: unknown } | undefined): Promise<SkillsAnswer> {
     const action = input?.action
@@ -897,6 +910,270 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   /**
+   * Safely prunes confirmed done workspaces (WS-04, DO-09): re-reads Dispatch workspaces, all
+   * board tasks and Orca worktrees, verifies every safety invariant (every task in the workspace
+   * including sequence tasks is `done`, local non-main worktree, not shared with another active
+   * workspace, directory exists and `git status --porcelain` is clean), removes each clean
+   * worktree without `--force` or `--delete-branch` plus its Dispatch workspace record, and
+   * returns per-item outcomes plus the fresh workspace list and board.
+   */
+  async function pruneWorkspaces(input: WorkspacesPruneRequest): Promise<WorkspacesPruneAnswer> {
+    const dir = boardDir(input?.dir)
+    if (!dir) return { ok: false, error: { code: 'invalid_action', message: `Not a board directory: ${String(input?.dir)}` } }
+    const repoId = typeof input?.repoId === 'string' ? input.repoId.trim() : ''
+    if (!REPO_ID.test(repoId))
+      return { ok: false, error: { code: 'invalid_action', message: `Not a valid repo id: ${String(input?.repoId)}` } }
+    const rawIds: unknown = input?.workspaceIds
+    if (!Array.isArray(rawIds))
+      return { ok: false, error: { code: 'invalid_action', message: 'No workspaces were selected to prune.' } }
+    const requestedIds: string[] = []
+    const seen = new Set<string>()
+    for (const raw of rawIds) {
+      if (typeof raw !== 'string' || !WORKSPACE_ID.test(raw) || raw === '--json') {
+        return { ok: false, error: { code: 'invalid_action', message: `Not a valid workspace id: ${String(raw)}` } }
+      }
+      if (!seen.has(raw)) {
+        seen.add(raw)
+        requestedIds.push(raw)
+      }
+    }
+    if (requestedIds.length === 0)
+      return { ok: false, error: { code: 'invalid_action', message: 'No workspaces were selected to prune.' } }
+
+    const run = pruneQueue.then(() => executePrune(dir, repoId, requestedIds))
+    pruneQueue = run.catch(() => {})
+    return run
+  }
+
+  async function executePrune(dir: string, repoId: string, requestedIds: readonly string[]): Promise<WorkspacesPruneAnswer> {
+    const cfg = await config()
+    const orcaBin = resolveOrcaBin(cfg.orcaPath)
+    const [wsRes, listRes, wtRes] = await Promise.all([
+      dispatchWorkspaceList({ bin: cfg.dispatchPath, cwd: dir }),
+      dispatchListAll({ bin: cfg.dispatchPath, cwd: dir }),
+      runOrca<{ worktrees?: unknown[]; truncated?: unknown }>(['worktree', 'list', '--repo', `id:${repoId}`], { bin: orcaBin })
+    ])
+    if (!wsRes.ok) return { ok: false, error: fromAction(wsRes.error) }
+    if (!listRes.ok) return { ok: false, error: fromAction(listRes.error) }
+    if (!wtRes.ok) return { ok: false, error: fromOrca(wtRes.error) }
+
+    const dispatchWorkspaces = wsRes.value.workspaces
+      .map((w) => parseDispatchWorkspace(w, dir))
+      .filter((w): w is DispatchWorkspace => w !== null)
+    const rawWorktrees = Array.isArray(wtRes.value?.worktrees) ? wtRes.value.worktrees : []
+    const repoWorktrees = rawWorktrees
+      .map(parseOrcaWorktree)
+      .filter((w): w is OrcaWorktree => w !== null && w.repoId === repoId)
+    const orcaTruncated = wtRes.value?.truncated === true
+
+    const parsedTasks = listRes.value.tasks
+      .map(parseTask)
+      .filter((t): t is NonNullable<ReturnType<typeof parseTask>> => t !== null)
+    const freshBoardIndex = boardTaskIndex({ tasks: parsedTasks, groups: [] })
+    const boardRepoPath = path.resolve(dir, listRes.value.board.repo_path)
+    const mainPaths = [boardRepoPath, ...repoWorktrees.filter((w) => w.isMainWorktree).map((w) => w.path)]
+
+    const normalize = await canonicalNormalizer([
+      ...dispatchWorkspaces.map((w) => w.path),
+      ...dispatchWorkspaces.map((w) => worktreePathFromWorkspaceId(externalWorktreeSelector(w.externalId)) ?? ''),
+      ...repoWorktrees.map((w) => w.path),
+      ...mainPaths
+    ])
+    const mainNorms = new Set(mainPaths.map((p) => normalize(p)).filter(Boolean))
+    const { pairs } = pairWorkspaces(dispatchWorkspaces, repoWorktrees, normalize)
+
+    const requestedSet = new Set(requestedIds)
+    const unknownStatus: WorktreeStatus = { exists: null, dirty: null, dirtyFiles: null }
+    const entries: WorkspaceEntry[] = []
+    for (const p of pairs) {
+      if (requestedSet.has(p.workspace.id)) {
+        const isLocal = !p.worktree || p.worktree.hostId === 'local'
+        entries.push({ ...p, status: await probeWorktree(p.path, isLocal) })
+      } else {
+        entries.push({ ...p, status: unknownStatus })
+      }
+    }
+
+    const plan = planPruneDone({ entries, orcaTruncated }, freshBoardIndex, {
+      normalize,
+      requireAllTasksOnBoard: true
+    })
+    const entryById = new Map(entries.map((e) => [e.workspace.id, e]))
+    const candidateById = new Map(plan.candidates.map((c) => [c.entry.workspace.id, c]))
+    const skippedById = new Map(plan.skippedDone.map((s) => [s.entry.workspace.id, s]))
+
+    const items: PruneItemOutcome[] = []
+    let dispatchChanged = false
+    let attemptedRemoval = false
+
+    for (const wsId of requestedIds) {
+      const entry = entryById.get(wsId)
+      if (!entry) {
+        items.push({
+          workspaceId: wsId,
+          taskId: wsId,
+          label: wsId,
+          path: '',
+          branch: null,
+          status: 'skipped',
+          code: 'not-found',
+          reason: 'Workspace record is no longer on the board.'
+        })
+        continue
+      }
+
+      const label = workspaceLabel(entry)
+      const base = {
+        workspaceId: entry.workspace.id,
+        taskId: entry.workspace.taskId,
+        label,
+        path: entry.path,
+        branch: entry.branch
+      }
+      const skip = (code: string, reason: string) => {
+        items.push({ ...base, status: 'skipped', code, reason })
+      }
+      const fail = (code: string, reason: string, command?: string) => {
+        items.push({ ...base, status: 'failed', code, reason, ...(command ? { command } : {}) })
+      }
+
+      const candidate = candidateById.get(wsId)
+      if (!candidate) {
+        const plannedSkip = skippedById.get(wsId)
+        if (plannedSkip) {
+          skip(plannedSkip.reason, plannedSkip.message)
+        } else {
+          const decision = classifyPruneEntry(entry, freshBoardIndex, {
+            orcaTruncated,
+            requireAllTasksOnBoard: true
+          })
+          if (!decision.eligible) skip(decision.reason, decision.message)
+          else skip('ineligible', 'Workspace is not eligible for pruning.')
+        }
+        continue
+      }
+
+      if (!entry.path || !path.isAbsolute(entry.path)) {
+        skip('main-worktree', 'Workspace path is not absolute.')
+        continue
+      }
+      const entryNorm = normalize(entry.path)
+      if (mainNorms.has(entryNorm)) {
+        skip('main-worktree', 'Cannot remove the main repository worktree.')
+        continue
+      }
+      if (candidate.mode === 'orca' && (!entry.worktree || !entry.worktree.id || entry.worktree.id.includes('\0'))) {
+        skip('invalid_action', 'Orca worktree id is invalid.')
+        continue
+      }
+
+      // If an earlier item in this batch ran a CLI command, re-probe cleanliness immediately before removing this one.
+      if (attemptedRemoval) {
+        const live = await probeWorktree(entry.path, true)
+        if (live.exists !== true) {
+          skip('missing-worktree', 'Worktree directory is no longer on disk.')
+          continue
+        }
+        if (live.dirty === true) {
+          const detail = live.dirtyFiles ? ` (${live.dirtyFiles} ${live.dirtyFiles === 1 ? 'change' : 'changes'})` : ''
+          skip('dirty-worktree', `Worktree has uncommitted changes${detail}.`)
+          continue
+        }
+        if (live.dirty !== false) {
+          skip('status-unknown', 'Could not verify that the worktree is clean (git status unknown).')
+          continue
+        }
+      }
+
+      attemptedRemoval = true
+
+      if (candidate.mode === 'orca' && entry.worktree && entry.workspace.adopted) {
+        // Adopted Orca worktree: remove in Orca first (no --force, no --delete-branch) so a refusal
+        // leaves Dispatch's record intact; then remove the Dispatch workspace record.
+        const rm = await runOrca(['worktree', 'rm', '--worktree', `id:${entry.worktree.id}`], {
+          bin: orcaBin,
+          timeoutMs: WORKTREE_RM_TIMEOUT_MS
+        })
+        if (!rm.ok) {
+          fail(rm.error.orcaCode ?? rm.error.code, rm.error.message, rm.error.command)
+          continue
+        }
+        const disp = await runMutation(['workspace', 'remove', entry.workspace.id], { bin: cfg.dispatchPath, cwd: dir })
+        if (disp.ok) {
+          dispatchChanged = true
+          items.push({ ...base, status: 'pruned', code: null, reason: null })
+        } else if (disp.error.code === 'rejected' && disp.error.reason === 'workspace_not_found') {
+          items.push({ ...base, status: 'pruned', code: null, reason: null })
+        } else {
+          fail(
+            disp.error.reason ?? disp.error.code,
+            `Removed the Orca worktree, but could not remove Dispatch's workspace record ${entry.workspace.id}: ${disp.error.message}`,
+            disp.error.command
+          )
+        }
+        continue
+      }
+
+      if (candidate.mode === 'orca' && entry.worktree && !entry.workspace.adopted) {
+        // Non-adopted workspace created by `dispatch workspace create` and also listed in Orca:
+        // Dispatch must run `workspace remove` while the git worktree still exists (otherwise it
+        // rejects with `not_a_worktree`), and refuses cleanly if dirty. Then tell Orca to drop any
+        // remaining entry/session for that worktree.
+        const disp = await runMutation(['workspace', 'remove', entry.workspace.id], { bin: cfg.dispatchPath, cwd: dir })
+        if (!disp.ok) {
+          fail(disp.error.reason ?? disp.error.code, disp.error.message, disp.error.command)
+          continue
+        }
+        dispatchChanged = true
+        const rm = await runOrca(['worktree', 'rm', '--worktree', `id:${entry.worktree.id}`], {
+          bin: orcaBin,
+          timeoutMs: WORKTREE_RM_TIMEOUT_MS
+        })
+        if (rm.ok || rm.error.orcaCode === 'selector_not_found') {
+          items.push({ ...base, status: 'pruned', code: null, reason: null })
+        } else {
+          items.push({
+            ...base,
+            status: 'pruned',
+            code: null,
+            reason: null,
+            warning: `Removed the worktree and Dispatch record, but Orca reported: ${rm.error.message}`
+          })
+        }
+        continue
+      }
+
+      // Dispatch-created clean local worktree not tracked by Orca.
+      const disp = await runMutation(['workspace', 'remove', entry.workspace.id], { bin: cfg.dispatchPath, cwd: dir })
+      if (disp.ok) {
+        dispatchChanged = true
+        items.push({ ...base, status: 'pruned', code: null, reason: null })
+      } else {
+        fail(disp.error.reason ?? disp.error.code, disp.error.message, disp.error.command)
+      }
+    }
+
+    let freshBoard: BoardData | null = null
+    if (dispatchChanged) {
+      const read = await readBoard(dir, cfg)
+      if (read.ok) {
+        freshBoard = read.value
+        await syncStatusFromBoard(freshBoard)
+        orca.panels.post('board.changed', { reason: 'disk', dir, stamp: freshBoard.stamp })
+      }
+    }
+    const freshWs = await listWorkspaces(dir, repoId)
+    const workspaces = freshWs.ok ? freshWs.data : null
+
+    const prunedCount = items.filter((i) => i.status === 'pruned').length
+    const skippedCount = items.filter((i) => i.status === 'skipped').length
+    const failedCount = items.filter((i) => i.status === 'failed').length
+    orca.log(`workspaces.prune in ${dir}: pruned ${prunedCount}, skipped ${skippedCount}, failed ${failedCount}`)
+
+    return { ok: true, result: { dir, repoId, items, workspaces, board: freshBoard } }
+  }
+
+  /**
    * Runs a ready task with an agent (ADR 0010). The board is read again either way, since a run
    * that failed late has rolled back changes of its own; other panels hear it through `board.changed`.
    */
@@ -1384,6 +1661,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('setup.skills', async (input) => json(await skillsAction(input)))
   orca.panels.handle('workspaces.list', async ({ dir, repoId }, { signal }) => json(await listWorkspaces(dir, repoId, signal)))
   orca.panels.handle('workspaces.open', async (input, { signal }) => json(await openWorkspace(input, signal)))
+  // No signal: once confirmed, pruning finishes removing the current workspace cleanly rather than stopping mid-way.
+  orca.panels.handle('workspaces.prune', async (input) => json(await pruneWorkspaces(input)))
 
   const subscriptions: Disposable[] = [
     orca.events.on('agent.status.changed', (event) => enqueueEvent(() => onAgentStatus(event))),

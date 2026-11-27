@@ -23,6 +23,12 @@ key="$1_$2"
 if [ "$key" = "terminal_show" ] && [ "$3" = "--terminal" ] && [ -f "$root/orca-answer-${key}_$4.code" ]; then
   key="${key}_$4"
 fi
+if [ "$key" = "worktree_rm" ] && [ "$3" = "--worktree" ]; then
+  wt_name="${4##*/}"
+  if [ -f "$root/orca-answer-${key}_${wt_name}.code" ]; then
+    key="${key}_${wt_name}"
+  fi
+fi
 if [ -f "$root/orca-answer-$key.code" ]; then
   [ -f "$root/orca-answer-$key.out" ] && cat "$root/orca-answer-$key.out"
   [ -f "$root/orca-answer-$key.err" ] && cat "$root/orca-answer-$key.err" >&2

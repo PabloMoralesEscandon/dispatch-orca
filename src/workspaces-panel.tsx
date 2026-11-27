@@ -1,18 +1,41 @@
-// The Workspaces tab (WS-01, WS-02, WS-03, DO-09): lists Dispatch workspaces next to their Orca
-// worktrees, showing branch, task state, whether the worktree is dirty, whether it still exists,
-// an Open button backed by Orca's host `workspace.open`, and orphan flags for Dispatch records
-// with no matching worktree and worktrees whose task is gone.
+// The Workspaces tab (WS-01, WS-02, WS-03, WS-04, DO-09): lists Dispatch workspaces next to their
+// Orca worktrees, showing branch, task state, whether the worktree is dirty, whether it still
+// exists, an Open button backed by Orca's host `workspace.open`, orphan flags for Dispatch records
+// with no matching worktree and worktrees whose task is gone, and safe "Prune done" with
+// confirmation for clean worktrees whose tasks are done.
 import { atom, Badge, Box, Button, Callout, Code, Collapsible, EmptyState, Link, plugin, read, Row, set, Skeleton, Stack, Text } from 'orca'
 import { requestError } from './actions.ts'
+import { acting, applied, isActing, scopeKey } from './acting.ts'
 import { openTask, StateBadge } from './inspector.tsx'
-import type { BoardData, OrcaWorktree, RepoSummary, UnmatchedWorktree, ViewError, WorkspaceEntry, WorkspacesData, WorktreeStatus } from './protocol.ts'
+import type {
+  BoardData,
+  OrcaWorktree,
+  PruneItemOutcome,
+  RepoSummary,
+  UnmatchedWorktree,
+  ViewError,
+  WorkspaceEntry,
+  WorkspacesData,
+  WorkspacesPruneAnswer,
+  WorkspacesPruneResult,
+  WorktreeStatus
+} from './protocol.ts'
+import { BlockedNote, blockedReason } from './setup-panel.tsx'
 import {
   boardTaskIndex,
   openWorkspaceTooltip,
   orphanSummarySentence,
+  planPruneDone,
+  pruneButtonTooltip,
+  pruneErrorTitle,
+  pruneOutcomeSummary,
+  skippedDoneSummary,
   unmatchedWorktreeOrphan,
   workspaceOrphan,
   workspaceSummary,
+  workspaceTaskIds,
+  type PrunePlan,
+  type PruneSkipReason,
   type WorkspaceOrphan,
   type WorkspacesSummary,
   type WorktreeOrphan
@@ -20,6 +43,8 @@ import {
 
 /** Cap drawn rows so a board with hundreds of workspaces stays inside Orca's render limits. */
 export const MAX_WORKSPACES = 200
+/** Cap preview rows drawn inside the Prune done confirmation callout. */
+export const MAX_PRUNE_PREVIEW = 20
 
 type WorkspacesState = {
   dir: string
@@ -31,20 +56,48 @@ type WorkspacesState = {
   error: ViewError | null
 }
 
+type PruneConfirmItem = {
+  workspaceId: string
+  taskId: string
+  sequenceTasks: string[]
+  label: string
+  branch: string | null
+  path: string
+}
+
+type PruneConfirmation = {
+  dir: string
+  repoId: string
+  candidates: PruneConfirmItem[]
+  skippedDone: { workspaceId: string; taskId: string; reason: PruneSkipReason; message: string }[]
+}
+
+type PruneOutcomeState =
+  | { dir: string; repoId: string; ok: true; result: WorkspacesPruneResult }
+  | { dir: string; repoId: string; ok: false; error: ViewError }
+
 const state = atom<WorkspacesState | null>('workspacesState', null)
 /** Row currently running `workspaces.open`, or null; unkeyed so a reload starts idle. */
 const openingWorkspace = atom<{ rowKey: string; workspaceId: string } | null>(null)
 /** Why the last `workspaces.open` failed, scoped to its board directory; this run only. */
 const openError = atom<{ dir: string; label: string; error: ViewError } | null>(null)
+/** Pending Prune done confirmation snapshot, scoped to its board/repo; unpersisted (this run only). */
+const confirmingPrune = atom<PruneConfirmation | null>('confirmPrune', null)
+/** Board currently running `workspaces.prune`, or null; unkeyed so a reload starts idle. */
+const pruningWorkspaces = atom<{ dir: string; repoId: string } | null>(null)
+/** Outcome of the last `workspaces.prune`, scoped to its board/repo; this run only. */
+const pruneOutcome = atom<PruneOutcomeState | null>(null)
 
 const BUSY_RETRY_MS = 1_000
 const OPEN_TIMEOUT_MS = 20_000
+const PRUNE_TIMEOUT_MS = 120_000
 
 let wsSeq = 0
 let wsInflight: AbortController | null = null
 let wsBusyTimer: ReturnType<typeof setTimeout> | null = null
 let openSeq = 0
 let openInflight: AbortController | null = null
+let pruneSeq = 0
 
 function clearBusyTimer(): void {
   if (wsBusyTimer !== null) {
@@ -53,10 +106,11 @@ function clearBusyTimer(): void {
   }
 }
 
-/** Stops any in-flight `workspaces.list` or `workspaces.open` request when the panel unmounts. */
+/** Stops any in-flight `workspaces.list`, `workspaces.open` or `workspaces.prune` continuation when the panel unmounts. */
 export function abortWorkspaces(): void {
   wsSeq++
   openSeq++
+  pruneSeq++
   clearBusyTimer()
   wsInflight?.abort()
   wsInflight = null
@@ -66,7 +120,7 @@ export function abortWorkspaces(): void {
 
 /** Opens an Orca worktree workspace through the worker's `workspaces.open` (`workspace.open`) handler. */
 export async function openWorkspace(dir: string, worktree: OrcaWorktree, rowKey: string = worktree.id): Promise<void> {
-  if (read(openingWorkspace) !== null) return
+  if (read(openingWorkspace) !== null || read(pruningWorkspaces) !== null) return
   const mine = ++openSeq
   openInflight?.abort()
   const controller = new AbortController()
@@ -87,6 +141,96 @@ export async function openWorkspace(dir: string, worktree: OrcaWorktree, rowKey:
       set(openingWorkspace, null)
     }
   }
+}
+
+/** Opens the confirmation preview pinning the exact clean done workspaces the user will confirm (WS-04). */
+function openPruneConfirm(dir: string, repoId: string, plan: PrunePlan): void {
+  if (
+    plan.candidates.length === 0 ||
+    read(pruningWorkspaces) !== null ||
+    read(openingWorkspace) !== null ||
+    isActing() ||
+    blockedReason('actions') !== null
+  )
+    return
+  if (read(pruneOutcome)?.dir === dir) set(pruneOutcome, null)
+  set(confirmingPrune, {
+    dir,
+    repoId,
+    candidates: plan.candidates.map((c) => ({
+      workspaceId: c.entry.workspace.id,
+      taskId: c.entry.workspace.taskId,
+      sequenceTasks: workspaceTaskIds(c.entry.workspace),
+      label: c.label,
+      branch: c.entry.branch,
+      path: c.entry.path
+    })),
+    skippedDone: plan.skippedDone.map((s) => ({
+      workspaceId: s.entry.workspace.id,
+      taskId: s.entry.workspace.taskId,
+      reason: s.reason,
+      message: s.message
+    }))
+  })
+}
+
+/** Runs `workspaces.prune` for the exact workspace ids the user confirmed (WS-04). */
+async function confirmPrune(board: BoardData, confirm: PruneConfirmation): Promise<void> {
+  if (
+    confirm.candidates.length === 0 ||
+    read(pruningWorkspaces) !== null ||
+    read(openingWorkspace) !== null ||
+    isActing() ||
+    blockedReason('actions') !== null
+  )
+    return
+  const mine = ++pruneSeq
+  set(pruningWorkspaces, { dir: confirm.dir, repoId: confirm.repoId })
+  set(acting, scopeKey(confirm.dir, 'workspaces:prune'))
+  set(pruneOutcome, null)
+  let answer: WorkspacesPruneAnswer
+  try {
+    answer = await plugin.request(
+      'workspaces.prune',
+      {
+        dir: confirm.dir,
+        repoId: confirm.repoId,
+        workspaceIds: confirm.candidates.map((c) => c.workspaceId)
+      },
+      { timeoutMs: PRUNE_TIMEOUT_MS }
+    )
+  } catch (e) {
+    answer = { ok: false, error: requestError(e) }
+  }
+  if (mine !== pruneSeq) return
+  set(pruningWorkspaces, null)
+  set(acting, null)
+  set(confirmingPrune, null)
+  if (!answer.ok) {
+    set(pruneOutcome, { dir: confirm.dir, repoId: confirm.repoId, ok: false, error: answer.error })
+    applied(null)
+    return
+  }
+  const { result } = answer
+  set(pruneOutcome, { dir: confirm.dir, repoId: confirm.repoId, ok: true, result })
+  if (result.workspaces) {
+    // Discard any mid-prune background list so it cannot overwrite the fresh post-prune state.
+    wsSeq++
+    clearBusyTimer()
+    wsInflight?.abort()
+    wsInflight = null
+    set(state, {
+      dir: confirm.dir,
+      repoId: confirm.repoId,
+      stamp: result.board?.stamp ?? result.workspaces.stamp,
+      status: 'ok',
+      data: result.workspaces,
+      error: null
+    })
+  } else {
+    void loadWorkspaces(confirm.dir, confirm.repoId, result.board?.stamp ?? board.stamp, { background: true })
+  }
+  applied(result.board)
 }
 
 /**
@@ -122,7 +266,11 @@ export async function loadWorkspaces(
   wsInflight = controller
   const before = read(state)
   const keep = before && before.dir === dir && before.repoId === repoId ? before.data : null
-  if (!background && read(openError)?.dir === dir) set(openError, null)
+  if (!background) {
+    if (read(openError)?.dir === dir) set(openError, null)
+    if (read(pruneOutcome)?.dir === dir) set(pruneOutcome, null)
+    if (read(confirmingPrune)?.dir === dir && read(pruningWorkspaces) === null) set(confirmingPrune, null)
+  }
   set(state, { dir, repoId, stamp, status: 'loading', data: keep, error: null })
   try {
     const answer = await plugin.request('workspaces.list', { dir, repoId }, { signal: controller.signal })
@@ -193,6 +341,14 @@ export function WorkspacesView({ board, repo }: { board: BoardData; repo: RepoSu
   const mine = s && s.dir === board.dir && s.repoId === repo.id ? s : null
   const err = read(openError)
   const myOpenError = err && err.dir === board.dir ? err : null
+  const confirm = read(confirmingPrune)
+  const myConfirm = confirm && confirm.dir === board.dir && confirm.repoId === repo.id ? confirm : null
+  const outcome = read(pruneOutcome)
+  const myOutcome = outcome && outcome.dir === board.dir && outcome.repoId === repo.id ? outcome : null
+  const pruning = read(pruningWorkspaces)
+  const isPruning = pruning !== null
+  const isPruningHere = pruning !== null && pruning.dir === board.dir && pruning.repoId === repo.id
+  const actionsBlocked = blockedReason('actions')
 
   if (!mine || (mine.status === 'loading' && !mine.data)) {
     return <Skeleton lines={4} label="Loading workspaces" />
@@ -223,12 +379,14 @@ export function WorkspacesView({ board, repo }: { board: BoardData; repo: RepoSu
   if (!data) return <Skeleton lines={4} label="Loading workspaces" />
   const boardIndex = boardTaskIndex(board)
   const summary = workspaceSummary(data, boardIndex)
+  const prunePlan = planPruneDone(data, boardIndex)
   const empty = data.entries.length === 0 && data.otherWorktrees.length === 0
 
   if (empty) {
     return (
       <Stack gap="md">
         {data.orcaTruncated ? <TruncatedNote /> : null}
+        {myOutcome ? <PruneOutcomeCallout outcome={myOutcome} /> : null}
         {myOpenError ? <OpenErrorCallout board={board} repo={repo} err={myOpenError} /> : null}
         <EmptyState
           icon="branch"
@@ -260,19 +418,40 @@ export function WorkspacesView({ board, repo }: { board: BoardData; repo: RepoSu
   const totalItems = data.entries.length + data.otherWorktrees.length
   const shownItems = shownEntries.length + shownOrphanWorktrees.length + shownOther.length
   const orphanTone: 'danger' | 'warning' = summary.dangerOrphans > 0 ? 'danger' : 'warning'
+  const pruneDisabled =
+    prunePlan.candidates.length === 0 ||
+    isPruning ||
+    read(openingWorkspace) !== null ||
+    isActing() ||
+    actionsBlocked !== null ||
+    myConfirm !== null
 
   return (
     <Stack gap="md">
       <Stack gap="xs">
-        <Row justify="between" align="center">
+        <Row justify="between" align="center" gap="xs" wrap>
           <Text size="sm" weight="medium">
             {plural(summary.total, 'workspace')}
           </Text>
-          {mine.status === 'loading' ? (
-            <Text muted size="xs">
-              Updating…
-            </Text>
-          ) : null}
+          <Row gap="xs" align="center">
+            {mine.status === 'loading' ? (
+              <Text muted size="xs">
+                Updating…
+              </Text>
+            ) : null}
+            {data.entries.length > 0 ? (
+              <Button
+                size="xs"
+                variant="outline"
+                icon="delete"
+                disabled={pruneDisabled}
+                tooltip={pruneButtonTooltip(prunePlan, actionsBlocked)}
+                onPress={() => openPruneConfirm(board.dir, repo.id, prunePlan)}
+              >
+                {isPruningHere && !myConfirm ? 'Pruning…' : prunePlan.candidates.length > 0 ? `Prune done (${prunePlan.candidates.length})` : 'Prune done'}
+              </Button>
+            ) : null}
+          </Row>
         </Row>
         <Row gap="xs" wrap>
           {summary.inOrca > 0 ? <Badge tone="success">{`${summary.inOrca} in Orca`}</Badge> : null}
@@ -282,8 +461,11 @@ export function WorkspacesView({ board, repo }: { board: BoardData; repo: RepoSu
           {summary.orphans > 0 ? <Badge tone={orphanTone}>{plural(summary.orphans, 'orphan')}</Badge> : null}
           {regularOtherWorktrees.length > 0 ? <Badge tone="neutral">{`${regularOtherWorktrees.length} other`}</Badge> : null}
         </Row>
+        {actionsBlocked && (prunePlan.candidates.length > 0 || myConfirm !== null) ? <BlockedNote gate="actions" /> : null}
       </Stack>
 
+      {myConfirm ? <PruneConfirmCallout board={board} confirm={myConfirm} isPruning={isPruningHere} busy={isPruning || read(openingWorkspace) !== null || isActing() || actionsBlocked !== null} /> : null}
+      {myOutcome ? <PruneOutcomeCallout outcome={myOutcome} /> : null}
       {data.orcaTruncated ? <TruncatedNote /> : null}
       {summary.orphans > 0 ? <OrphansBanner summary={summary} /> : null}
 
@@ -327,6 +509,131 @@ export function WorkspacesView({ board, repo }: { board: BoardData; repo: RepoSu
         </Text>
       ) : null}
     </Stack>
+  )
+}
+
+function PruneConfirmCallout({
+  board,
+  confirm,
+  isPruning,
+  busy
+}: {
+  board: BoardData
+  confirm: PruneConfirmation
+  isPruning: boolean
+  busy: boolean
+}) {
+  const { candidates, skippedDone } = confirm
+  const shown = candidates.slice(0, MAX_PRUNE_PREVIEW)
+  const hidden = candidates.length - shown.length
+  return (
+    <Callout tone="warning" title={`Prune ${plural(candidates.length, 'done workspace')}?`}>
+      <Stack gap="xs">
+        <Text size="sm">
+          {candidates.length === 1
+            ? 'This will remove the clean worktree below and its Dispatch workspace record. Local git branches are kept, and cleanliness is re-checked before removal.'
+            : `This will remove the ${candidates.length} clean worktrees below and their Dispatch workspace records. Local git branches are kept, and cleanliness is re-checked before removal.`}
+        </Text>
+        <Stack gap="xs">
+          {shown.map((item) => (
+            <Row key={item.workspaceId} gap="xs" align="center" wrap>
+              <Code>{item.sequenceTasks.length > 1 ? item.sequenceTasks.join(' → ') : item.taskId}</Code>
+              <Code>{item.branch ?? item.label}</Code>
+              {item.path ? (
+                <Text size="xs" muted truncate>
+                  {item.path}
+                </Text>
+              ) : null}
+            </Row>
+          ))}
+          {hidden > 0 ? (
+            <Text size="xs" muted>
+              {`+${hidden} more ${hidden === 1 ? 'workspace' : 'workspaces'}`}
+            </Text>
+          ) : null}
+        </Stack>
+        {skippedDone.length > 0 ? (
+          <Text size="xs" muted>
+            {skippedDoneSummary(skippedDone)}
+          </Text>
+        ) : null}
+        <Row gap="xs">
+          <Button
+            size="sm"
+            tone="danger"
+            icon="delete"
+            disabled={busy}
+            onPress={() => confirmPrune(board, confirm)}
+          >
+            {isPruning ? 'Pruning…' : `Prune ${plural(candidates.length, 'workspace')}`}
+          </Button>
+          <Button size="sm" variant="ghost" disabled={isPruning} onPress={() => set(confirmingPrune, null)}>
+            Cancel
+          </Button>
+        </Row>
+      </Stack>
+    </Callout>
+  )
+}
+
+function PruneOutcomeCallout({ outcome }: { outcome: PruneOutcomeState }) {
+  if (!outcome.ok) {
+    const err = outcome.error
+    return (
+      <Callout tone="danger" title={pruneErrorTitle(err.code)}>
+        <Stack gap="xs">
+          <Text size="sm">{err.message}</Text>
+          {err.detail ? <Code block>{err.detail}</Code> : null}
+          {err.command ? (
+            <Text muted size="xs">
+              {`${err.command} · ${err.code}`}
+            </Text>
+          ) : null}
+          <Row justify="end">
+            <Button variant="ghost" size="xs" onPress={() => set(pruneOutcome, null)}>
+              Dismiss
+            </Button>
+          </Row>
+        </Stack>
+      </Callout>
+    )
+  }
+
+  const { items } = outcome.result
+  const summary = pruneOutcomeSummary(items)
+  const noteworthy: PruneItemOutcome[] = items.filter((i) => i.status !== 'pruned' || Boolean(i.warning))
+
+  return (
+    <Callout tone={summary.tone} title={summary.title}>
+      <Stack gap="xs">
+        <Text size="sm">{summary.message}</Text>
+        {noteworthy.length > 0 ? (
+          <Stack gap="xs">
+            {noteworthy.map((item) => (
+              <Stack key={item.workspaceId} gap="xs">
+                <Row gap="xs" align="center" wrap>
+                  <Code>{item.taskId}</Code>
+                  <Badge tone={item.status === 'failed' ? 'danger' : 'warning'}>
+                    {item.status === 'failed' ? 'failed' : item.status === 'skipped' ? 'skipped' : 'warning'}
+                  </Badge>
+                  <Text size="xs">{item.status === 'pruned' ? (item.warning ?? '') : (item.reason ?? '')}</Text>
+                </Row>
+                {item.command ? (
+                  <Text size="xs" muted>
+                    {item.code ? `${item.command} · ${item.code}` : item.command}
+                  </Text>
+                ) : null}
+              </Stack>
+            ))}
+          </Stack>
+        ) : null}
+        <Row justify="end">
+          <Button variant="ghost" size="xs" onPress={() => set(pruneOutcome, null)}>
+            Dismiss
+          </Button>
+        </Row>
+      </Stack>
+    </Callout>
   )
 }
 
@@ -411,13 +718,14 @@ function DirtyBadge({ status }: { status: WorktreeStatus }) {
 
 function OpenWorkspaceButton({ dir, worktree, rowKey }: { dir: string; worktree: OrcaWorktree; rowKey: string }) {
   const opening = read(openingWorkspace)
+  const pruning = read(pruningWorkspaces)
   const openingThis = opening?.rowKey === rowKey
   return (
     <Button
       size="xs"
       variant="outline"
       icon="folder"
-      disabled={opening !== null}
+      disabled={opening !== null || pruning !== null}
       tooltip={openWorkspaceTooltip(worktree)}
       onPress={() => openWorkspace(dir, worktree, rowKey)}
     >

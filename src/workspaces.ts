@@ -1,7 +1,8 @@
-// Pure parsing, matching, orphan detection, ordering and summary rules for the Workspaces view
-// (WS-01, WS-02, WS-03, DO-09). No Node imports, so the worker, the panel, check scenarios and
-// tests share the same rules. Parsing is defensive (ADR 0002): malformed fields fall back instead
-// of failing the view, and extra fields added by newer Dispatch or Orca releases are ignored.
+// Pure parsing, matching, orphan detection, safe-prune planning, ordering and summary rules for
+// the Workspaces view (WS-01, WS-02, WS-03, WS-04, DO-09). No Node imports, so the worker, the
+// panel, check scenarios and tests share the same rules. Parsing is defensive (ADR 0002):
+// malformed fields fall back instead of failing the view, and extra fields added by newer Dispatch
+// or Orca releases are ignored.
 import {
   normalizeWorktreePath,
   worktreePathFromWorkspaceId,
@@ -12,6 +13,7 @@ import type {
   BoardData,
   DispatchWorkspace,
   OrcaWorktree,
+  PruneItemOutcome,
   TrackedWorktreeRun,
   UnmatchedWorktree,
   ViewError,
@@ -23,10 +25,12 @@ import { shortBranch } from './resolve.ts'
 /** One Dispatch workspace paired with its Orca worktree, before local filesystem/git probes. */
 export type WorkspacePair = Omit<WorkspaceEntry, 'status'>
 
-/** Board task ids and group prefixes used to detect worktrees whose task is gone (WS-03). */
+/** Board task ids, states and group prefixes used for orphan detection (WS-03) and safe prune checks (WS-04). */
 export type BoardTaskIndex = {
   taskIds: ReadonlySet<string>
   groupPrefixes: readonly string[]
+  /** Presentation state per task id on the board, when known (WS-04). */
+  taskStates?: ReadonlyMap<string, string>
 }
 
 /**
@@ -245,11 +249,15 @@ export function parsePorcelainStatus(stdout: string): { dirty: boolean; dirtyFil
   return { dirty: dirtyFiles > 0, dirtyFiles }
 }
 
-/** Builds a lookup index of board task ids and group prefixes for orphan detection (WS-03). */
+/** Builds a lookup index of board task ids, states and group prefixes for orphan detection (WS-03) and safe prune checks (WS-04). */
 export function boardTaskIndex(board: Pick<BoardData, 'tasks' | 'groups'>): BoardTaskIndex {
   const taskIds = new Set<string>()
+  const taskStates = new Map<string, string>()
   for (const t of board.tasks) {
-    if (t.id) taskIds.add(t.id)
+    if (t.id) {
+      taskIds.add(t.id)
+      taskStates.set(t.id, t.state)
+    }
   }
   const seen = new Set<string>()
   const groupPrefixes: string[] = []
@@ -260,7 +268,7 @@ export function boardTaskIndex(board: Pick<BoardData, 'tasks' | 'groups'>): Boar
       groupPrefixes.push(p)
     }
   }
-  return { taskIds, groupPrefixes }
+  return { taskIds, groupPrefixes, taskStates }
 }
 
 /**
@@ -551,6 +559,363 @@ export function workspaceOpenError(code: string, message: string, workspaceId: s
     code: cleanCode,
     message: cleanMessage || `Could not open workspace ${workspaceId}.`,
     command: 'workspace.open'
+  }
+}
+
+/**
+ * Why a Dispatch workspace entry is NOT eligible for safe "Prune done" (WS-04, DO-09):
+ * - `removed`: workspace record is already marked `removed` in Dispatch;
+ * - `task-not-done`: primary task or any task in `sequenceTasks` is not `done` (or is gone from the board);
+ * - `main-worktree`: points at the repository's main worktree;
+ * - `remote-worktree`: on a remote host where local cleanliness cannot be verified;
+ * - `missing-worktree`: directory does not exist on disk;
+ * - `dirty-worktree`: `git status --porcelain` found uncommitted or untracked changes;
+ * - `status-unknown`: existence or git cleanliness could not be verified locally;
+ * - `not-in-orca`: adopted workspace has no matching Orca worktree, or Orca returned a truncated list;
+ * - `shared-worktree`: another active Dispatch workspace shares the same worktree path or Orca worktree id.
+ */
+export type PruneSkipReason =
+  | 'removed'
+  | 'task-not-done'
+  | 'main-worktree'
+  | 'remote-worktree'
+  | 'missing-worktree'
+  | 'dirty-worktree'
+  | 'status-unknown'
+  | 'not-in-orca'
+  | 'shared-worktree'
+
+export type PruneCandidate = {
+  entry: WorkspaceEntry
+  /** `orca`: paired with a local Orca worktree; `dispatch`: Dispatch-created clean local worktree not in Orca. */
+  mode: 'orca' | 'dispatch'
+  /** Human-readable display label (worktree name, branch, path or workspace id). */
+  label: string
+}
+
+export type PruneSkippedEntry = {
+  entry: WorkspaceEntry
+  reason: PruneSkipReason
+  message: string
+}
+
+export type PruneDecision =
+  | { eligible: true; candidate: PruneCandidate }
+  | { eligible: false; reason: PruneSkipReason; message: string; primaryDone: boolean }
+
+export type PrunePlan = {
+  /** Clean, local, non-main workspaces whose task(s) are all done: safe to prune after confirmation. */
+  candidates: PruneCandidate[]
+  /** Workspaces whose primary task is done, but skipped for safety (dirty, missing, incomplete sequence, etc.). */
+  skippedDone: PruneSkippedEntry[]
+}
+
+export type PrunePlanOptions = {
+  orcaTruncated?: boolean
+  normalize?: PathNormalizer
+  /**
+   * When true (used by the worker with a fresh `dispatch list all`), every task id in the
+   * workspace must exist in `board.taskStates` and be `done`. When false (panel preview),
+   * `ws.taskId` trusts `ws.taskState === 'done'` unless `board.taskStates` contradicts it, while
+   * extra `sequenceTasks` still require `board.taskStates` to confirm `done`.
+   */
+  requireAllTasksOnBoard?: boolean
+}
+
+/** Distinct task ids covered by a Dispatch workspace (`taskId` plus any `sequenceTasks`). */
+export function workspaceTaskIds(ws: Pick<DispatchWorkspace, 'taskId' | 'sequenceTasks'>): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const id of [ws.taskId, ...ws.sequenceTasks]) {
+    if (id && !seen.has(id)) {
+      seen.add(id)
+      out.push(id)
+    }
+  }
+  return out
+}
+
+/** Human-readable label for a workspace entry in prune previews and outcomes. */
+export function workspaceLabel(entry: Pick<WorkspaceEntry, 'workspace' | 'worktree' | 'branch' | 'path'>): string {
+  return entry.worktree?.displayName || entry.branch || entry.path || entry.workspace.id
+}
+
+/**
+ * Evaluates a single Dispatch workspace entry against all safe-prune rules (WS-04, DO-09),
+ * before cross-entry shared-worktree checks. Never approves dirty, missing, unknown-status,
+ * remote, main, removed, orphan, or incomplete-sequence workspaces.
+ */
+export function classifyPruneEntry(
+  entry: WorkspaceEntry,
+  board?: BoardTaskIndex,
+  options: Pick<PrunePlanOptions, 'orcaTruncated' | 'requireAllTasksOnBoard'> = {}
+): PruneDecision {
+  const ws = entry.workspace
+  const taskStates = board?.taskStates
+  const boardPrimaryState = taskStates?.get(ws.taskId) ?? null
+  const primaryDone = ws.taskState === 'done' && (boardPrimaryState === null || boardPrimaryState === 'done')
+
+  if (ws.state === 'removed') {
+    return { eligible: false, reason: 'removed', message: 'Workspace record is already marked removed.', primaryDone: false }
+  }
+
+  const tasks = workspaceTaskIds(ws)
+  if (tasks.length === 0) {
+    return { eligible: false, reason: 'task-not-done', message: 'Workspace has no associated task.', primaryDone: false }
+  }
+
+  if (ws.taskState !== 'done') {
+    const label = ws.taskState ? `Task ${ws.taskId} is ${ws.taskState} (not done).` : `Task ${ws.taskId} is no longer on the board.`
+    return { eligible: false, reason: 'task-not-done', message: label, primaryDone: false }
+  }
+  if (options.requireAllTasksOnBoard && (!taskStates || !taskStates.has(ws.taskId))) {
+    return { eligible: false, reason: 'task-not-done', message: `Task ${ws.taskId} is no longer on the board.`, primaryDone: false }
+  }
+  if (boardPrimaryState !== null && boardPrimaryState !== 'done') {
+    return { eligible: false, reason: 'task-not-done', message: `Task ${ws.taskId} is ${boardPrimaryState} (not done).`, primaryDone: false }
+  }
+
+  for (const id of tasks) {
+    if (id === ws.taskId) continue
+    const state = taskStates?.get(id)
+    if (state !== 'done') {
+      const msg =
+        state !== undefined
+          ? `Sequence task ${id} is ${state} (not done).`
+          : `Sequence task ${id} could not be confirmed done.`
+      return { eligible: false, reason: 'task-not-done', message: msg, primaryDone }
+    }
+  }
+
+  if (entry.worktree?.isMainWorktree) {
+    return { eligible: false, reason: 'main-worktree', message: 'Cannot remove the main repository worktree.', primaryDone }
+  }
+  if (entry.worktree && entry.worktree.hostId !== 'local') {
+    return {
+      eligible: false,
+      reason: 'remote-worktree',
+      message: `Remote worktree on ${entry.worktree.hostId} cannot be verified clean locally.`,
+      primaryDone
+    }
+  }
+  if (entry.status.exists === false) {
+    return { eligible: false, reason: 'missing-worktree', message: 'Worktree directory is missing on disk.', primaryDone }
+  }
+  if (entry.status.exists !== true) {
+    return { eligible: false, reason: 'status-unknown', message: 'Could not verify that the worktree directory exists.', primaryDone }
+  }
+  if (entry.status.dirty === true) {
+    const count = entry.status.dirtyFiles
+    const detail = count ? ` (${count} ${count === 1 ? 'change' : 'changes'})` : ''
+    return {
+      eligible: false,
+      reason: 'dirty-worktree',
+      message: `Worktree has uncommitted changes${detail}.`,
+      primaryDone
+    }
+  }
+  if (entry.status.dirty !== false) {
+    return {
+      eligible: false,
+      reason: 'status-unknown',
+      message: 'Could not verify that the worktree is clean (git status unknown).',
+      primaryDone
+    }
+  }
+
+  if (!entry.worktree) {
+    if (options.orcaTruncated) {
+      return {
+        eligible: false,
+        reason: 'not-in-orca',
+        message: 'Orca returned a partial worktree list, so Orca ownership could not be verified.',
+        primaryDone
+      }
+    }
+    if (ws.adopted) {
+      return {
+        eligible: false,
+        reason: 'not-in-orca',
+        message: 'Adopted workspace has no matching Orca worktree.',
+        primaryDone
+      }
+    }
+    return { eligible: true, candidate: { entry, mode: 'dispatch', label: workspaceLabel(entry) } }
+  }
+
+  return { eligible: true, candidate: { entry, mode: 'orca', label: workspaceLabel(entry) } }
+}
+
+/**
+ * Computes which Dispatch workspaces can be safely pruned under "Prune done" (WS-04, DO-09),
+ * plus which done workspaces are kept untouched for safety. Never considers unmatched
+ * `otherWorktrees` (worktrees without a Dispatch workspace record) or shared worktrees.
+ */
+export function planPruneDone(
+  data: Pick<WorkspacesData, 'entries' | 'orcaTruncated'>,
+  board?: BoardTaskIndex,
+  options: PrunePlanOptions = {}
+): PrunePlan {
+  const normalize = options.normalize ?? normalizeWorktreePath
+  const activeByPath = new Map<string, WorkspaceEntry[]>()
+  const activeByWorktreeId = new Map<string, WorkspaceEntry[]>()
+  for (const e of data.entries) {
+    if (e.workspace.state === 'removed') continue
+    const norm = e.path ? normalize(e.path) : ''
+    if (norm) {
+      const list = activeByPath.get(norm)
+      if (list) list.push(e)
+      else activeByPath.set(norm, [e])
+    }
+    if (e.worktree) {
+      const list = activeByWorktreeId.get(e.worktree.id)
+      if (list) list.push(e)
+      else activeByWorktreeId.set(e.worktree.id, [e])
+    }
+  }
+
+  const candidates: PruneCandidate[] = []
+  const skippedDone: PruneSkippedEntry[] = []
+  for (const entry of data.entries) {
+    const decision = classifyPruneEntry(entry, board, {
+      orcaTruncated: data.orcaTruncated || options.orcaTruncated,
+      requireAllTasksOnBoard: options.requireAllTasksOnBoard
+    })
+    if (!decision.eligible) {
+      if (decision.primaryDone) {
+        skippedDone.push({ entry, reason: decision.reason, message: decision.message })
+      }
+      continue
+    }
+
+    const norm = entry.path ? normalize(entry.path) : ''
+    const pathSharers = norm ? (activeByPath.get(norm) ?? []) : []
+    const idSharers = entry.worktree ? (activeByWorktreeId.get(entry.worktree.id) ?? []) : []
+    const others = [...new Set([...pathSharers, ...idSharers])].filter((o) => o.workspace.id !== entry.workspace.id)
+    if (others.length > 0) {
+      skippedDone.push({
+        entry,
+        reason: 'shared-worktree',
+        message: `Worktree is shared with active workspace ${others.map((o) => o.workspace.id).join(', ')}.`
+      })
+      continue
+    }
+
+    candidates.push(decision.candidate)
+  }
+
+  return { candidates, skippedDone }
+}
+
+const SKIP_SHORT_LABEL: Record<PruneSkipReason, string> = {
+  removed: 'already removed',
+  'task-not-done': 'sequence not done',
+  'main-worktree': 'main worktree',
+  'remote-worktree': 'remote',
+  'missing-worktree': 'missing on disk',
+  'dirty-worktree': 'dirty',
+  'status-unknown': 'git status unknown',
+  'not-in-orca': 'not in Orca',
+  'shared-worktree': 'shared worktree'
+}
+
+/** Tooltip for the Workspaces tab's "Prune done" button (WS-04, DO-09). */
+export function pruneButtonTooltip(plan: PrunePlan, blockedReason?: string | null): string {
+  if (blockedReason) return blockedReason
+  const n = plan.candidates.length
+  if (n > 0) {
+    return n === 1
+      ? 'Remove 1 clean worktree whose task is done (asks for confirmation)'
+      : `Remove ${n} clean worktrees whose tasks are done (asks for confirmation)`
+  }
+  if (plan.skippedDone.length > 0) {
+    const counts = new Map<PruneSkipReason, number>()
+    for (const s of plan.skippedDone) counts.set(s.reason, (counts.get(s.reason) ?? 0) + 1)
+    const parts = [...counts.entries()].map(([reason, count]) => `${count} ${SKIP_SHORT_LABEL[reason]}`)
+    return `No clean done worktrees to prune (${parts.join(', ')})`
+  }
+  return 'No clean worktrees whose tasks are done'
+}
+
+/** Concise sentence naming done workspaces left untouched for safety (shown inside confirmation). */
+export function skippedDoneSummary(
+  skipped: readonly { taskId: string; reason: PruneSkipReason }[],
+  limit = 4
+): string {
+  if (skipped.length === 0) return ''
+  const shown = skipped.slice(0, limit).map((s) => `${s.taskId} (${SKIP_SHORT_LABEL[s.reason]})`)
+  const rest = skipped.length - shown.length
+  const head = skipped.length === 1 ? 'Leaving 1 done workspace untouched' : `Leaving ${skipped.length} done workspaces untouched`
+  return `${head}: ${shown.join(', ')}${rest > 0 ? `, +${rest} more` : ''}.`
+}
+
+/** Summarizes a `workspaces.prune` result into tone, title and message for the Workspaces callout. */
+export function pruneOutcomeSummary(items: readonly PruneItemOutcome[]): {
+  tone: 'success' | 'warning' | 'danger'
+  title: string
+  message: string
+} {
+  const pruned = items.filter((i) => i.status === 'pruned')
+  const skipped = items.filter((i) => i.status === 'skipped')
+  const failed = items.filter((i) => i.status === 'failed')
+  const warned = pruned.filter((i) => Boolean(i.warning))
+  const noun = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+
+  if (failed.length > 0) {
+    const title =
+      pruned.length > 0
+        ? `Pruned ${noun(pruned.length, 'workspace')}, ${noun(failed.length, 'failure')}`
+        : `Could not prune ${noun(failed.length, 'workspace')}`
+    const parts: string[] = []
+    if (pruned.length > 0) parts.push(`Removed ${pruned.map((i) => i.taskId).join(', ')}.`)
+    if (skipped.length > 0) parts.push(`Skipped ${noun(skipped.length, 'workspace')} for safety.`)
+    parts.push(`${noun(failed.length, 'workspace')} failed to prune.`)
+    return { tone: 'danger', title, message: parts.join(' ') }
+  }
+
+  if (skipped.length > 0 || warned.length > 0) {
+    if (pruned.length === 0) {
+      return {
+        tone: 'warning',
+        title: `Skipped ${noun(skipped.length, 'workspace')}`,
+        message: 'No worktrees were removed; each selected workspace was skipped for safety.'
+      }
+    }
+    const title =
+      skipped.length > 0
+        ? `Pruned ${noun(pruned.length, 'workspace')}, skipped ${skipped.length}`
+        : `Pruned ${noun(pruned.length, 'workspace')} with ${noun(warned.length, 'warning')}`
+    const parts = [`Removed ${pruned.map((i) => i.taskId).join(', ')}. Local git branches were kept.`]
+    if (skipped.length > 0) parts.push(`Skipped ${noun(skipped.length, 'workspace')} whose state changed since confirmation.`)
+    return { tone: 'warning', title, message: parts.join(' ') }
+  }
+
+  if (pruned.length === 0) {
+    return { tone: 'warning', title: 'Nothing pruned', message: 'No workspaces were pruned.' }
+  }
+
+  return {
+    tone: 'success',
+    title: `Pruned ${noun(pruned.length, 'done workspace')}`,
+    message: `Removed ${pruned.map((i) => i.taskId).join(', ')}. Local git branches were kept.`
+  }
+}
+
+/** Title for a whole-request `workspaces.prune` failure callout. */
+export function pruneErrorTitle(code: string): string {
+  switch (code) {
+    case 'json_unsupported':
+      return 'This dispatch cannot prune workspaces from the panel'
+    case 'not_installed':
+      return 'dispatch is not installed'
+    case 'not_executable':
+      return 'dispatch cannot run'
+    case 'orca_not_found':
+      return 'orca CLI not found'
+    case 'busy':
+      return 'Board is busy'
+    default:
+      return 'Could not prune workspaces'
   }
 }
 

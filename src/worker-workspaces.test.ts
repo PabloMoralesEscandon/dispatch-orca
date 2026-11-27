@@ -1,14 +1,16 @@
-// Worker tests for `workspaces.list` and `workspaces.open` (WS-01, WS-02, DO-09): runs src/worker.ts
-// against stub `dispatch` and `orca` binaries with real temporary git repositories so filesystem
-// existence, `git status --porcelain` cleanliness and host `workspace.open` calls are tested
-// end-to-end without touching any real board.
+// Worker tests for `workspaces.list`, `workspaces.open` and `workspaces.prune` (WS-01, WS-02,
+// WS-03, WS-04, DO-09): runs src/worker.ts against stub `dispatch` and `orca` binaries with real
+// temporary git repositories so filesystem existence, `git status --porcelain` cleanliness, host
+// `workspace.open` calls and safe done-workspace pruning are tested end-to-end without touching
+// any real board.
 import { assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
 import { symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import * as main from './worker.ts'
 import type { RecordedRun } from './fixtures-actions.ts'
+import { RUN_DISPATCH, RUN_ORCA } from './fixtures-run.ts'
 import { ORCA_WORKTREES_MIXED, WORKSPACE_LIST_RUNS, WS_REPO_ID } from './fixtures-workspaces.ts'
-import type { WorkspaceOpenAnswer, WorkspacesAnswer } from './protocol.ts'
+import type { WorkspaceOpenAnswer, WorkspacesAnswer, WorkspacesPruneAnswer } from './protocol.ts'
 import { runProcess } from './run.ts'
 import { answerWith, orcaAnswerWith, sandbox, writeBoard } from './test-stubs.ts'
 
@@ -440,4 +442,383 @@ test('workspaces.open calls host workspace.open with the workspaceId and maps er
   assert.equal(deniedWorker.refusals[0].method, 'workspace.open')
   assert.equal(deniedWorker.refusals[0].code, 'capability_denied')
   await deniedWorker.deactivate()
+})
+
+function listEnvelope(repo: string, tasks: { id: string; state: string }[]) {
+  return {
+    schema_version: 1,
+    command: 'list',
+    board: { name: 'Dispatch', repo_path: repo, groups: [{ id: 'DE', name: 'Dev', prefix: 'DE', description: '' }] },
+    query: { task_id: null, group: null, include_done: true, states: [] },
+    summary: {
+      total: tasks.length,
+      returned: tasks.length,
+      states: { proposed: 0, ready: 0, blocked: 0, doing: 0, review: 0, done: tasks.filter((t) => t.state === 'done').length, paused: 0 }
+    },
+    tasks: tasks.map((t) => ({
+      id: t.id,
+      title: t.id,
+      description: '',
+      group: 'DE',
+      state: t.state,
+      stored_state: t.state,
+      requires_review: false,
+      priority: 0,
+      assigned_to: null,
+      started_by: 'claude',
+      completed_by: t.state === 'done' ? 'claude' : null,
+      depends_on: [],
+      blocked_by: [],
+      blocks: [],
+      commits: [],
+      issue: null,
+      workspace: null
+    })),
+    warnings: []
+  }
+}
+
+function statusEnvelope(repo: string, total: number, done: number) {
+  return {
+    schema_version: 1,
+    command: 'status',
+    board: { name: 'Dispatch', repo_path: repo, groups: [{ id: 'DE', name: 'Dev', prefix: 'DE', description: '' }] },
+    query: { task_id: null, group: null, include_done: null, states: ['ready', 'review'] },
+    summary: {
+      total,
+      returned: 0,
+      states: { proposed: 0, ready: 0, blocked: 0, doing: 0, review: 0, done, paused: 0 }
+    },
+    tasks: [],
+    warnings: []
+  }
+}
+
+function removeOk(id: string, worktreeDeleted = false) {
+  return {
+    code: 0,
+    stderr: '',
+    stdout: JSON.stringify({
+      schema_version: 1,
+      command: 'workspace remove',
+      board: { name: 'Dispatch', repo_path: '/work/board/repo' },
+      query: { workspace: id },
+      summary: { total: 0, returned: 1, active: 0, removed: 0 },
+      workspaces: [],
+      result: {
+        action: 'workspace_remove',
+        changed: true,
+        task: id,
+        previous_state: 'done',
+        new_state: 'done',
+        targets: [{ task: id, previous_state: 'done', new_state: 'done' }],
+        newly_ready: [],
+        workspace: id,
+        force: false,
+        worktree_deleted: worktreeDeleted
+      }
+    })
+  }
+}
+
+test('workspaces.prune re-verifies clean done worktrees, skips unsafe ones, keeps branches and refreshes state (WS-04)', async () => {
+  const box = await sandbox()
+  const dir = await box.dir('board')
+  const repo = await box.dir('board', 'repo')
+  await initGitRepo(repo)
+
+  const wtClean = await box.dir('wt', 'claude-DE-01')
+  const wtDirty = await box.dir('wt', 'claude-DE-02')
+  const wtDoing = await box.dir('wt', 'claude-DE-03')
+  const wtSeqPartial = await box.dir('wt', 'claude-DE-04')
+  const wtSeqDone = await box.dir('wt', 'claude-DE-06')
+  const wtDispatchOnly = await box.dir('wt', 'dispatch-DE-08')
+  const linkDir = await box.dir('links')
+  const wtMainLink = path.join(linkDir, 'main-alias')
+  await symlink(repo, wtMainLink)
+  const wtMissing = path.join(box.root, 'wt', 'gone-DE-10')
+
+  await initGitRepo(wtClean)
+  await initGitRepo(wtDirty, { 'wip.txt': 'uncommitted\n' })
+  await initGitRepo(wtDoing)
+  await initGitRepo(wtSeqPartial)
+  await initGitRepo(wtSeqDone)
+  await initGitRepo(wtDispatchOnly)
+
+  const tasks = [
+    { id: 'DE-01', state: 'done' },
+    { id: 'DE-02', state: 'done' },
+    { id: 'DE-03', state: 'doing' },
+    { id: 'DE-04', state: 'done' },
+    { id: 'DE-05', state: 'ready' },
+    { id: 'DE-06', state: 'done' },
+    { id: 'DE-07', state: 'done' },
+    { id: 'DE-08', state: 'done' },
+    { id: 'DE-09', state: 'done' },
+    { id: 'DE-10', state: 'done' }
+  ]
+  await writeBoard(dir, repo, {
+    list: listEnvelope(repo, tasks),
+    status: statusEnvelope(repo, tasks.length, tasks.filter((t) => t.state === 'done').length)
+  })
+  await answerWith(dir, 'workspace_list', {
+    code: 0,
+    stderr: '',
+    stdout: JSON.stringify({
+      schema_version: 1,
+      command: 'workspace list',
+      board: { name: 'Dispatch', repo_path: repo },
+      summary: { total: 8, returned: 8, active: 8, removed: 0 },
+      workspaces: [
+        { id: 'DE-01', task_id: 'DE-01', task_state: 'done', actor: 'claude', path: wtClean, branch: 'claude-DE-01', state: 'active', adopted: true, external_id: `orca:${WS_REPO_ID}::${wtClean}` },
+        { id: 'DE-02', task_id: 'DE-02', task_state: 'done', actor: 'claude', path: wtDirty, branch: 'claude-DE-02', state: 'active', adopted: true, external_id: `orca:${WS_REPO_ID}::${wtDirty}` },
+        { id: 'DE-03', task_id: 'DE-03', task_state: 'doing', actor: 'claude', path: wtDoing, branch: 'claude-DE-03', state: 'active', adopted: true, external_id: `orca:${WS_REPO_ID}::${wtDoing}` },
+        { id: 'DE-04', task_id: 'DE-04', task_state: 'done', actor: 'claude', path: wtSeqPartial, branch: 'claude-DE-04', state: 'active', sequence_tasks: ['DE-04', 'DE-05'], adopted: true, external_id: `orca:${WS_REPO_ID}::${wtSeqPartial}` },
+        { id: 'DE-06', task_id: 'DE-06', task_state: 'done', actor: 'claude', path: wtSeqDone, branch: 'claude-DE-06', state: 'active', sequence_tasks: ['DE-06', 'DE-07'], adopted: true, external_id: `orca:${WS_REPO_ID}::${wtSeqDone}` },
+        { id: 'DE-08', task_id: 'DE-08', task_state: 'done', actor: 'codex', path: wtDispatchOnly, branch: 'agent/codex/DE-08', state: 'active', adopted: false, external_id: null },
+        { id: 'DE-09', task_id: 'DE-09', task_state: 'done', actor: 'claude', path: wtMainLink, branch: 'main', state: 'active', adopted: false, external_id: null },
+        { id: 'DE-10', task_id: 'DE-10', task_state: 'done', actor: 'claude', path: wtMissing, branch: 'claude-DE-10', state: 'active', adopted: true, external_id: null }
+      ]
+    })
+  })
+  await answerWith(dir, 'workspace_remove_DE-01', removeOk('DE-01', false))
+  await answerWith(dir, 'workspace_remove_DE-06', removeOk('DE-06', false))
+  await answerWith(dir, 'workspace_remove_DE-08', removeOk('DE-08', true))
+
+  await box.orcaAnswers({
+    worktrees: [
+      { id: `${WS_REPO_ID}::${repo}`, repoId: WS_REPO_ID, hostId: 'local', path: repo, branch: 'refs/heads/main', displayName: 'main', isMainWorktree: true },
+      { id: `${WS_REPO_ID}::${wtClean}`, repoId: WS_REPO_ID, hostId: 'local', path: wtClean, branch: 'refs/heads/claude-DE-01', displayName: 'claude-DE-01', isMainWorktree: false },
+      { id: `${WS_REPO_ID}::${wtDirty}`, repoId: WS_REPO_ID, hostId: 'local', path: wtDirty, branch: 'refs/heads/claude-DE-02', displayName: 'claude-DE-02', isMainWorktree: false },
+      { id: `${WS_REPO_ID}::${wtDoing}`, repoId: WS_REPO_ID, hostId: 'local', path: wtDoing, branch: 'refs/heads/claude-DE-03', displayName: 'claude-DE-03', isMainWorktree: false },
+      { id: `${WS_REPO_ID}::${wtSeqPartial}`, repoId: WS_REPO_ID, hostId: 'local', path: wtSeqPartial, branch: 'refs/heads/claude-DE-04', displayName: 'claude-DE-04', isMainWorktree: false },
+      { id: `${WS_REPO_ID}::${wtSeqDone}`, repoId: WS_REPO_ID, hostId: 'local', path: wtSeqDone, branch: 'refs/heads/claude-DE-06', displayName: 'claude-DE-06', isMainWorktree: false }
+    ]
+  })
+  await orcaAnswerWith(box, 'worktree_rm', RUN_ORCA.worktree_rm)
+
+  const host = mockHost({ settings: { boards: '', dispatchPath: box.dispatch, orcaPath: box.orca } })
+  const worker = await mountWorker(main, { host })
+  const answer = (await worker.request('workspaces.prune', {
+    dir,
+    repoId: WS_REPO_ID,
+    workspaceIds: ['DE-01', 'DE-02', 'DE-03', 'DE-04', 'DE-06', 'DE-08', 'DE-09', 'DE-10', 'DE-99']
+  })) as WorkspacesPruneAnswer
+  await worker.deactivate()
+
+  assert.equal(answer.ok, true, JSON.stringify(answer))
+  if (!answer.ok) return
+
+  const byId = new Map(answer.result.items.map((i) => [i.workspaceId, i]))
+  assert.equal(byId.get('DE-01')?.status, 'pruned')
+  assert.equal(byId.get('DE-02')?.status, 'skipped')
+  assert.equal(byId.get('DE-02')?.code, 'dirty-worktree')
+  assert.equal(byId.get('DE-03')?.status, 'skipped')
+  assert.equal(byId.get('DE-03')?.code, 'task-not-done')
+  assert.equal(byId.get('DE-04')?.status, 'skipped')
+  assert.equal(byId.get('DE-04')?.code, 'task-not-done')
+  assert.equal(byId.get('DE-06')?.status, 'pruned')
+  assert.equal(byId.get('DE-08')?.status, 'pruned')
+  assert.equal(byId.get('DE-09')?.status, 'skipped')
+  assert.equal(byId.get('DE-09')?.code, 'main-worktree')
+  assert.equal(byId.get('DE-10')?.status, 'skipped')
+  assert.equal(byId.get('DE-10')?.code, 'missing-worktree')
+  assert.equal(byId.get('DE-99')?.status, 'skipped')
+  assert.equal(byId.get('DE-99')?.code, 'not-found')
+
+  // Only the 2 adopted Orca worktrees (DE-01 and DE-06) call `orca worktree rm`, never with --force or --delete-branch.
+  const orcaRmCalls = (await box.orcaCalls()).filter((c) => c.startsWith('worktree rm '))
+  assert.deepEqual(orcaRmCalls, [
+    `worktree rm --worktree id:${WS_REPO_ID}::${wtClean} --json`,
+    `worktree rm --worktree id:${WS_REPO_ID}::${wtSeqDone} --json`
+  ])
+  assert.equal(orcaRmCalls.some((c) => c.includes('--force') || c.includes('--delete-branch')), false)
+
+  // Only DE-01, DE-06, DE-08 call `dispatch workspace remove`, never with --force or --delete-worktree.
+  const removeCalls = (await box.dispatchCalls()).filter((c) => c.includes('workspace remove'))
+  assert.deepEqual(removeCalls, [
+    `${dir} | workspace remove DE-01 --json`,
+    `${dir} | workspace remove DE-06 --json`,
+    `${dir} | workspace remove DE-08 --json`
+  ])
+  assert.ok(answer.result.board, 'returns fresh board when Dispatch changed')
+  assert.ok(answer.result.workspaces, 'returns fresh workspace list after pruning')
+  assert.ok(
+    worker.posts.some((p) => p.event === 'board.changed' && (p.payload as { dir?: string }).dir === dir),
+    'broadcasts board.changed after pruning'
+  )
+})
+
+test('workspaces.prune handles failure safety for adopted and non-adopted paired worktrees without creating orphans (WS-04)', async () => {
+  const box = await sandbox()
+  const dir = await box.dir('board')
+  const repo = await box.dir('board', 'repo')
+  await initGitRepo(repo)
+
+  const wtOrcaFail = await box.dir('wt', 'claude-DE-01')
+  const wtDispFail = await box.dir('wt', 'claude-DE-02')
+  const wtNonAdoptedOk = await box.dir('wt', 'codex-DE-03')
+  const wtNonAdoptedWarn = await box.dir('wt', 'codex-DE-04')
+  const wtNonAdoptedDirty = await box.dir('wt', 'codex-DE-05')
+  for (const w of [wtOrcaFail, wtDispFail, wtNonAdoptedOk, wtNonAdoptedWarn, wtNonAdoptedDirty]) {
+    await initGitRepo(w)
+  }
+
+  const tasks = ['DE-01', 'DE-02', 'DE-03', 'DE-04', 'DE-05'].map((id) => ({ id, state: 'done' }))
+  await writeBoard(dir, repo, { list: listEnvelope(repo, tasks), status: statusEnvelope(repo, tasks.length, tasks.length) })
+  await answerWith(dir, 'workspace_list', {
+    code: 0,
+    stderr: '',
+    stdout: JSON.stringify({
+      schema_version: 1,
+      command: 'workspace list',
+      board: { name: 'Dispatch', repo_path: repo },
+      summary: { total: 5, returned: 5, active: 5, removed: 0 },
+      workspaces: [
+        { id: 'DE-01', task_id: 'DE-01', task_state: 'done', actor: 'claude', path: wtOrcaFail, branch: 'claude-DE-01', state: 'active', adopted: true, external_id: `orca:${WS_REPO_ID}::${wtOrcaFail}` },
+        { id: 'DE-02', task_id: 'DE-02', task_state: 'done', actor: 'claude', path: wtDispFail, branch: 'claude-DE-02', state: 'active', adopted: true, external_id: `orca:${WS_REPO_ID}::${wtDispFail}` },
+        { id: 'DE-03', task_id: 'DE-03', task_state: 'done', actor: 'codex', path: wtNonAdoptedOk, branch: 'codex-DE-03', state: 'active', adopted: false, external_id: null },
+        { id: 'DE-04', task_id: 'DE-04', task_state: 'done', actor: 'codex', path: wtNonAdoptedWarn, branch: 'codex-DE-04', state: 'active', adopted: false, external_id: null },
+        { id: 'DE-05', task_id: 'DE-05', task_state: 'done', actor: 'codex', path: wtNonAdoptedDirty, branch: 'codex-DE-05', state: 'active', adopted: false, external_id: null }
+      ]
+    })
+  })
+  await box.orcaAnswers({
+    worktrees: [
+      { id: `${WS_REPO_ID}::${repo}`, repoId: WS_REPO_ID, hostId: 'local', path: repo, branch: 'refs/heads/main', displayName: 'main', isMainWorktree: true },
+      { id: `${WS_REPO_ID}::${wtOrcaFail}`, repoId: WS_REPO_ID, hostId: 'local', path: wtOrcaFail, branch: 'refs/heads/claude-DE-01', displayName: 'claude-DE-01', isMainWorktree: false },
+      { id: `${WS_REPO_ID}::${wtDispFail}`, repoId: WS_REPO_ID, hostId: 'local', path: wtDispFail, branch: 'refs/heads/claude-DE-02', displayName: 'claude-DE-02', isMainWorktree: false },
+      { id: `${WS_REPO_ID}::${wtNonAdoptedOk}`, repoId: WS_REPO_ID, hostId: 'local', path: wtNonAdoptedOk, branch: 'refs/heads/codex-DE-03', displayName: 'codex-DE-03', isMainWorktree: false },
+      { id: `${WS_REPO_ID}::${wtNonAdoptedWarn}`, repoId: WS_REPO_ID, hostId: 'local', path: wtNonAdoptedWarn, branch: 'refs/heads/codex-DE-04', displayName: 'codex-DE-04', isMainWorktree: false },
+      { id: `${WS_REPO_ID}::${wtNonAdoptedDirty}`, repoId: WS_REPO_ID, hostId: 'local', path: wtNonAdoptedDirty, branch: 'refs/heads/codex-DE-05', displayName: 'codex-DE-05', isMainWorktree: false }
+    ]
+  })
+
+  // DE-01: orca worktree rm refuses (dirty race) -> Dispatch workspace remove MUST NOT run.
+  await orcaAnswerWith(box, 'worktree_rm_claude-DE-01', RUN_ORCA.worktree_rm_dirty)
+  // DE-02: orca worktree rm succeeds, Dispatch workspace remove fails (board_locked -> busy).
+  await orcaAnswerWith(box, 'worktree_rm_claude-DE-02', RUN_ORCA.worktree_rm)
+  await answerWith(dir, 'workspace_remove_DE-02', {
+    code: 1,
+    stdout: '',
+    stderr: JSON.stringify({ schema_version: 1, command: 'workspace remove', error: { code: 'board_locked', message: 'Board locked', task_id: 'DE-02' } })
+  })
+  // DE-03 (adopted: false, in Orca): Dispatch remove succeeds, Orca returns selector_not_found -> cleanly pruned!
+  await answerWith(dir, 'workspace_remove_DE-03', removeOk('DE-03', true))
+  await orcaAnswerWith(box, 'worktree_rm_codex-DE-03', {
+    code: 1,
+    stderr: '',
+    stdout: JSON.stringify({ id: 'stub', ok: false, error: { code: 'selector_not_found', message: 'Already removed' } })
+  })
+  // DE-04 (adopted: false, in Orca): Dispatch remove succeeds, Orca returns unexpected error -> pruned with warning.
+  await answerWith(dir, 'workspace_remove_DE-04', removeOk('DE-04', true))
+  await orcaAnswerWith(box, 'worktree_rm_codex-DE-04', {
+    code: 1,
+    stderr: '',
+    stdout: JSON.stringify({ id: 'stub', ok: false, error: { code: 'runtime_error', message: 'Session cleanup failed' } })
+  })
+  // DE-05 (adopted: false, in Orca): Dispatch remove refuses (workspace_dirty) -> Orca rm MUST NOT run.
+  await answerWith(dir, 'workspace_remove_DE-05', {
+    code: 1,
+    stdout: '',
+    stderr: JSON.stringify({ schema_version: 1, command: 'workspace remove', error: { code: 'workspace_dirty', message: 'Workspace has uncommitted changes', task_id: 'DE-05' } })
+  })
+
+  const worker = await mountWorker(main, {
+    host: mockHost({ settings: { boards: '', dispatchPath: box.dispatch, orcaPath: box.orca } })
+  })
+  const answer = (await worker.request('workspaces.prune', {
+    dir,
+    repoId: WS_REPO_ID,
+    workspaceIds: ['DE-01', 'DE-02', 'DE-03', 'DE-04', 'DE-05']
+  })) as WorkspacesPruneAnswer
+  await worker.deactivate()
+
+  assert.equal(answer.ok, true)
+  if (!answer.ok) return
+  const byId = new Map(answer.result.items.map((i) => [i.workspaceId, i]))
+
+  assert.equal(byId.get('DE-01')?.status, 'failed')
+  assert.equal(byId.get('DE-01')?.code, 'runtime_error')
+  assert.match(byId.get('DE-01')?.reason ?? '', /untracked\.txt/)
+
+  assert.equal(byId.get('DE-02')?.status, 'failed')
+  assert.equal(byId.get('DE-02')?.code, 'busy')
+  assert.match(byId.get('DE-02')?.reason ?? '', /Removed the Orca worktree, but could not remove Dispatch/)
+
+  assert.equal(byId.get('DE-03')?.status, 'pruned')
+  assert.equal(byId.get('DE-03')?.warning, undefined)
+
+  assert.equal(byId.get('DE-04')?.status, 'pruned')
+  assert.match(byId.get('DE-04')?.warning ?? '', /Session cleanup failed/)
+
+  assert.equal(byId.get('DE-05')?.status, 'failed')
+  assert.equal(byId.get('DE-05')?.code, 'workspace_dirty')
+
+  const dispatchRemoves = (await box.dispatchCalls()).filter((c) => c.includes('workspace remove'))
+  assert.equal(dispatchRemoves.some((c) => c.includes('DE-01')), false, 'DE-01 Dispatch record kept intact when Orca rm failed')
+  const orcaRms = (await box.orcaCalls()).filter((c) => c.startsWith('worktree rm '))
+  assert.equal(orcaRms.some((c) => c.includes('codex-DE-05')), false, 'DE-05 Orca rm not called when Dispatch remove refused')
+})
+
+test('workspaces.prune rejects invalid inputs and reports top-level CLI errors cleanly (WS-04)', async () => {
+  const box = await sandbox()
+  const dir = await box.dir('board')
+  const repo = await box.dir('board', 'repo')
+  await writeBoard(dir, repo)
+  const worker = await mountWorker(main, {
+    host: mockHost({ settings: { boards: '', dispatchPath: box.dispatch, orcaPath: box.orca } })
+  })
+
+  const badDir = (await worker.request('workspaces.prune', { dir: 'rel', repoId: WS_REPO_ID, workspaceIds: ['DE-01'] })) as WorkspacesPruneAnswer
+  assert.equal(!badDir.ok && badDir.error.code, 'invalid_action')
+
+  const badRepo = (await worker.request('workspaces.prune', { dir, repoId: '--bad', workspaceIds: ['DE-01'] })) as WorkspacesPruneAnswer
+  assert.equal(!badRepo.ok && badRepo.error.code, 'invalid_action')
+
+  const emptyIds = (await worker.request('workspaces.prune', { dir, repoId: WS_REPO_ID, workspaceIds: [] })) as WorkspacesPruneAnswer
+  assert.equal(!emptyIds.ok && emptyIds.error.code, 'invalid_action')
+
+  const flagId = (await worker.request('workspaces.prune', { dir, repoId: WS_REPO_ID, workspaceIds: ['--force'] })) as WorkspacesPruneAnswer
+  assert.equal(!flagId.ok && flagId.error.code, 'invalid_action')
+
+  const jsonId = (await worker.request('workspaces.prune', { dir, repoId: WS_REPO_ID, workspaceIds: ['--json'] })) as WorkspacesPruneAnswer
+  assert.equal(!jsonId.ok && jsonId.error.code, 'invalid_action')
+
+  await answerWith(dir, 'workspace_list', WORKSPACE_LIST_RUNS.locked_json)
+  const busy = (await worker.request('workspaces.prune', { dir, repoId: WS_REPO_ID, workspaceIds: ['DE-01'] })) as WorkspacesPruneAnswer
+  assert.equal(!busy.ok && busy.error.code, 'busy')
+
+  // Adopted workspace whose Dispatch record was already removed concurrently counts as pruned.
+  const wt = await box.dir('wt', 'claude-DE-01')
+  await initGitRepo(wt)
+  await writeBoard(dir, repo, { list: listEnvelope(repo, [{ id: 'DE-01', state: 'done' }]), status: statusEnvelope(repo, 1, 1) })
+  await answerWith(dir, 'workspace_list', {
+    code: 0,
+    stderr: '',
+    stdout: JSON.stringify({
+      schema_version: 1,
+      command: 'workspace list',
+      board: { name: 'Dispatch', repo_path: repo },
+      summary: { total: 1, returned: 1, active: 1, removed: 0 },
+      workspaces: [
+        { id: 'DE-01', task_id: 'DE-01', task_state: 'done', actor: 'claude', path: wt, branch: 'claude-DE-01', state: 'active', adopted: true, external_id: `orca:${WS_REPO_ID}::${wt}` }
+      ]
+    })
+  })
+  await box.orcaAnswers({
+    worktrees: [
+      { id: `${WS_REPO_ID}::${repo}`, repoId: WS_REPO_ID, hostId: 'local', path: repo, branch: 'refs/heads/main', displayName: 'main', isMainWorktree: true },
+      { id: `${WS_REPO_ID}::${wt}`, repoId: WS_REPO_ID, hostId: 'local', path: wt, branch: 'refs/heads/claude-DE-01', displayName: 'claude-DE-01', isMainWorktree: false }
+    ]
+  })
+  await orcaAnswerWith(box, 'worktree_rm', RUN_ORCA.worktree_rm)
+  await answerWith(dir, 'workspace_remove_DE-01', RUN_DISPATCH.remove_missing)
+  const alreadyRemoved = (await worker.request('workspaces.prune', { dir, repoId: WS_REPO_ID, workspaceIds: ['DE-01'] })) as WorkspacesPruneAnswer
+  assert.equal(alreadyRemoved.ok, true)
+  if (alreadyRemoved.ok) {
+    assert.equal(alreadyRemoved.result.items[0]?.status, 'pruned')
+  }
+
+  await worker.deactivate()
 })

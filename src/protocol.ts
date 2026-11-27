@@ -495,6 +495,44 @@ export type WorkspacesAnswer = { ok: true; data: WorkspacesData } | { ok: false;
 /** `workspaces.open { workspaceId }`: Orca showed the workspace (`workspace.open`), or why it could not. */
 export type WorkspaceOpenAnswer = { ok: true } | { ok: false; error: ViewError }
 
+/** `workspaces.prune`: safely remove confirmed clean worktrees whose tasks are done (WS-04, DO-09). */
+export type WorkspacesPruneRequest = {
+  dir: string
+  repoId: string
+  /** Exact Dispatch workspace ids the user confirmed for pruning. */
+  workspaceIds: string[]
+}
+
+export type PruneItemOutcome = {
+  workspaceId: string
+  taskId: string
+  /** Display label of the worktree or branch (e.g. `claude-DE-04`). */
+  label: string
+  path: string
+  branch: string | null
+  status: 'pruned' | 'skipped' | 'failed'
+  /** Why it was skipped or failed (null when cleanly pruned). */
+  reason: string | null
+  /** Machine-readable code for skipped or failed items (e.g. `dirty-worktree`, `task-not-done`, `orca_failed`). */
+  code: string | null
+  /** Command that failed, if any. */
+  command?: string | null
+  /** Follow-up warning when the worktree and Dispatch record were removed but extra cleanup reported an issue. */
+  warning?: string | null
+}
+
+export type WorkspacesPruneResult = {
+  dir: string
+  repoId: string
+  items: PruneItemOutcome[]
+  /** Fresh workspace list after pruning, or null if the follow-up read failed. */
+  workspaces: WorkspacesData | null
+  /** Fresh board after pruning when Dispatch changed, or null if unchanged or the follow-up read failed. */
+  board: BoardData | null
+}
+
+export type WorkspacesPruneAnswer = { ok: true; result: WorkspacesPruneResult } | { ok: false; error: ViewError }
+
 export type BoardView =
   /** No workspace is focused. */
   | { state: 'no-workspace' }
@@ -592,6 +630,13 @@ declare module 'orca' {
     'workspaces.list': { input: { dir: string; repoId: string }; output: WorkspacesAnswer }
     /** Shows an Orca worktree workspace in Orca using host `workspace.open` (WS-02, DO-09). */
     'workspaces.open': { input: { workspaceId: string }; output: WorkspaceOpenAnswer }
+    /**
+     * Safely prunes confirmed done workspaces whose local worktrees are still verified clean:
+     * re-checks task state, sequence tasks, main-worktree boundaries and `git status --porcelain`
+     * right before removing each worktree (without `--force` or `--delete-branch`) and its Dispatch
+     * workspace record (WS-04, DO-09).
+     */
+    'workspaces.prune': { input: WorkspacesPruneRequest; output: WorkspacesPruneAnswer }
   }
   interface PluginPanelEvents {
     /**
