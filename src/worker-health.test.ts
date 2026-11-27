@@ -493,9 +493,11 @@ test('periodic timer checks doing tasks automatically, follows sequences, and st
   assert.deepEqual(scheduler.intervals(), [HEALTH_CHECK_INTERVAL_MS])
   const firstTimerFn = scheduler.registered[0].fn
 
-  // Periodic timer fires and flags the stalled sequence run.
-  await scheduler.tick()
+  // Periodic timer fires and flags the stalled sequence run; an overlapping tick is skipped.
+  await Promise.all([scheduler.tick(), scheduler.tick()])
   assert.equal(checkPosts(worker).length, 1, 'periodic timer flagged stalled sequence run')
+  assert.equal((await box.dispatchCalls()).length, 1, 'overlapping tick does not start a second sweep')
+  assert.equal((await box.orcaCalls()).length, 2, 'single sweep probes worktree list and terminal show once')
   const post = checkPosts(worker)[0]
   assert.equal(post.progress.taskId, 'DE-03')
   assert.deepEqual(post.progress.tasks, ['DE-03', 'DE-04', 'DE-05'])

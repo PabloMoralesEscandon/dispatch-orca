@@ -115,6 +115,7 @@ export class BoardWatchers {
     try {
       // persistent: false, so a watch never keeps the worker (or a test run) alive on its own.
       entry.watcher = this.watchDir(dir, { persistent: false }, (_event, filename) => {
+        if (entry.closed) return
         if (filename && !String(filename).startsWith(BOARD_FILE)) return
         this.schedule(dir, entry)
       })

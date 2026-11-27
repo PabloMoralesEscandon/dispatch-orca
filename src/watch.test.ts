@@ -71,9 +71,9 @@ function fakeWatchSource() {
   }
   return {
     watch,
-    emit(dir: string, event: 'rename' | 'change', filename: string | null) {
+    emit(dir: string, event: 'rename' | 'change', filename: string | null, opts?: { allowClosed?: boolean }) {
       const state = watchers.get(dir)
-      if (!state || state.closed) throw new Error(`no active watcher for ${dir}`)
+      if (!state || (!opts?.allowClosed && state.closed)) throw new Error(`no active watcher for ${dir}`)
       state.listener(event, filename)
     },
     isClosed: (dir: string) => watchers.get(dir)?.closed ?? false,
@@ -92,7 +92,7 @@ test('the stamp changes with each save and is null without dispatch.json', async
 
 test('a burst of events is one change; other files are not changes', async () => {
   const dir = await boardDir()
-  const changes: string[] = []
+  const changes: { dir: string; stamp: string | null }[] = []
   const clock = fakeClock()
   const fsEvents = fakeWatchSource()
   const stamps: Promise<string | null>[] = []
@@ -102,7 +102,7 @@ test('a burst of events is one change; other files are not changes', async () =>
   }
 
   const w = new BoardWatchers({
-    onChange: (d) => changes.push(d),
+    onChange: (d, stamp) => changes.push({ dir: d, stamp }),
     debounceMs: 100,
     now: clock.now,
     watch: fsEvents.watch,
@@ -149,24 +149,28 @@ test('a burst of events is one change; other files are not changes', async () =>
 
   clock.advance(50)
   await flushStamps()
+  const settledStamp = await boardStamp(dir)
   assert.equal(stampCalls, 2)
-  assert.deepEqual(changes, [dir])
+  assert.deepEqual(changes, [{ dir, stamp: settledStamp }])
 
   clock.advance(300)
   await flushStamps()
   assert.equal(stampCalls, 2)
-  assert.deepEqual(changes, [dir])
+  assert.deepEqual(changes, [{ dir, stamp: settledStamp }])
 
-  // Closing cancels any pending debounce timer and closes the underlying watcher.
+  // Closing cancels any pending debounce timer, closes the watcher, and ignores late events.
   await writeFile(path.join(dir, 'dispatch.json'), '{"n":999}')
   fsEvents.emit(dir, 'change', 'dispatch.json')
   assert.equal(clock.pendingCount(), 1)
   w.closeAll()
   assert.equal(clock.pendingCount(), 0)
   assert.equal(fsEvents.isClosed(dir), true)
+  fsEvents.emit(dir, 'change', 'dispatch.json', { allowClosed: true })
+  assert.equal(clock.pendingCount(), 0, 'late events after close do not schedule a dangling timer')
   clock.advance(300)
   await flushStamps()
-  assert.deepEqual(changes, [dir])
+  assert.equal(stampCalls, 2)
+  assert.deepEqual(changes, [{ dir, stamp: settledStamp }])
 })
 
 test('a board nobody re-arms within idleMs is unwatched; a missing directory is skipped', async () => {
