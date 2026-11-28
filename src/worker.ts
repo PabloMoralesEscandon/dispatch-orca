@@ -917,30 +917,20 @@ export default function activate(orca: OrcaWorkerApi): void {
         code: 'no_workspace',
         message:
           match.kind === 'ambiguous'
-            ? `Could not tell which worktree "${ctx.displayName}" is (${match.candidates.length} match). Open a terminal in this workspace and try again.`
+            ? `Could not tell which worktree "${ctx.displayName}" is (${match.candidates.length} matching worktrees). Open a terminal in this workspace and try again.`
             : `"${ctx.displayName}" is not a worktree or folder workspace Orca lists.`
       }
     }
   }
 
   /**
-   * Writes `<root>/board.dispatch` naming `dir` when missing, never overwriting an existing file
+   * Writes `<root>/board.dispatch` naming the board in `dir` (checked by `boardDirError`) when missing, never overwriting an existing file
    * and never touching `dispatch.json`, after keeping it out of Git (`excludeBoardFile`).
    */
   async function ensureLauncherFile(
     dir: string,
     root: string
   ): Promise<{ ok: true; file: string; created: boolean } | { ok: false; error: ViewError }> {
-    if (!(await dirExists(dir)))
-      return { ok: false, error: { code: 'missing_dir', message: `${dir} does not exist or is not a directory.` } }
-    if (!(await exists(path.join(dir, 'dispatch.json'))))
-      return {
-        ok: false,
-        error: {
-          code: 'no_board',
-          message: `${dir} holds no dispatch.json. Create the board from the Dispatch panel, or run dispatch init there.`
-        }
-      }
     const file = path.join(root, LAUNCHER_FILENAME)
     const excluded = await excludeBoardFile(root)
     orca.log(`open-board: ${excluded}`)
@@ -975,6 +965,12 @@ export default function activate(orca: OrcaWorkerApi): void {
       return { ok: false, error: { code: 'invalid_dir', message: `Not a board directory: ${String(rawDir)}` } }
     if (signal?.aborted) return { ok: false, error: { code: 'cancelled', message: 'Cancelled.' } }
     const dir = path.resolve(raw)
+    // The board directory is checked first: it needs no CLI call, and its error is the one to fix.
+    const badDir = await boardDirError(dir)
+    if (badDir) {
+      orca.log(`open-board: ${badDir.message}`)
+      return { ok: false, error: badDir }
+    }
     const cfg = await config()
     const bin = resolveOrcaBin(cfg.orcaPath)
     const root = await focusedWorkspaceRoot(context, bin, signal)
@@ -2264,6 +2260,17 @@ function unrefTimer(timer: unknown): void {
 }
 
 /** Same workspace and terminals as an earlier `board.current`. */
+/** Why `dir` cannot be opened as a board (missing, or no dispatch.json), or null when it can. */
+async function boardDirError(dir: string): Promise<ViewError | null> {
+  if (!(await dirExists(dir))) return { code: 'missing_dir', message: `${dir} does not exist or is not a directory.` }
+  if (!(await exists(path.join(dir, 'dispatch.json'))))
+    return {
+      code: 'no_board',
+      message: `${dir} holds no dispatch.json. Create the board from the Dispatch panel, or run dispatch init there.`
+    }
+  return null
+}
+
 /** A `WorkspaceContext` as the panel sends it (`workspace.changed`); anything else is ignored. */
 function isContext(v: unknown): v is WorkspaceContext {
   const c = v as Partial<WorkspaceContext> | null

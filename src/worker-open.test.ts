@@ -347,6 +347,10 @@ test('board.openEditor says so, creating nothing, when no workspace is focused o
   const worker = await mountWorker(main, { host })
   const code = (a: BoardOpenEditorAnswer) => (a.ok ? 'ok' : a.error.code)
 
+  // A bad board directory is reported first, whatever the focus.
+  const missingBoard = await openEditor(worker, path.join(box.root, 'nowhere'), null)
+  assert.equal(code(missingBoard), 'missing_dir')
+
   const none = await openEditor(worker, board, null)
   assert.equal(code(none), 'no_workspace')
   assert.match(!none.ok ? none.error.message : '', /No workspace is focused/)
@@ -391,7 +395,8 @@ test('board.openEditor refuses missing directories, directories without dispatch
   const colRes = await openEditor(worker, collision)
   assert.equal(!colRes.ok && colRes.error.code, 'launcher_failed')
 
-  assert.ok(!(await box.orcaCalls()).some((c) => c.startsWith('plugin ')), 'orca never opens anything for a refused board')
+  // Only the collision got as far as finding the workspace; a bad board directory runs no orca at all.
+  assert.deepEqual(await box.orcaCalls(), ['worktree list --json'], 'orca never opens anything for a refused board')
   await worker.deactivate()
 })
 
