@@ -22,7 +22,7 @@ import {
 } from './logs.ts'
 import type { BoardData, LogData, LogFilters, LogRecord, ViewError } from './protocol.ts'
 
-/** The Select value for "any", as the board's own filters use it (Dispatch ids and names are never `*`). */
+/** The Select value for "any", as the board's own filters use it; `validLogValue` never lets `*` through. */
 const ANY = '*'
 const BUSY_RETRY_MS = 1_000
 

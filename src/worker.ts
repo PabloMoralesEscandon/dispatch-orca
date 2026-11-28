@@ -65,14 +65,12 @@ import {
   type DispatchResult
 } from './dispatch.ts'
 import { HarnessCache, harnessListFrom, isHarnessId, repoWorktreeSelector } from './harnesses.ts'
-import { LOG_LIMIT, logArgs, normalizeLogFilters, parseLogRecord } from './logs.ts'
 import { BOARD_EDITOR_ID, formatLauncher, LAUNCHER_FILENAME, OPEN_BOARD_COMMAND_ID } from './launcher.ts'
+import { LOG_LIMIT, logArgs, normalizeLogFilters, parseLogRecord } from './logs.ts'
 import { resolveOrcaBin, runOrca, type OrcaError } from './orca-cli.ts'
 import type {
   ActionAnswer,
   ActionError,
-  LogAnswer,
-  LogRecord,
   AgentProgress,
   AgentRun,
   BoardData,
@@ -80,6 +78,8 @@ import type {
   BoardView,
   DispatchWorkspace,
   HarnessList,
+  LogAnswer,
+  LogRecord,
   OrcaWorktree,
   PruneItemOutcome,
   RepoSummary,

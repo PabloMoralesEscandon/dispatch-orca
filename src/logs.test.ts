@@ -19,7 +19,7 @@ test('logArgs sends only the filters set, in a fixed order, with the limit', () 
 
 test('normalizeLogFilters drops values Dispatch would refuse or read as an option', () => {
   assert.equal(validLogValue('DE-01'), true)
-  for (const bad of ['', ' DE-01', 'DE-01 ', '--json', 'a\nb', 'x'.repeat(201), 12, null]) assert.equal(validLogValue(bad), false, JSON.stringify(bad))
+  for (const bad of ['', '*', ' DE-01', 'DE-01 ', '--json', 'a\nb', 'x'.repeat(201), 12, null]) assert.equal(validLogValue(bad), false, JSON.stringify(bad))
   assert.deepEqual(normalizeLogFilters({ task: 'DE-01', actor: '--force', agent: 3, extra: 'x' }), { ...NO_LOG_FILTERS, task: 'DE-01' })
   assert.deepEqual(normalizeLogFilters(undefined), NO_LOG_FILTERS)
   assert.deepEqual(normalizeLogFilters('task'), NO_LOG_FILTERS)

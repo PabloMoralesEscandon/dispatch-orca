@@ -452,6 +452,7 @@ function TaskBody({ board, task, slug, repoId }: { board: BoardData; task: TaskD
   const group = board.groups.find((g) => g.id === task.group)
   const progress = progressForTask(dir, task, readAgentProgress())
   const badge = progress ? progressBadge(progress) : null
+  const workspaceId = task.workspace?.id ?? null
   return (
     <Stack gap="md">
       <Row gap="xs" align="center" wrap>
@@ -546,7 +547,7 @@ function TaskBody({ board, task, slug, repoId }: { board: BoardData; task: TaskD
         <Text size="sm" weight="semibold">
           Workspace
         </Text>
-        {task.workspace ? (
+        {workspaceId !== null && task.workspace ? (
           <Stack gap="xs">
             <KeyValue
               items={[
@@ -561,8 +562,8 @@ function TaskBody({ board, task, slug, repoId }: { board: BoardData; task: TaskD
                 size="xs"
                 variant="outline"
                 icon="file-text"
-                tooltip={`Open the Logs tab filtered to workspace ${task.workspace.id} (dispatch log --workspace ${task.workspace.id})`}
-                onPress={() => showLog(dir, { workspace: task.workspace?.id ?? '' })}
+                tooltip={`Open the Logs tab filtered to workspace ${workspaceId} (dispatch log --workspace ${workspaceId})`}
+                onPress={() => showLog(dir, { workspace: workspaceId })}
               >
                 Show workspace log
               </Button>

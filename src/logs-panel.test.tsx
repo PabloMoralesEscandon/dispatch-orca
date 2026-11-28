@@ -127,6 +127,29 @@ test('the log is read again when the board changes on disk, not when it does not
   assert.equal(asked.length, 3, 'Refresh reads it too')
 })
 
+test('a busy board keeps the shown records and retries once', async () => {
+  let busy = false
+  const { asked, setStamp } = await mountBoard({
+    persisted: { boardTab: 'logs' },
+    answer: (f) => (busy ? { ok: false, error: { code: 'busy', message: 'The board is being updated; retry shortly.' } } : dispatchLog(f))
+  })
+  assert.ok(shows('7 records.'))
+  busy = true
+  setStamp('stamp-2')
+  await view?.post('board.changed', { reason: 'disk', dir: DIR, stamp: 'stamp-2' })
+  assert.equal(asked.length, 2)
+  assert.ok(shows('7 records.'), 'the records stay')
+  assert.ok(!shows('Board is busy'))
+  busy = false
+  const end = Date.now() + 3000
+  while (asked.length < 3 && Date.now() < end) {
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await view?.settled()
+  }
+  assert.equal(asked.length, 3, 'one retry after the busy answer')
+  assert.ok(shows('7 records.'))
+})
+
 test('Show log in the inspector opens the Logs tab filtered to that task; Show workspace log to its workspace', async () => {
   const { asked } = await mountBoard({ persisted: { logFilters: { [DIR]: { ...NONE, actor: 'user' } } } })
   await view?.press({ type: 'Link', text: 'Task inspector' })

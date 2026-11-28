@@ -24,11 +24,12 @@ export const LOG_FILTER_LABELS: Record<LogFilterKey, { label: string; all: strin
 const MAX_VALUE = 200
 
 /**
- * A filter value Dispatch can take: non-empty, one line, no surrounding spaces, and not starting
- * with `-` (it would read as an option). Anything else is dropped rather than sent.
+ * A filter value Dispatch can take: non-empty, one line, no surrounding spaces, not starting with
+ * `-` (it would read as an option) and not `*` (the panel's "any"). Anything else is dropped rather
+ * than sent.
  */
 export function validLogValue(v: unknown): v is string {
-  return typeof v === 'string' && v !== '' && v.length <= MAX_VALUE && v.trim() === v && !v.startsWith('-') && !/[\0-\x1f]/.test(v)
+  return typeof v === 'string' && v !== '' && v !== '*' && v.length <= MAX_VALUE && v.trim() === v && !v.startsWith('-') && !/[\0-\x1f]/.test(v)
 }
 
 /** The filters as a request may carry them, with anything unusable read as "any". */
