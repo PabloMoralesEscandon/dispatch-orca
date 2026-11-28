@@ -539,6 +539,44 @@ export type WorkspacesData = {
 
 export type WorkspacesAnswer = { ok: true; data: WorkspacesData } | { ok: false; error: ViewError }
 
+/** The Logs tab's filters (LG-01): exact values `dispatch log` matches, '' for any. */
+export type LogFilters = { task: string; actor: string; agent: string; workspace: string }
+
+/** One record of `dispatch log --json`, with the fields the Logs tab draws. */
+export type LogRecord = {
+  /** 1-based line in dispatch.log: stable, since the log is append-only. */
+  line: number
+  /** RFC 3339, as stored. */
+  timestamp: string
+  /** `timestamp` in Unix milliseconds, or null when it does not parse. */
+  at: number | null
+  actor: string
+  command: string
+  action: string
+  /** The record's string targets (`task`, `group`, `workspace`, `agent`, …). */
+  targets: Record<string, string>
+  outcome: string | null
+  message: string | null
+}
+
+export type LogData = {
+  dir: string
+  /** The filters Dispatch applied. */
+  filters: LogFilters
+  /** Newest first, at most `LOG_LIMIT`. */
+  records: LogRecord[]
+  /** Records in dispatch.log. */
+  total: number
+  /** Records matching the filters, before the limit. */
+  matched: number
+  /** Lines Dispatch skipped as malformed or of another version. */
+  skipped: number
+  warnings: string[]
+  stamp: string | null
+}
+
+export type LogAnswer = { ok: true; data: LogData } | { ok: false; error: ViewError }
+
 /** `workspaces.open { workspaceId }`: Orca showed the workspace (`workspace.open`), or why it could not. */
 export type WorkspaceOpenAnswer = { ok: true } | { ok: false; error: ViewError }
 
@@ -707,6 +745,11 @@ declare module 'orca' {
      * existence and git dirty status for each local worktree (WS-01, DO-09).
      */
     'workspaces.list': { input: { dir: string; repoId: string }; output: WorkspacesAnswer }
+    /**
+     * `dispatch log --json` in `dir` with `filters` (task, actor, agent, workspace) and
+     * `--limit LOG_LIMIT`: the newest matching records, newest first (LG-01).
+     */
+    'board.log': { input: { dir: string; filters: LogFilters }; output: LogAnswer }
     /** Shows an Orca worktree workspace in Orca using host `workspace.open` (WS-02, DO-09). */
     'workspaces.open': { input: { workspaceId: string }; output: WorkspaceOpenAnswer }
     /**

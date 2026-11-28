@@ -17,7 +17,8 @@
 // `setup.skills` runs Install skills / Update skills (src/setup-skills.ts).
 // `agents.installed` lists the harnesses Orca can launch for a repo, falling back to claude and
 // codex, and caches them the same way (src/harnesses.ts); `task.run` accepts only an agent from that
-// list (AG-09). Orca transpiles this file on load.
+// list (AG-09). `board.log` reads `dispatch log --json` with the Logs tab's filters (LG-01).
+// Orca transpiles this file on load.
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
 import { mkdir, realpath, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -55,6 +56,7 @@ import { boardData, parseTask, parseTaskDetail } from './board.ts'
 import {
   dispatchInit,
   dispatchListAll,
+  dispatchLog,
   dispatchShow,
   dispatchStatus,
   dispatchWorkspaceList,
@@ -63,11 +65,14 @@ import {
   type DispatchResult
 } from './dispatch.ts'
 import { HarnessCache, harnessListFrom, isHarnessId, repoWorktreeSelector } from './harnesses.ts'
+import { LOG_LIMIT, logArgs, normalizeLogFilters, parseLogRecord } from './logs.ts'
 import { BOARD_EDITOR_ID, formatLauncher, LAUNCHER_FILENAME, OPEN_BOARD_COMMAND_ID } from './launcher.ts'
 import { resolveOrcaBin, runOrca, type OrcaError } from './orca-cli.ts'
 import type {
   ActionAnswer,
   ActionError,
+  LogAnswer,
+  LogRecord,
   AgentProgress,
   AgentRun,
   BoardData,
@@ -1079,6 +1084,21 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ok: true, task, stamp }
   }
 
+  /** `dispatch log --json` in `rawDir` with the Logs tab's filters, newest record first (LG-01). */
+  async function readLog(rawDir: unknown, rawFilters: unknown, signal?: AbortSignal): Promise<LogAnswer> {
+    const dir = boardDir(rawDir)
+    if (!dir) return { ok: false, error: { code: 'invalid_action', message: `Not a board directory: ${String(rawDir)}` } }
+    const filters = normalizeLogFilters(rawFilters)
+    const cfg = await config()
+    const stamp = await boardStamp(dir)
+    const res = await dispatchLog(logArgs(filters, LOG_LIMIT), { bin: cfg.dispatchPath, cwd: dir, signal })
+    if (!res.ok) return { ok: false, error: fromAction(res.error) }
+    const records = res.value.records.map(parseLogRecord).filter((r): r is LogRecord => r !== null)
+    records.sort((a, b) => b.line - a.line)
+    const { total, matched, skipped } = res.value.summary
+    return { ok: true, data: { dir, filters, records, total, matched, skipped, warnings: res.value.warnings, stamp } }
+  }
+
   /**
    * Lists Dispatch workspaces in `rawDir` paired with Orca worktrees of `rawRepoId`, probing local
    * worktrees for filesystem existence and `git status --porcelain` cleanliness (WS-01, DO-09).
@@ -2055,6 +2075,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('board.create', async ({ repoId, dir }, { signal }) => json(await create(repoId, dir, signal)))
   orca.panels.handle('board.watch', async ({ dir }) => json(await watchBoard(dir)))
   orca.panels.handle('board.act', async ({ dir, action }, { signal }) => json(await act(dir, action, signal)))
+  orca.panels.handle('board.log', async (input, { signal }) => json(await readLog(input?.dir, input?.filters, signal)))
   orca.panels.handle('task.show', async ({ dir, id }, { signal }) => json(await show(dir, id, signal)))
   // No signal: a run that has begun finishes or rolls back, even if the panel stops waiting.
   orca.panels.handle('task.run', async (input) => json(await runWithAgent(input)))

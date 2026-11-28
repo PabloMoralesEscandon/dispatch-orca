@@ -1,7 +1,7 @@
 // A bound board as every surface draws it (the sidebar panel, src/panel.tsx, and the main-area
 // editor): counts, New task and New group, tasks grouped by Dispatch group with the TUI's filters
 // (ADR 0007), the inspector and forms in place of the list while one is open (src/inspector.tsx,
-// ADR 0008), and the Workspaces tab. Also the error view both surfaces show when the board cannot
+// ADR 0008), and the Workspaces and Logs tabs. Also the error view both surfaces show when the board cannot
 // be read. The board's data and refreshes come from src/board-session.tsx.
 import {
   atom,
@@ -47,10 +47,11 @@ import {
 } from './filters.ts'
 import { attentionTaskIds, progressByTask } from './agent-progress.ts'
 import { AgentHintBadge, readAgentProgress } from './agent-progress-panel.tsx'
-import { boardTab, loading, refreshAll, selectTab, type BoardTab, type BoundView } from './board-session.tsx'
+import { boardTab, loading, refreshAll, selectTab, tabOf, type BoardTab, type BoundView } from './board-session.tsx'
 import { BoardOutcome, GroupActions, openIssue, openScreen, openTask, reportTerminalOutcome, ScreenView, screenOf, StateBadge } from './inspector.tsx'
 import type { AgentProgress, BoardData, BoardView, StateCounts, TaskView } from './protocol.ts'
 import { BlockedNote, blockedReason } from './setup-panel.tsx'
+import { LogsView } from './logs-panel.tsx'
 import { WorkspacesView } from './workspaces-panel.tsx'
 
 /** A board drawn with more rows than this is cut, to stay inside Orca's render limits. */
@@ -176,7 +177,7 @@ export function Board({
   const board = v.board
   const filters = effectiveFilters(board, filtersFor(board.dir))
   const screen = screenOf(board.dir)
-  const tab: BoardTab = read(boardTab) === 'workspaces' ? 'workspaces' : 'tasks'
+  const tab: BoardTab = tabOf(read(boardTab))
   return (
     <Stack gap="md">
       <Row justify="between" align="center" gap="xs" wrap>
@@ -207,6 +208,9 @@ export function Board({
           </Tab>
           <Tab value="workspaces" label="Workspaces" icon="branch">
             <WorkspacesView board={board} repo={v.repo} />
+          </Tab>
+          <Tab value="logs" label="Logs" icon="file-text">
+            <LogsView board={board} />
           </Tab>
         </Tabs>
       )}

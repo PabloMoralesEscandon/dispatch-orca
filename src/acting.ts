@@ -8,7 +8,12 @@ import type { BoardData } from './protocol.ts'
 export const acting = atom<string | null>('acting', null)
 
 /** What the panel does with an action's answer or screen close; set by the panel's setup. */
-export type ActionHooks = { applied: (board: BoardData | null) => void; screenClosed?: (dir: string) => void }
+export type ActionHooks = {
+  applied: (board: BoardData | null) => void
+  screenClosed?: (dir: string) => void
+  /** Shows the Logs tab of the board in `dir` filtered to one task or workspace (LG-01). */
+  showLog?: (dir: string, filter: { task: string } | { workspace: string }) => void
+}
 let hooks: ActionHooks = { applied: () => {} }
 
 export function setActionHooks(next: ActionHooks): void {
@@ -23,6 +28,11 @@ export function applied(board: BoardData | null): void {
 /** Tells the panel a screen closed back to the board view. */
 export function screenClosed(dir: string): void {
   hooks.screenClosed?.(dir)
+}
+
+/** Asks the panel to show the log of one task or workspace (the inspector's Show log). */
+export function showLog(dir: string, filter: { task: string } | { workspace: string }): void {
+  hooks.showLog?.(dir, filter)
 }
 
 export function isActing(): boolean {
