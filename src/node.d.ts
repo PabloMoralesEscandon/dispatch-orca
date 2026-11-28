@@ -42,6 +42,7 @@ declare module 'node:fs/promises' {
   export function mkdtemp(prefix: string): Promise<string>
   export function readFile(p: string, encoding: 'utf8'): Promise<string>
   export function writeFile(p: string, data: string, options?: { flag?: string; encoding?: 'utf8' }): Promise<void>
+  export function appendFile(p: string, data: string, encoding: 'utf8'): Promise<void>
   export function rename(from: string, to: string): Promise<void>
   export function rm(p: string, options?: { recursive?: boolean; force?: boolean }): Promise<void>
   export function chmod(p: string, mode: number): Promise<void>

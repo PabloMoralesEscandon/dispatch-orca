@@ -74,6 +74,8 @@ test('openBoardErrorTitle gives clear titles for Open board failures', () => {
   assert.equal(openBoardErrorTitle('missing_dir'), 'Board directory not found')
   assert.equal(openBoardErrorTitle('no_board'), 'No board in this directory')
   assert.equal(openBoardErrorTitle('invalid_dir'), 'Invalid board directory')
+  assert.equal(openBoardErrorTitle('no_workspace'), 'No workspace to open the board in')
+  assert.equal(openBoardErrorTitle('not_local'), 'Not a local workspace')
   assert.equal(openBoardErrorTitle('launcher_failed'), 'Could not create board.dispatch')
   assert.equal(openBoardErrorTitle('orca_not_found'), 'The orca CLI was not found')
   assert.equal(openBoardErrorTitle('plugin_not_found'), 'Could not find Dispatch Orca')

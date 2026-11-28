@@ -47,7 +47,7 @@ function currentBoard({ reuse, signal }: { reuse: boolean; signal: AbortSignal }
   return plugin.request('board.current', { context: ctx, ...(reuse ? { reuse: true } : {}) }, { signal })
 }
 
-/** Creates `<dir>/board.dispatch` when missing and opens it in Orca's main-area board editor (MV-03). */
+/** Writes `board.dispatch` for `dir` into the focused workspace when missing and opens it in Orca's main-area board editor (MV-03, MV-07). */
 async function openBoardInMain(dir: string): Promise<void> {
   if (read(openingBoard) !== null) return
   const mine = ++openBoardSeq
@@ -57,7 +57,7 @@ async function openBoardInMain(dir: string): Promise<void> {
   set(openingBoard, dir)
   set(openBoardError, null)
   try {
-    const answer = await plugin.request('board.openEditor', { dir }, { signal: controller.signal, timeoutMs: 30_000 })
+    const answer = await plugin.request('board.openEditor', { dir, context: read(context) ?? null }, { signal: controller.signal, timeoutMs: 30_000 })
     if (mine !== openBoardSeq) return
     if (!answer.ok && answer.error.code !== 'cancelled') set(openBoardError, { dir, error: answer.error })
   } catch (e) {

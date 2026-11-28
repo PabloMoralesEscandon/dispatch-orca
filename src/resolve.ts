@@ -9,7 +9,15 @@ export type FocusedContext = {
 }
 
 /** The fields read from `orca worktree list --json` rows. */
-export type WorktreeRow = { id: string; repoId: string; path: string; branch: string | null; displayName: string }
+export type WorktreeRow = {
+  id: string
+  repoId: string
+  path: string
+  branch: string | null
+  displayName: string
+  /** `local`, or the SSH host of a remote worktree. */
+  hostId?: string | null
+}
 /** The fields read from `orca terminal list --json` rows. */
 export type TerminalRow = { handle: string; worktreeId: string | null; worktreePath: string | null }
 /** The fields read from `orca repo list --json` rows. */
