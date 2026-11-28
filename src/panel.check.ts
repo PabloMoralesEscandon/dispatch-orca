@@ -13,8 +13,10 @@ import { LIST_ISSUE, RECORDED_ISSUES, SHOW_ISSUE, STATUS_ISSUE } from './fixture
 import { recordedHarnessList } from './fixtures-harnesses.ts'
 import { RUN_DISPATCH, RUN_ORCA } from './fixtures-run.ts'
 import { DISPATCH_MISSING, recordedDispatch, recordedDoctor, recordedGh, recordedHarnesses, recordedReport, recordedSkills } from './fixtures-setup-report.ts'
+import { LOG_RUNS } from './fixtures-log.ts'
+import { parseLogRecord } from './logs.ts'
 import { ORCA_WORKTREES_MIXED, WORKSPACE_LIST_MIXED, WS_REPO_ID } from './fixtures-workspaces.ts'
-import type { AgentProgress, BoardData, BoardView, DispatchWorkspace, OrcaWorktree, SetupReport, TaskDetail, WorkspacesData } from './protocol.ts'
+import type { AgentProgress, BoardData, BoardView, DispatchWorkspace, LogData, LogRecord, OrcaWorktree, SetupReport, TaskDetail, WorkspacesData } from './protocol.ts'
 import { pairWorkspaces, parseDispatchWorkspace, parseOrcaWorktree, sortWorkspaceEntries } from './workspaces.ts'
 
 const repo = { id: 'repo-id', name: 'dispatch-orca', path: '/Users/me/orca/dispatch-orca', slug: 'PabloMoralesEscandon/dispatch-orca' }
@@ -93,6 +95,19 @@ const boardWithTask = (task: TaskDetail): BoardData => ({
 })
 const RUN_ANTIGRAVITY_DOING_BOARD = boardWithTask(RUN_ANTIGRAVITY_DOING)
 const RUN_ANTIGRAVITY_DONE_BOARD = boardWithTask(RUN_ANTIGRAVITY_DONE)
+
+/** The recorded log (src/fixtures-log.ts), newest first, as `board.log` answers it with an actor filter (LG-01). */
+const LOG_RECORDS = ((JSON.parse(LOG_RUNS.all.stdout) as { records: unknown[] }).records.map(parseLogRecord) as LogRecord[]).reverse()
+const LOG_DATA: LogData = {
+  dir: DIR,
+  filters: { task: '', actor: 'codex', agent: '', workspace: '' },
+  records: LOG_RECORDS.filter((r) => r.actor === 'codex'),
+  total: LOG_RECORDS.length,
+  matched: 2,
+  skipped: 0,
+  warnings: [],
+  stamp: 'stamp-1'
+}
 
 /** Recorded workspaces paired with Orca worktrees for the Workspaces tab check scenario (WS-01). */
 const WS_DATA: WorkspacesData = (() => {
@@ -565,6 +580,15 @@ export default defineCheck(withSetup({
     requests: {
       'board.current': () => bound(RICH),
       'workspaces.list': () => ({ ok: true, data: WS_ORPHANS_DATA })
+    }
+  },
+  /** Logs tab (LG-01): the recorded log filtered to actor codex, newest first, with the four filters. */
+  logs: {
+    events: focused,
+    persisted: { plugin: { boardTab: 'logs', logFilters: { [DIR]: LOG_DATA.filters } } },
+    requests: {
+      'board.current': () => bound(RICH),
+      'board.log': () => ({ ok: true, data: LOG_DATA })
     }
   },
   /** Board rows showing working, needs attention, idle and stopped hints with terminal links. */

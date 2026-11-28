@@ -433,3 +433,69 @@ function isObject(v: unknown): v is Record<string, unknown> {
 function numberOr(v: unknown, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback
 }
+
+/** The version 1 envelope of `dispatch log --json` (Dispatch ADR 0004): records oldest first. */
+export type DispatchLogEnvelope = {
+  summary: { total: number; matched: number; returned: number; skipped: number }
+  records: unknown[]
+  warnings: string[]
+}
+
+/**
+ * `dispatch log <args> --json` (args from src/logs.ts `logArgs`). A build without `log` (before
+ * Dispatch#2) refuses with a usage line or prints text: `json_unsupported` or `bad_output`. Its
+ * filter errors are a JSON document on stderr, reported as `rejected`.
+ */
+export async function dispatchLog(args: readonly string[], options: DispatchOptions): Promise<DispatchResult<DispatchLogEnvelope>> {
+  const bin = expandHome(options.bin.trim() || 'dispatch')
+  const argv = [...args, '--json']
+  const command = ['dispatch', ...argv].join(' ')
+  const fail = (code: DispatchErrorCode, message: string, extra: Partial<DispatchError> = {}) =>
+    ({ ok: false, error: { code, message, command, ...extra } }) as const
+
+  const cwdProblem = await checkCwd(options.cwd)
+  if (cwdProblem) return fail('invalid_cwd', cwdProblem)
+  const outcome = await runProcess(bin, argv, {
+    cwd: options.cwd,
+    timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    signal: options.signal
+  })
+  if (outcome.kind === 'exit' && outcome.code !== 0) {
+    const stderr = outcome.stderr.trim()
+    const doc = errorDocument(stderr)
+    if (doc) {
+      const extra = { exitCode: outcome.code, stderr, taskId: doc.taskId }
+      if (doc.code === 'board_locked') return fail('busy', 'The board is being updated; retry shortly.', extra)
+      if (doc.code === 'board_missing') return fail('no_board', 'There is no dispatch.json in this directory.', extra)
+      return fail('rejected', doc.message, { ...extra, reason: doc.code })
+    }
+    if (/unknown (dispatch )?command|--json|^usage:/im.test(stderr))
+      return fail(
+        'json_unsupported',
+        `This dispatch (${bin}) cannot print its log as JSON ("log --json"). Update Dispatch to a newer build (PabloMoralesEscandon/Dispatch#2).`,
+        { exitCode: outcome.code, stderr }
+      )
+  }
+  const result = classify(outcome, bin, true, fail)
+  if (!result.ok) return result
+  const doc = result.value as Record<string, unknown>
+  if (!Array.isArray(doc.records)) return fail('bad_output', `${command} printed no records.`)
+  const summary = isObject(doc.summary) ? doc.summary : {}
+  const n = doc.records.length
+  const warnings = Array.isArray(doc.warnings)
+    ? doc.warnings.flatMap((w) => (isObject(w) && typeof w.message === 'string' ? [w.message] : typeof w === 'string' ? [w] : []))
+    : []
+  return {
+    ok: true,
+    value: {
+      summary: {
+        total: numberOr(summary.total, n),
+        matched: numberOr(summary.matched, n),
+        returned: numberOr(summary.returned, n),
+        skipped: numberOr(summary.skipped, 0)
+      },
+      records: doc.records,
+      warnings
+    }
+  }
+}

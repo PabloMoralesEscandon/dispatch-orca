@@ -43,9 +43,9 @@ panel in the right sidebar and bind a board (below).
 
 With that access, the plugin only:
 
-- runs `dispatch` in a bound board's directory: `list all`, `status`, `show` and `workspace list` to
-  read (when the panel opens, on Refresh, when switching to the Workspaces tab, and when
-  `dispatch.json` changes; `status` alone for the status bar item while the panel is closed);
+- runs `dispatch` in a bound board's directory: `list all`, `status`, `show`, `workspace list` and
+  `log` to read (when the panel opens, on Refresh, when switching to the Workspaces or Logs tab, when
+  a Logs filter changes, and when `dispatch.json` changes; `status` alone for the status bar item while the panel is closed);
   `init` from Create board; `skills list` for the Setup check and before Run with agent, and
   `skills install --global` or `skills update` (one `--runner` each, never `--force`) when you
   press Install skills or Update skills; and
@@ -111,6 +111,12 @@ repo's name:
   matching worktree, and worktrees whose task is no longer on the board), and safe **Prune done**
   (asks for confirmation, only touches verified-clean local worktrees whose tasks—including all
   tasks in a sequence—are `done`, re-checks cleanliness before removal, and keeps local git branches).
+- **Logs tab:** the board's `dispatch log --json`, newest record first (the newest 200; the count
+  says when more match), with **Task**, **Actor**, **Agent** and **Workspace** filters that Dispatch
+  applies (exact matches, combined; remembered per board). Each record shows its command and action,
+  task (a link to its inspector), actor, time, message and targets. It re-reads when the board
+  changes. In the inspector, **Show log** opens it filtered to that task, and **Show workspace log**
+  to the task's workspace. Needs a Dispatch build with `log --json` (PabloMoralesEscandon/Dispatch#2).
 - **Actions**, each one `dispatch … --json` as actor `user` ([ADR 0008](docs/adr/0008-panel-actions.md)):
   - lifecycle in the inspector: Ready (or Ready without review), Start, Finish, Accept review,
     Unassign, offered by state;
@@ -224,7 +230,7 @@ directory you choose and binds it. Data comes from `dispatch list all --json` an
 
 **The board in the main area** ([ADR 0012](docs/adr/0012-board-editor.md)): a file with the
 `.dispatch` extension opens in Orca's editor tab as the **Dispatch board** editor, with the same
-board, filters, inspector, actions, Workspaces tab and Setup as the sidebar, plus a **List / Graph**
+board, filters, inspector, actions, Workspaces and Logs tabs and Setup as the sidebar, plus a **List / Graph**
 switch in the Tasks tab (the sidebar stays a list). The Graph view lays tasks out in tier columns
 left to right with SVG dependency lines, state colours, cycle and unknown-dependency warnings, and
 hover/focus highlighting; clicking any node opens the same task inspector as the list, and filters
@@ -262,7 +268,7 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | File | |
 |---|---|
 | `src/panel.tsx` | The components panel: follows the focused workspace; the no-repo and Create board states. |
-| `src/board-view.tsx` | A bound board as every surface draws it: counts, filters, groups, task rows, optional List/Graph switch (used by the main-area editor; sidebar stays a list), the inspector in place, the Workspaces tab, and the error view. |
+| `src/board-view.tsx` | A bound board as every surface draws it: counts, filters, groups, task rows, optional List/Graph switch (used by the main-area editor; sidebar stays a list), the inspector in place, the Workspaces and Logs tabs, and the error view. |
 | `src/board-session.tsx` | The board a surface shows and how it stays current: re-reads on `board.changed`, the watch re-arm, action answers. Each surface sets how it asks for its board. |
 | `src/editor/index.html`, `src/editor/main.tsx` | The board editor for `.dispatch` files: the board file's directory → `board.open`, the board-file states, drawn by the shared board modules with the List/Graph switch wired to `TierGraph`. |
 | `src/editor/runtime.ts`, `src/editor/editor.css` | The `orca` module inside the editor frame: atoms, the worker bridge and Orca's components drawn as DOM, so the shared modules run there unchanged. |
@@ -270,6 +276,8 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/editor/launcher-doc.ts` | The board file as the editor syncs it with Orca (`orca.document.session`), and its one edit. |
 | `src/launcher.ts` | The `.dispatch` board file format (pure). |
 | `src/workspaces-panel.tsx` | The Workspaces tab: lists Dispatch workspaces next to their Orca worktrees, opens them in Orca, flags orphans and runs safe "Prune done" with confirmation. |
+| `src/logs-panel.tsx` | The Logs tab: `board.log` with the Task, Actor, Agent and Workspace filters (per board), newest record first, re-read when the board changes; the inspector's Show log opens it filtered. |
+| `src/logs.ts` | The Logs filters, their `dispatch log` argv, reading log records, each filter's choices and the summary line (pure). |
 | `src/workspaces.ts` | Parses Dispatch workspaces and Orca worktrees, pairs them, classifies orphans, plans safe "Prune done", sorts them, computes summaries and formats `workspace.open` / prune errors and outcomes (pure). |
 | `src/inspector.tsx` | The task inspector, the task and group forms, and running actions. |
 | `src/actions.ts` | Actions → dispatch argv, Dispatch's results, which actions a task offers (pure). |
@@ -282,7 +290,7 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/tiers.ts` | Task tiers from dependencies for the graph view, with cycles and unknown ids reported (pure). |
 | `src/graph-layout.ts` | Tier graph column layout, crossing-reducing order, SVG edge routing and hover highlighting (pure). |
 | `src/status-bar.ts` | Status bar counts formatting, tones, tooltips and plugin key selection (pure). |
-| `src/worker.ts` | `board.current`, `board.open`, `board.openEditor`, `board.create`, `board.watch`, `board.act`, `task.show`, `task.skills`, `task.run`, `agents.installed`, `terminal.switch`, `agent.progress`, `setup.check`, `setup.skills`, `workspaces.list`, `workspaces.open` and `workspaces.prune` handlers, `agent.status.changed`, `workspace.removed` and `workspace.changed` listeners, status bar updates, `open-panel` and `open-board` commands. |
+| `src/worker.ts` | `board.current`, `board.open`, `board.openEditor`, `board.create`, `board.watch`, `board.act`, `task.show`, `task.skills`, `task.run`, `agents.installed`, `terminal.switch`, `agent.progress`, `setup.check`, `setup.skills`, `workspaces.list`, `workspaces.open`, `workspaces.prune` and `board.log` handlers, `agent.status.changed`, `workspace.removed` and `workspace.changed` listeners, status bar updates, `open-panel` and `open-board` commands. |
 | `src/agent-events.ts` | Matches `agent.status.changed` and `workspace.removed` to launched runs by worktree path, drops repeats and classifies progress hints (pure). |
 | `src/agent-progress.ts` | Formats agent progress hints, matches them to `doing` tasks and sequences, and derives Attention filter ids (pure). |
 | `src/agent-progress-panel.tsx` | Board-row hint badge, inspector progress section and terminal switcher (`orca terminal switch`), reading plugin storage and live `agent.progress` posts. |
@@ -306,6 +314,7 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/fixtures-issues.ts` | Recorded issue link, unlink and refusal output (Dispatch#1 build), and the old build's refusals. |
 | `src/fixtures-run.ts` | Recorded `workspace adopt`/`start`/`unassign`/`workspace remove`/`show` and orca worktree, reference, first-tab agent launch (claude and antigravity) and terminal output. |
 | `src/fixtures-workspaces.ts` | Recorded `dispatch workspace list --json` and `orca worktree list --json` output for Workspaces tests and check scenarios. |
+| `src/fixtures-log.ts` | Recorded `dispatch log --json` output: the whole log, filtered, no match, a skipped line and a refused filter. |
 | `src/fixtures-setup-cli.ts` | Recorded `orca --version`, `gh --version` and `gh auth status` output (logged in, logged out, bad token). |
 | `src/fixtures-setup.ts` | Recorded Setup probe output from five Dispatch builds, from before JSON output to master. |
 | `src/fixtures-setup-report.ts` | Setup reports built from the recorded Setup output, for tests and check scenarios. |

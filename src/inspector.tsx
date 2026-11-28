@@ -30,7 +30,7 @@ import {
   type OrcaNode
 } from 'orca'
 import { ACTION_LABELS, actionArgs, actionErrorTitle, describeResult, issueRef, offeredActions, requestError } from './actions.ts'
-import { acting, applied, isActing, scopeKey, screenClosed } from './acting.ts'
+import { acting, applied, isActing, scopeKey, screenClosed, showLog } from './acting.ts'
 import { progressBadge, progressForTask } from './agent-progress.ts'
 import { AgentProgressSection, readAgentProgress, sendAgentBack } from './agent-progress-panel.tsx'
 import { issueLabel } from './filters.ts'
@@ -452,6 +452,7 @@ function TaskBody({ board, task, slug, repoId }: { board: BoardData; task: TaskD
   const group = board.groups.find((g) => g.id === task.group)
   const progress = progressForTask(dir, task, readAgentProgress())
   const badge = progress ? progressBadge(progress) : null
+  const workspaceId = task.workspace?.id ?? null
   return (
     <Stack gap="md">
       <Row gap="xs" align="center" wrap>
@@ -546,15 +547,28 @@ function TaskBody({ board, task, slug, repoId }: { board: BoardData; task: TaskD
         <Text size="sm" weight="semibold">
           Workspace
         </Text>
-        {task.workspace ? (
-          <KeyValue
-            items={[
-              { label: 'Branch', value: task.workspace.branch, code: true },
-              { label: 'Path', value: task.workspace.path, code: true },
-              { label: 'Agent', value: task.workspace.actor },
-              { label: 'State', value: task.workspace.state }
-            ]}
-          />
+        {workspaceId !== null && task.workspace ? (
+          <Stack gap="xs">
+            <KeyValue
+              items={[
+                { label: 'Branch', value: task.workspace.branch, code: true },
+                { label: 'Path', value: task.workspace.path, code: true },
+                { label: 'Agent', value: task.workspace.actor },
+                { label: 'State', value: task.workspace.state }
+              ]}
+            />
+            <Row gap="xs">
+              <Button
+                size="xs"
+                variant="outline"
+                icon="file-text"
+                tooltip={`Open the Logs tab filtered to workspace ${workspaceId} (dispatch log --workspace ${workspaceId})`}
+                onPress={() => showLog(dir, { workspace: workspaceId })}
+              >
+                Show workspace log
+              </Button>
+            </Row>
+          </Stack>
         ) : (
           <Text size="xs" muted>
             No active workspace.
@@ -562,7 +576,7 @@ function TaskBody({ board, task, slug, repoId }: { board: BoardData; task: TaskD
         )}
       </Stack>
 
-      <History task={task} />
+      <History dir={dir} task={task} />
       <Manage board={board} task={task} />
     </Stack>
   )
@@ -735,11 +749,16 @@ function Dependencies({ board, task }: { board: BoardData; task: TaskDetail }) {
   )
 }
 
-function History({ task }: { task: TaskDetail }) {
+function History({ dir, task }: { dir: string; task: TaskDetail }) {
   const newest = [...task.history].reverse().slice(0, HISTORY_SHOWN)
   return (
     <Collapsible title={`History (${task.historyTotal})`} defaultOpen>
       <Stack gap="xs">
+        <Row gap="xs">
+          <Button size="xs" variant="outline" icon="file-text" tooltip={`Open the Logs tab filtered to task ${task.id} (dispatch log --task ${task.id})`} onPress={() => showLog(dir, { task: task.id })}>
+            Show log
+          </Button>
+        </Row>
         {newest.map((h, i) => (
           <Row key={`${i}:${h.action}:${h.at ?? ''}`} gap="xs" align="center" wrap>
             <Text size="xs">{`${h.actor || 'someone'} ${h.action.replace(/_/g, ' ')}${h.note ? `: ${h.note}` : ''}`}</Text>

@@ -6,13 +6,14 @@
 import { atom, on, plugin, read, set, storage, type PanelContext } from 'orca'
 import { requestError } from './actions.ts'
 import { onAgentProgress, onAgentProgressStorageChange } from './agent-progress-panel.tsx'
-import { clearOutcomeTimers, isActing, screenOf, setActionHooks, syncDetail } from './inspector.tsx'
+import { clearOutcomeTimers, isActing, openScreen, screenOf, setActionHooks, syncDetail } from './inspector.tsx'
+import { abortLogs, filterLogTo, loadLogs, syncLogs } from './logs-panel.tsx'
 import type { BoardData, BoardView } from './protocol.ts'
 import { loadHarnesses, onRunProgress } from './run-panel.tsx'
 import { checkSetup } from './setup-panel.tsx'
 import { abortWorkspaces, loadWorkspaces, syncWorkspaces } from './workspaces-panel.tsx'
 
-export type BoardTab = 'tasks' | 'workspaces'
+export type BoardTab = 'tasks' | 'workspaces' | 'logs'
 export type BoundView = Extract<BoardView, { state: 'bound' }>
 
 /**
@@ -25,7 +26,7 @@ export type BoardSource = (opts: { reuse: boolean; signal: AbortSignal }) => Pro
 /** The worker's last answer; null while the first one is on its way. */
 export const view = atom<BoardView | null>(null)
 export const loading = atom(false)
-/** Active top-level tab on a bound board (`tasks` or `workspaces`). */
+/** Active top-level tab on a bound board (`tasks`, `workspaces` or `logs`). */
 export const boardTab = atom<BoardTab>('boardTab', 'tasks', { persist: 'plugin' })
 
 /** How often a visible surface re-arms the worker's watch and compares stamps (ADR 0006). */
@@ -58,10 +59,30 @@ export function isWorkspacesTab(): boolean {
   return read(boardTab) === 'workspaces'
 }
 
+export function isLogsTab(): boolean {
+  return read(boardTab) === 'logs'
+}
+
+/** The tab `value` names, or Tasks for anything else. */
+export function tabOf(value: unknown): BoardTab {
+  return value === 'workspaces' || value === 'logs' ? value : 'tasks'
+}
+
 export function selectTab(v: BoundView, value: string): void {
-  const next: BoardTab = value === 'workspaces' ? 'workspaces' : 'tasks'
+  const next = tabOf(value)
   set(boardTab, next)
   if (next === 'workspaces') void loadWorkspaces(v.board.dir, v.repo.id, v.board.stamp)
+  if (next === 'logs') void loadLogs(v.board.dir, v.board.stamp)
+}
+
+/** The inspector's Show log: back to the board, on the Logs tab, filtered to one task or workspace. */
+function showLog(dir: string, filter: { task: string } | { workspace: string }): void {
+  const v = read(view)
+  if (v?.state !== 'bound' || v.board.dir !== dir) return
+  filterLogTo(dir, filter)
+  set(boardTab, 'logs')
+  // Closing the screen syncs the shown tab, which reads the log with the new filter.
+  openScreen(dir, null)
 }
 
 /**
@@ -96,6 +117,7 @@ export async function refresh({ reuse = false, retried = false, forceSetup = fal
     if (answer.state === 'bound') {
       syncDetail(answer.board)
       if (isWorkspacesTab() && !screenOf(answer.board.dir)) syncWorkspaces(answer.board, answer.repo.id, { force: !reuse })
+      if (isLogsTab() && !screenOf(answer.board.dir)) syncLogs(answer.board, { force: !reuse })
       // Like Setup: the worker answers from its cache unless Refresh forces a new listing.
       void loadHarnesses(answer.repo.id, { always: !reuse, force: forceSetup })
     }
@@ -126,6 +148,7 @@ export function applyBoard(board: BoardData | null): void {
     set(view, { ...v, board })
     syncDetail(board)
     if (isWorkspacesTab()) syncWorkspaces(board, v.repo.id)
+    if (isLogsTab()) syncLogs(board)
   }
   const heard = heardDuring
   heardDuring = null
@@ -217,7 +240,9 @@ export function connectBoard(ctx: Pick<PanelContext, 'subscriptions' | 'visible'
     screenClosed: (dir) => {
       const v = read(view)
       if (v?.state === 'bound' && v.board.dir === dir && isWorkspacesTab()) syncWorkspaces(v.board, v.repo.id)
-    }
+      if (v?.state === 'bound' && v.board.dir === dir && isLogsTab()) syncLogs(v.board)
+    },
+    showLog
   })
   const timer = setInterval(() => {
     if (read(ctx.visible)) void checkStamp()
@@ -227,6 +252,7 @@ export function connectBoard(ctx: Pick<PanelContext, 'subscriptions' | 'visible'
       dispose: () => {
         clearInterval(timer)
         abortWorkspaces()
+        abortLogs()
       }
     },
     { dispose: clearOutcomeTimers }
