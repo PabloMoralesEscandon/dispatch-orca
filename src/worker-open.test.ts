@@ -1,14 +1,16 @@
-// `board.open`, `board.openEditor` and the `open-board` command (ADR 0012, MV-02, MV-03):
-// reading the board a board file names, creating `<dir>/board.dispatch` when missing and opening
-// it in Orca's main-area custom editor from the panel or the command palette.
+// `board.open`, `board.openEditor` and the `open-board` command (ADR 0012, MV-02, MV-03, MV-07):
+// reading the board a board file names, writing `board.dispatch` into the focused workspace when
+// missing (kept out of Git through info/exclude) and opening it in Orca's main-area custom editor
+// from the panel or the command palette.
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import * as main from './worker.ts'
 import { BOARD_EDITOR_ID, LAUNCHER_FILENAME, OPEN_BOARD_COMMAND_ID, parseLauncher } from './launcher.ts'
 import type { BoardOpenEditorAnswer, BoardView, WorkspaceContext } from './protocol.ts'
+import { runProcess } from './run.ts'
 import { orcaAnswerWith, repoRow, sandbox, worktreeRow, writeBoard, type Sandbox } from './test-stubs.ts'
 
 const REPO_ID = '88c0852c-e7da-487b-a48d-214731e97176'
@@ -159,98 +161,244 @@ const ctx = (displayName: string, branch = displayName): WorkspaceContext => ({
   terminals: []
 })
 
-const openEditor = async (worker: { request(name: string, input: unknown): Promise<unknown> }, dir: string) =>
-  (await worker.request('board.openEditor', { dir })) as BoardOpenEditorAnswer
+const openEditor = async (
+  worker: { request(name: string, input: unknown): Promise<unknown> },
+  dir: string,
+  context: WorkspaceContext | null = ctx('issue-1')
+) => (await worker.request('board.openEditor', { dir, context })) as BoardOpenEditorAnswer
 
-test('board.openEditor creates board.dispatch when missing, opens it in the editor, and preserves an existing file', async () => {
-  const box = await sandbox()
-  const repo = await world(box)
+const git = async (cwd: string, ...args: string[]) => {
+  const run = await runProcess('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { cwd, timeoutMs: 15_000 })
+  assert.equal(run.kind === 'exit' && run.code, 0, `git ${args.join(' ')} in ${cwd}`)
+  return run.kind === 'exit' ? run.stdout.trim() : ''
+}
+
+/**
+ * A real Git repo with one commit and a linked worktree `issue-1` (whose `.git` is a file), as
+ * Orca lists them, and a board for the repo outside it.
+ */
+async function gitWorld(box: Sandbox) {
+  const repo = await box.dir('work', 'Dispatch', 'Dispatch')
+  await git(repo, 'init', '-q')
+  await writeFile(path.join(repo, 'README.md'), 'repo\n')
+  await git(repo, 'add', 'README.md')
+  await git(repo, 'commit', '-q', '-m', 'init')
+  await box.dir('workspaces', 'Dispatch')
+  const wt = path.join(box.root, 'workspaces', 'Dispatch', 'issue-1')
+  await git(repo, 'worktree', 'add', '-q', '-b', 'issue-1', wt)
   const board = path.join(box.root, 'boards', 'dispatch')
   await writeBoard(board, repo)
-  const dispatchBefore = await readFile(path.join(board, 'dispatch.json'), 'utf8')
+  await box.orcaAnswers({
+    repos: [repoRow(REPO_ID, repo, SLUG)],
+    worktrees: [worktreeRow(REPO_ID, repo, 'main', 'main', true), worktreeRow(REPO_ID, wt, 'issue-1', 'issue-1')]
+  })
   await orcaAnswerWith(box, 'plugin_list', okOrca({ plugins: [pluginRow('local.dispatch-orca')] }))
   await orcaAnswerWith(box, 'plugin_open', okOrca({ pluginKey: 'local.dispatch-orca', kind: 'editor', editorId: BOARD_EDITOR_ID }))
+  const exclude = path.join(repo, '.git', 'info', 'exclude')
+  return { repo, wt, board, exclude }
+}
+
+const excludeLines = async (file: string) => {
+  try {
+    return (await readFile(file, 'utf8')).split('\n').filter((l) => l !== '' && !l.startsWith('#'))
+  } catch {
+    return []
+  }
+}
+
+test('board.openEditor writes board.dispatch into the focused worktree, excludes it in the common git dir, and opens it there', async () => {
+  const box = await sandbox()
+  const { repo, wt, board, exclude } = await gitWorld(box)
+  const dispatchBefore = await readFile(path.join(board, 'dispatch.json'), 'utf8')
   const { worker } = await boot(box, `${SLUG} = ${board}`)
 
-  // First press creates board.dispatch (trailing slash normalized) and opens it.
+  // First press writes board.dispatch at the worktree root (trailing slash normalized) and opens it.
   const first = await openEditor(worker, `${board}/`)
-  const launcherFile = path.join(board, LAUNCHER_FILENAME)
+  const launcherFile = path.join(wt, LAUNCHER_FILENAME)
   assert.deepEqual(first, { ok: true, file: launcherFile, created: true })
-  const raw = await readFile(launcherFile, 'utf8')
-  const parsed = parseLauncher(raw)
+  const parsed = parseLauncher(await readFile(launcherFile, 'utf8'))
   assert.deepEqual(parsed, { ok: true, dir: board, rest: {} })
+  assert.ok(!existsSync(path.join(board, LAUNCHER_FILENAME)), 'nothing is written in the board directory')
   assert.equal(await readFile(path.join(board, 'dispatch.json'), 'utf8'), dispatchBefore, 'never touches dispatch.json')
   assert.deepEqual(await box.orcaCalls(), [
+    'worktree list --json',
     'plugin list --json',
     `plugin open local.dispatch-orca --editor ${launcherFile} --json`
   ])
 
-  // Round-trip: the generated launcher file opens cleanly via board.open.
-  assert.equal(parsed.ok, true)
+  // Excluded once in the repo's common git dir, so every worktree ignores it; .gitignore untouched.
+  assert.deepEqual(await excludeLines(exclude), [LAUNCHER_FILENAME])
+  assert.ok(!existsSync(path.join(repo, '.gitignore')) && !existsSync(path.join(wt, '.gitignore')), 'never writes .gitignore')
+  assert.equal(await git(wt, 'status', '--porcelain'), '', 'the worktree stays clean')
+  await writeFile(path.join(repo, LAUNCHER_FILENAME), '{}\n')
+  assert.equal(await git(repo, 'status', '--porcelain'), '', 'the main worktree ignores it too')
+
+  // Round-trip: the generated board file opens cleanly via board.open.
   if (parsed.ok) {
     const opened = await open(worker, parsed.dir)
-    assert.equal(opened.state, 'bound')
-    if (opened.state === 'bound') assert.equal(opened.board.dir, board)
+    assert.equal(opened.state === 'bound' && opened.board.dir, board)
   }
 
-  // Second press leaves an existing board.dispatch untouched and reuses the cached plugin key.
+  // Second press keeps an existing board.dispatch as it is, still opens it, and adds no second exclude line.
   const custom = `{\n  "board": "${board}",\n  "note": "keep-me"\n}\n`
   await writeFile(launcherFile, custom)
   const callsBefore = (await box.orcaCalls()).length
   const second = await openEditor(worker, board)
   assert.deepEqual(second, { ok: true, file: launcherFile, created: false })
-  assert.equal(await readFile(launcherFile, 'utf8'), custom, 'existing launcher file is not overwritten')
+  assert.equal(await readFile(launcherFile, 'utf8'), custom, 'existing board file is not overwritten')
+  assert.deepEqual(await excludeLines(exclude), [LAUNCHER_FILENAME], 'already excluded: not added again')
   assert.deepEqual((await box.orcaCalls()).slice(callsBefore), [
+    'worktree list --json',
     `plugin open local.dispatch-orca --editor ${launcherFile} --json`
   ])
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
 })
 
-test('board.openEditor refuses missing directories, directories without dispatch.json, invalid paths and directory collisions', async () => {
+test('board.openEditor skips the exclude when Git already ignores board.dispatch, and keeps an exclude file without a trailing newline intact', async () => {
+  const box = await sandbox()
+  const { repo, wt, board, exclude } = await gitWorld(box)
+  const { worker } = await boot(box)
+
+  // Ignored by a .gitignore the repo already has: info/exclude is left alone.
+  await writeFile(path.join(wt, '.gitignore'), '*.dispatch\n')
+  const before = await readFile(exclude, 'utf8')
+  const ignored = await openEditor(worker, board)
+  assert.deepEqual(ignored, { ok: true, file: path.join(wt, LAUNCHER_FILENAME), created: true })
+  assert.equal(await readFile(exclude, 'utf8'), before, 'already ignored: exclude untouched')
+  assert.equal(await readFile(path.join(wt, '.gitignore'), 'utf8'), '*.dispatch\n', '.gitignore untouched')
+
+  // Already listed (anchored) in info/exclude: not added again.
+  await rm(path.join(wt, '.gitignore'))
+  await rm(path.join(wt, LAUNCHER_FILENAME))
+  await writeFile(exclude, `${before}/${LAUNCHER_FILENAME}`)
+  await openEditor(worker, board)
+  assert.equal(await readFile(exclude, 'utf8'), `${before}/${LAUNCHER_FILENAME}`)
+
+  // A last line with no newline gets one before the new entry.
+  await rm(path.join(wt, LAUNCHER_FILENAME))
+  await writeFile(exclude, 'build')
+  await openEditor(worker, board)
+  assert.equal(await readFile(exclude, 'utf8'), `build\n${LAUNCHER_FILENAME}\n`)
+  assert.equal(await git(repo, 'status', '--porcelain'), '')
+  await worker.deactivate()
+})
+
+test('board.openEditor writes into a folder workspace, excluding it only when the folder is in a Git repo', async () => {
   const box = await sandbox()
   const repo = await world(box)
+  const board = path.join(box.root, 'boards', 'dispatch')
+  await writeBoard(board, repo)
+  const plain = await box.dir('folders', 'notes')
+  const gitFolder = await box.dir('folders', 'site')
+  await git(gitFolder, 'init', '-q')
+  await orcaAnswerWith(box, 'plugin_list', okOrca({ plugins: [pluginRow('local.dispatch-orca')] }))
+  await orcaAnswerWith(box, 'plugin_open', okOrca({ pluginKey: 'local.dispatch-orca', kind: 'editor' }))
+  const host = mockHost({
+    settings: { boards: '', dispatchPath: box.dispatch, orcaPath: box.orca },
+    results: {
+      'workspace.list': {
+        workspaces: [
+          { id: 'folder:notes', kind: 'folder', name: 'notes', path: plain, branch: null, hostId: 'local' },
+          { id: 'folder:site', kind: 'folder', name: 'site', path: gitFolder, branch: null, hostId: null }
+        ],
+        truncated: false
+      }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+
+  const notes = await openEditor(worker, board, { displayName: 'notes', branch: '', terminals: [] })
+  assert.deepEqual(notes, { ok: true, file: path.join(plain, LAUNCHER_FILENAME), created: true })
+  assert.deepEqual(parseLauncher(await readFile(path.join(plain, LAUNCHER_FILENAME), 'utf8')), { ok: true, dir: board, rest: {} })
+  assert.ok(!existsSync(path.join(plain, '.git')), 'a plain folder gets no git dir')
+
+  const site = await openEditor(worker, board, { displayName: 'site', branch: '', terminals: [] })
+  assert.deepEqual(site, { ok: true, file: path.join(gitFolder, LAUNCHER_FILENAME), created: true })
+  assert.deepEqual(await excludeLines(path.join(gitFolder, '.git', 'info', 'exclude')), [LAUNCHER_FILENAME])
+  assert.equal(await git(gitFolder, 'status', '--porcelain'), '')
+  assert.ok(!existsSync(path.join(board, LAUNCHER_FILENAME)))
+  assert.deepEqual(worker.refusals, [])
+  await worker.deactivate()
+})
+
+test('board.openEditor says so, creating nothing, when no workspace is focused or it is not local', async () => {
+  const box = await sandbox()
+  const { repo, wt, board } = await gitWorld(box)
+  const remoteWt = path.join(box.root, 'remote', 'issue-2')
+  await box.orcaAnswers({
+    repos: [repoRow(REPO_ID, repo, SLUG)],
+    worktrees: [
+      worktreeRow(REPO_ID, wt, 'issue-1', 'issue-1'),
+      { ...worktreeRow(REPO_ID, remoteWt, 'issue-2', 'issue-2'), hostId: 'ssh:devbox' },
+      worktreeRow(REPO_ID, path.join(box.root, 'gone', 'issue-3'), 'issue-3', 'issue-3')
+    ]
+  })
+  const host = mockHost({
+    settings: { boards: '', dispatchPath: box.dispatch, orcaPath: box.orca },
+    results: {
+      'workspace.readContext': null,
+      'workspace.list': {
+        workspaces: [{ id: 'folder:remote', kind: 'folder', name: 'remote-folder', path: box.root, branch: null, hostId: 'ssh:devbox' }],
+        truncated: false
+      }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const code = (a: BoardOpenEditorAnswer) => (a.ok ? 'ok' : a.error.code)
+
+  const none = await openEditor(worker, board, null)
+  assert.equal(code(none), 'no_workspace')
+  assert.match(!none.ok ? none.error.message : '', /No workspace is focused/)
+  assert.equal(code(await openEditor(worker, board, ctx('issue-2'))), 'not_local', 'remote worktree')
+  assert.equal(code(await openEditor(worker, board, ctx('issue-3'))), 'not_local', 'worktree missing on this machine')
+  assert.equal(code(await openEditor(worker, board, { displayName: 'remote-folder', branch: '', terminals: [] })), 'not_local')
+  assert.equal(code(await openEditor(worker, board, ctx('elsewhere'))), 'no_workspace', 'unknown workspace')
+  assert.ok(!existsSync(path.join(wt, LAUNCHER_FILENAME)) && !existsSync(path.join(board, LAUNCHER_FILENAME)))
+  assert.ok(
+    !(await box.orcaCalls()).some((c) => c.startsWith('plugin ')),
+    'never asks Orca to open a file, so it never adds a folder project'
+  )
+  await worker.deactivate()
+})
+
+test('board.openEditor refuses missing directories, directories without dispatch.json, invalid paths and directory collisions', async () => {
+  const box = await sandbox()
+  const { repo, wt } = await gitWorld(box)
   const { worker } = await boot(box)
 
   const missing = path.join(box.root, 'no-such-board')
   const missRes = await openEditor(worker, missing)
-  assert.equal(missRes.ok, false)
-  if (!missRes.ok) assert.equal(missRes.error.code, 'missing_dir')
+  assert.equal(!missRes.ok && missRes.error.code, 'missing_dir')
   assert.ok(!existsSync(missing), 'missing directory is never created')
 
   const empty = await box.dir('empty-dir')
   const noBoard = await openEditor(worker, empty)
-  assert.equal(noBoard.ok, false)
-  if (!noBoard.ok) assert.equal(noBoard.error.code, 'no_board')
-  assert.ok(!existsSync(path.join(empty, LAUNCHER_FILENAME)), 'no launcher file created without dispatch.json')
+  assert.equal(!noBoard.ok && noBoard.error.code, 'no_board')
+  assert.ok(!existsSync(path.join(wt, LAUNCHER_FILENAME)), 'no board file without dispatch.json')
 
   for (const bad of ['relative/path', '', '   ']) {
     const res = await openEditor(worker, bad)
-    assert.equal(res.ok, false)
-    if (!res.ok) assert.equal(res.error.code, 'invalid_dir')
+    assert.equal(!res.ok && res.error.code, 'invalid_dir')
   }
   const missingInput = (await worker.request('board.openEditor', undefined as never)) as BoardOpenEditorAnswer
-  assert.equal(missingInput.ok, false)
-  if (!missingInput.ok) assert.equal(missingInput.error.code, 'invalid_dir')
+  assert.equal(!missingInput.ok && missingInput.error.code, 'invalid_dir')
 
-  // Existing directory named board.dispatch cannot be opened as a file.
+  // An existing directory named board.dispatch in the workspace cannot be opened as a file.
   const collision = path.join(box.root, 'boards', 'collision')
   await writeBoard(collision, repo)
-  await mkdir(path.join(collision, LAUNCHER_FILENAME))
+  await mkdir(path.join(wt, LAUNCHER_FILENAME))
   const colRes = await openEditor(worker, collision)
-  assert.equal(colRes.ok, false)
-  if (!colRes.ok) assert.equal(colRes.error.code, 'launcher_failed')
+  assert.equal(!colRes.ok && colRes.error.code, 'launcher_failed')
 
-  assert.deepEqual(await box.orcaCalls(), [], 'orca CLI is never run on invalid board directories')
+  assert.ok(!(await box.orcaCalls()).some((c) => c.startsWith('plugin ')), 'orca never opens anything for a refused board')
   await worker.deactivate()
 })
 
 test('board.openEditor retries a stale cached plugin key and reports missing editor plugin or orca failures', async () => {
   const box = await sandbox()
-  const repo = await world(box)
-  const board = path.join(box.root, 'boards', 'dispatch')
-  await writeBoard(board, repo)
-  const launcherFile = path.join(board, LAUNCHER_FILENAME)
+  const { wt, board } = await gitWorld(box)
+  const launcherFile = path.join(wt, LAUNCHER_FILENAME)
   await orcaAnswerWith(
     box,
     'plugin_list',
@@ -263,14 +411,12 @@ test('board.openEditor retries a stale cached plugin key and reports missing edi
   )
   await orcaAnswerWith(box, 'plugin_open', okOrca({ pluginKey: 'local.dispatch-orca', kind: 'editor' }))
   const { worker } = await boot(box)
+  const pluginCalls = async () => (await box.orcaCalls()).filter((c) => c.startsWith('plugin '))
 
   // Picks local.dispatch-orca (has board editor), skipping the running copy without customEditors.
   const first = await openEditor(worker, board)
   assert.deepEqual(first, { ok: true, file: launcherFile, created: true })
-  assert.deepEqual(await box.orcaCalls(), [
-    'plugin list --json',
-    `plugin open local.dispatch-orca --editor ${launcherFile} --json`
-  ])
+  assert.deepEqual(await pluginCalls(), ['plugin list --json', `plugin open local.dispatch-orca --editor ${launcherFile} --json`])
 
   // Cached key goes stale -> re-lists and retries with the new key.
   await orcaAnswerWith(
@@ -280,12 +426,9 @@ test('board.openEditor retries a stale cached plugin key and reports missing edi
   )
   await orcaAnswerWith(box, 'plugin_open', failOrca('plugin_not_found', 'Plugin local.dispatch-orca not found'))
   const staleRes = await openEditor(worker, board)
-  assert.equal(staleRes.ok, false)
-  if (!staleRes.ok) {
-    assert.equal(staleRes.error.code, 'orca_failed')
-    assert.equal(staleRes.error.detail, 'plugin_not_found')
-  }
-  assert.deepEqual((await box.orcaCalls()).slice(2), [
+  assert.equal(!staleRes.ok && staleRes.error.code, 'orca_failed')
+  assert.equal(!staleRes.ok && staleRes.error.detail, 'plugin_not_found')
+  assert.deepEqual((await pluginCalls()).slice(2), [
     `plugin open local.dispatch-orca --editor ${launcherFile} --json`,
     'plugin list --json',
     `plugin open PabloMoralesEscandon.dispatch-orca --editor ${launcherFile} --json`
@@ -294,35 +437,21 @@ test('board.openEditor retries a stale cached plugin key and reports missing edi
   // No plugin with the board editor -> plugin_not_found.
   await orcaAnswerWith(box, 'plugin_list', okOrca({ plugins: [pluginRow('local.dispatch-orca', 'running', [])] }))
   const missingPlugin = await openEditor(worker, board)
-  assert.equal(missingPlugin.ok, false)
-  if (!missingPlugin.ok) assert.equal(missingPlugin.error.code, 'plugin_not_found')
+  assert.equal(!missingPlugin.ok && missingPlugin.error.code, 'plugin_not_found')
 
   // Headless server refusal surfaces clearly.
   await orcaAnswerWith(box, 'plugin_list', okOrca({ plugins: [pluginRow('local.dispatch-orca')] }))
   await orcaAnswerWith(box, 'plugin_open', failOrca('renderer_unavailable', 'Desktop window is not available.'))
   const headless = await openEditor(worker, board)
-  assert.equal(headless.ok, false)
-  if (!headless.ok) {
-    assert.equal(headless.error.code, 'orca_failed')
-    assert.equal(headless.error.detail, 'renderer_unavailable')
-    assert.match(headless.error.message, /Desktop window/)
-  }
+  assert.equal(!headless.ok && headless.error.code, 'orca_failed')
+  assert.equal(!headless.ok && headless.error.detail, 'renderer_unavailable')
+  assert.match(!headless.ok ? headless.error.message : '', /Desktop window/)
   await worker.deactivate()
 })
 
-test('palette command open-board creates board.dispatch when missing and opens the focused workspace board', async () => {
+test('palette command open-board writes board.dispatch into the focused worktree and opens it there', async () => {
   const box = await sandbox()
-  const repo = await box.dir('work', 'Dispatch', 'Dispatch')
-  const wt = await box.dir('workspaces', 'Dispatch', 'issue-1')
-  const board = path.join(box.root, 'boards', 'dispatch')
-  await writeBoard(board, repo)
-  await box.orcaAnswers({
-    repos: [repoRow(REPO_ID, repo, SLUG)],
-    worktrees: [worktreeRow(REPO_ID, repo, 'main', 'main', true), worktreeRow(REPO_ID, wt, 'issue-1', 'issue-1')]
-  })
-  await orcaAnswerWith(box, 'plugin_list', okOrca({ plugins: [pluginRow('local.dispatch-orca')] }))
-  await orcaAnswerWith(box, 'plugin_open', okOrca({ pluginKey: 'local.dispatch-orca', kind: 'editor' }))
-
+  const { wt, board } = await gitWorld(box)
   const host = mockHost({
     settings: { boards: `${SLUG} = ${board}`, dispatchPath: box.dispatch, orcaPath: box.orca },
     results: { 'workspace.readContext': ctx('issue-1') }
@@ -332,12 +461,12 @@ test('palette command open-board creates board.dispatch when missing and opens t
   // Works right after startup from workspace.readContext without an explicit workspace.changed emit.
   const res = await worker.command(OPEN_BOARD_COMMAND_ID)
   assert.equal(res, undefined)
-  const launcherFile = path.join(board, LAUNCHER_FILENAME)
-  assert.ok(existsSync(launcherFile), 'palette command created board.dispatch')
+  const launcherFile = path.join(wt, LAUNCHER_FILENAME)
   assert.deepEqual(parseLauncher(await readFile(launcherFile, 'utf8')), { ok: true, dir: board, rest: {} })
+  assert.ok(!existsSync(path.join(board, LAUNCHER_FILENAME)), 'nothing is written in the board directory')
   assert.ok(
     (await box.orcaCalls()).includes(`plugin open local.dispatch-orca --editor ${launcherFile} --json`),
-    'opened the launcher file in the board editor'
+    'opened the workspace board file in the board editor'
   )
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
@@ -360,6 +489,8 @@ test('palette command open-board works on auto-detected parent boards and board 
   const box = await sandbox()
   const repoA = await box.dir('work', 'Alpha', 'Alpha')
   const repoB = await box.dir('work', 'Beta', 'Beta')
+  const wtA = await box.dir('workspaces', 'Alpha', 'alpha-wt')
+  const wtB = await box.dir('workspaces', 'Beta', 'beta-wt')
   const parentBoard = path.dirname(repoA)
   await writeBoard(parentBoard, repoA)
   const folderBoard = path.join(box.root, 'boards', 'standalone')
@@ -367,8 +498,8 @@ test('palette command open-board works on auto-detected parent boards and board 
   await box.orcaAnswers({
     repos: [repoRow(REPO_ID, repoA, SLUG), repoRow('beta-id', repoB, 'owner/Beta')],
     worktrees: [
-      worktreeRow(REPO_ID, repoA, 'alpha-wt', 'alpha-wt', false),
-      worktreeRow('beta-id', repoB, 'beta-wt', 'beta-wt', false),
+      worktreeRow(REPO_ID, wtA, 'alpha-wt', 'alpha-wt', false),
+      worktreeRow('beta-id', wtB, 'beta-wt', 'beta-wt', false),
       worktreeRow(REPO_ID, repoA, 'main', 'main', true),
       worktreeRow('beta-id', repoB, 'main', 'main', true)
     ]
@@ -395,22 +526,23 @@ test('palette command open-board works on auto-detected parent boards and board 
   await worker.emit('workspace.changed', { context: null })
   await assert.rejects(() => worker.command(OPEN_BOARD_COMMAND_ID), /No workspace is focused/)
 
-  // Auto-detected parent board opens and creates its board.dispatch.
+  // Auto-detected parent board opens, its board file written in the focused worktree (not a Git repo here).
   await worker.emit('workspace.changed', { context: ctx('alpha-wt') })
   await worker.command(OPEN_BOARD_COMMAND_ID)
-  assert.ok(existsSync(path.join(parentBoard, LAUNCHER_FILENAME)))
+  assert.deepEqual(parseLauncher(await readFile(path.join(wtA, LAUNCHER_FILENAME), 'utf8')), { ok: true, dir: parentBoard, rest: {} })
+  assert.ok(!existsSync(path.join(parentBoard, LAUNCHER_FILENAME)))
 
   // A parent board belonging to a different repo (repoA, not repoB) is ignored and repoB stays unbound.
   await writeBoard(path.dirname(repoB), repoA)
   await worker.emit('workspace.changed', { context: ctx('beta-wt') })
   await assert.rejects(() => worker.command(OPEN_BOARD_COMMAND_ID), /No Dispatch board is bound for owner\/Beta/)
-  assert.ok(!existsSync(path.join(path.dirname(repoB), LAUNCHER_FILENAME)), 'never creates launcher for another repo board')
+  assert.ok(!existsSync(path.join(wtB, LAUNCHER_FILENAME)), 'never creates a board file for another repo board')
 
   // Ambiguous worktree rejects with guidance to open a terminal.
   await worker.emit('workspace.changed', { context: ctx('main') })
   await assert.rejects(() => worker.command(OPEN_BOARD_COMMAND_ID), /matching worktrees/)
 
-  // Folder workspace holding dispatch.json (e.g. opened earlier by Open board) re-opens its board.dispatch.
+  // Folder workspace holding dispatch.json (Orca added it for an earlier Open board) re-opens its board.dispatch.
   await worker.emit('workspace.changed', { context: { displayName: 'standalone', branch: '', terminals: [] } })
   await worker.command(OPEN_BOARD_COMMAND_ID)
   const folderLauncher = path.join(folderBoard, LAUNCHER_FILENAME)
@@ -444,6 +576,6 @@ test('palette command open-board works on auto-detected parent boards and board 
     () => boundUninit.command(OPEN_BOARD_COMMAND_ID),
     new RegExp(`Boards binds owner/Beta to ${uninitDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}, but it has no dispatch\\.json yet`)
   )
-  assert.ok(!existsSync(path.join(uninitDir, LAUNCHER_FILENAME)), 'no launcher created when dispatch.json is missing')
+  assert.ok(!existsSync(path.join(wtB, LAUNCHER_FILENAME)), 'no board file created when dispatch.json is missing')
   await boundUninit.deactivate()
 })

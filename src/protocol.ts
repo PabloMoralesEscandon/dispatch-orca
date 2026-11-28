@@ -580,7 +580,10 @@ export type LogAnswer = { ok: true; data: LogData } | { ok: false; error: ViewEr
 /** `workspaces.open { workspaceId }`: Orca showed the workspace (`workspace.open`), or why it could not. */
 export type WorkspaceOpenAnswer = { ok: true } | { ok: false; error: ViewError }
 
-/** `board.openEditor { dir }`: creates `<dir>/board.dispatch` when missing and opens it in the main area (MV-03). */
+/**
+ * `board.openEditor { dir, context }`: writes `board.dispatch` naming `dir` into the focused
+ * workspace when missing and opens it in the main area (MV-03, MV-07).
+ */
 export type BoardOpenEditorAnswer =
   | { ok: true; file: string; created: boolean }
   | { ok: false; error: ViewError }
@@ -672,10 +675,13 @@ declare module 'orca' {
      */
     'board.open': { input: { dir: string }; output: BoardView }
     /**
-     * Creates `<dir>/board.dispatch` when missing (never overwriting an existing file and never
-     * touching `dispatch.json`) and opens it in Orca's main area (`orca plugin open --editor`).
+     * Writes `board.dispatch` naming the board in `dir` into the focused workspace's root (`context`,
+     * else the worker's focus) when missing, adds it to the repo's `info/exclude`, and opens it in
+     * Orca's main area (`orca plugin open --editor`), so the editor opens in that workspace (MV-07).
+     * Never overwrites an existing file, never touches `dispatch.json`, and refuses when no local
+     * workspace is focused.
      */
-    'board.openEditor': { input: { dir: string }; output: BoardOpenEditorAnswer }
+    'board.openEditor': { input: { dir: string; context?: WorkspaceContext | null }; output: BoardOpenEditorAnswer }
     /** Runs `dispatch init <repo path>` in `dir`, binds it in Boards and answers the new view. */
     'board.create': { input: { repoId: string; dir: string }; output: BoardView }
     /** Runs one action on the board in `dir` and answers its result and the fresh board. */

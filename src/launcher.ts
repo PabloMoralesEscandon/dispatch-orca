@@ -12,7 +12,7 @@
 
 /** The extension Orca opens in the board editor (`contributes.customEditors`). */
 export const LAUNCHER_EXTENSION = '.dispatch'
-/** Default board file name created inside the board directory by Open board (MV-03). */
+/** Board file name Open board writes into the focused workspace's root (MV-03, MV-07). */
 export const LAUNCHER_FILENAME = `board${LAUNCHER_EXTENSION}`
 /** Manifest custom editor id (`contributes.customEditors`) and palette command id (`contributes.commands`). */
 export const BOARD_EDITOR_ID = 'board'
@@ -73,6 +73,10 @@ export function openBoardErrorTitle(code: string): string {
       return 'No board in this directory'
     case 'invalid_dir':
       return 'Invalid board directory'
+    case 'no_workspace':
+      return 'No workspace to open the board in'
+    case 'not_local':
+      return 'Not a local workspace'
     case 'launcher_failed':
       return `Could not create ${LAUNCHER_FILENAME}`
     case 'orca_not_found':

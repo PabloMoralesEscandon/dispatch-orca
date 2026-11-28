@@ -4,8 +4,9 @@
 // dispatch.json and tells the panel when it changes (ADR 0006). It also keeps the status bar item
 // (`contributes.statusBarItems`) current with the focused board's ready and review counts, and
 // handles its click command (`open-panel`) by opening the Dispatch panel. `board.openEditor` and
-// the `open-board` palette command create `<dir>/board.dispatch` when missing and open it in the
-// main-area board editor (MV-03, ADR 0012). The panel's actions run
+// the `open-board` palette command write `board.dispatch` into the focused workspace when missing
+// (kept out of Git through info/exclude) and open it in the main-area board editor (MV-03, MV-07,
+// ADR 0012). The panel's actions run
 // one `dispatch … --json` mutation each, as actor `user` (ADR 0008). "Run with agent" gives a ready
 // task an Orca worktree and a launched agent (src/run-task.ts, ADR 0010). `agent.status.changed` and
 // `workspace.removed` are matched to launched runs by worktree path with repeats dropped, as
@@ -20,7 +21,7 @@
 // list (AG-09). `board.log` reads `dispatch log --json` with the Logs tab's filters (LG-01).
 // Orca transpiles this file on load.
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
-import { mkdir, realpath, stat, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { actionArgs } from './actions.ts'
 import { flagNotice, SEND_BACK_TIMEOUT_MS, SEND_BACK_WAIT_S, sendBackError, sendBackRun, sendBackText, statusNotice, type AttentionNotice } from './agent-attention.ts'
@@ -860,11 +861,75 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   /**
-   * Ensures `<dir>/board.dispatch` exists without overwriting an existing file and without
-   * touching `dispatch.json` (MV-03, ADR 0012).
+   * The focused workspace's local root, where Open board writes its board file so Orca opens the
+   * editor in place instead of adding a folder project for the board directory (MV-07): a Git
+   * worktree's root, or a folder workspace's folder. Uses `given` (the panel's context) when it is
+   * one, else the worker's own focus. Never creates anything.
+   */
+  async function focusedWorkspaceRoot(
+    given: unknown,
+    bin: string,
+    signal?: AbortSignal
+  ): Promise<{ ok: true; root: string } | { ok: false; error: ViewError }> {
+    let ctx: WorkspaceContext | null | undefined = isContext(given) ? given : focusedContext
+    if (ctx === undefined && orca.host.has('workspace.readContext')) {
+      try {
+        ctx = await orca.host.call('workspace.readContext', undefined, signal ? { signal } : undefined)
+      } catch {
+        ctx = null
+      }
+    }
+    if (!ctx)
+      return {
+        ok: false,
+        error: { code: 'no_workspace', message: 'No workspace is focused. Focus a local workspace to open its Dispatch board there.' }
+      }
+    const notLocal = (where: string): { ok: false; error: ViewError } => ({
+      ok: false,
+      error: {
+        code: 'not_local',
+        message: `"${ctx!.displayName}" is not a local workspace (${where}). Open board writes ${LAUNCHER_FILENAME} in the focused workspace, so focus a local one.`
+      }
+    })
+    const listed = await runOrca<{ worktrees?: WorktreeRow[] }>(['worktree', 'list'], { bin, signal })
+    if (!listed.ok) return { ok: false, error: fromOrca(listed.error) }
+    const rows = listed.value?.worktrees ?? []
+    const match = await matchWorkspace(ctx, rows, async () => {
+      const out = await runOrca<{ terminals?: TerminalRow[] }>(['terminal', 'list'], { bin, signal })
+      return out.ok ? (out.value?.terminals ?? []) : null
+    })
+    if (match.kind === 'found') {
+      const row = rows.find((w) => w.path === match.worktreePath)
+      if (!isLocalHost(row?.hostId)) return notLocal(`it is on ${String(row?.hostId)}`)
+      if (!path.isAbsolute(match.worktreePath) || !(await dirExists(match.worktreePath)))
+        return notLocal(`${match.worktreePath} is not a directory here`)
+      return { ok: true, root: match.worktreePath }
+    }
+    const folder = await focusedFolder(ctx, signal)
+    if (folder) {
+      if (!isLocalHost(folder.hostId)) return notLocal(`it is on ${String(folder.hostId)}`)
+      if (!path.isAbsolute(folder.path) || !(await dirExists(folder.path))) return notLocal(`${folder.path} is not a directory here`)
+      return { ok: true, root: folder.path }
+    }
+    return {
+      ok: false,
+      error: {
+        code: 'no_workspace',
+        message:
+          match.kind === 'ambiguous'
+            ? `Could not tell which worktree "${ctx.displayName}" is (${match.candidates.length} match). Open a terminal in this workspace and try again.`
+            : `"${ctx.displayName}" is not a worktree or folder workspace Orca lists.`
+      }
+    }
+  }
+
+  /**
+   * Writes `<root>/board.dispatch` naming `dir` when missing, never overwriting an existing file
+   * and never touching `dispatch.json`, after keeping it out of Git (`excludeBoardFile`).
    */
   async function ensureLauncherFile(
-    dir: string
+    dir: string,
+    root: string
   ): Promise<{ ok: true; file: string; created: boolean } | { ok: false; error: ViewError }> {
     if (!(await dirExists(dir)))
       return { ok: false, error: { code: 'missing_dir', message: `${dir} does not exist or is not a directory.` } }
@@ -876,7 +941,9 @@ export default function activate(orca: OrcaWorkerApi): void {
           message: `${dir} holds no dispatch.json. Create the board from the Dispatch panel, or run dispatch init there.`
         }
       }
-    const file = path.join(dir, LAUNCHER_FILENAME)
+    const file = path.join(root, LAUNCHER_FILENAME)
+    const excluded = await excludeBoardFile(root)
+    orca.log(`open-board: ${excluded}`)
     try {
       await writeFile(file, formatLauncher(dir), { flag: 'wx', encoding: 'utf8' })
       return { ok: true, file, created: true }
@@ -899,23 +966,29 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   /**
-   * Creates `<dir>/board.dispatch` when missing and opens it in Orca's main-area board editor
-   * (`orca plugin open <key> --editor <file>`, MV-03).
+   * Writes `board.dispatch` for the board in `dir` into the focused workspace (MV-07) when missing
+   * and opens it in Orca's main-area board editor (`orca plugin open <key> --editor <file>`, MV-03).
    */
-  async function openBoardInMain(rawDir: unknown, signal?: AbortSignal): Promise<BoardOpenEditorAnswer> {
+  async function openBoardInMain(rawDir: unknown, context: unknown, signal?: AbortSignal): Promise<BoardOpenEditorAnswer> {
     const raw = typeof rawDir === 'string' ? expandHome(rawDir.trim()) : ''
     if (!raw || !path.isAbsolute(raw))
       return { ok: false, error: { code: 'invalid_dir', message: `Not a board directory: ${String(rawDir)}` } }
     if (signal?.aborted) return { ok: false, error: { code: 'cancelled', message: 'Cancelled.' } }
     const dir = path.resolve(raw)
-    const ensured = await ensureLauncherFile(dir)
+    const cfg = await config()
+    const bin = resolveOrcaBin(cfg.orcaPath)
+    const root = await focusedWorkspaceRoot(context, bin, signal)
+    if (!root.ok) {
+      orca.log(`open-board: ${root.error.message}`)
+      return root
+    }
+    if (signal?.aborted) return { ok: false, error: { code: 'cancelled', message: 'Cancelled.' } }
+    const ensured = await ensureLauncherFile(dir, root.root)
     if (!ensured.ok) {
       orca.log(`open-board: ${ensured.error.message}`)
       return ensured
     }
     if (signal?.aborted) return { ok: false, error: { code: 'cancelled', message: 'Cancelled.' } }
-    const cfg = await config()
-    const bin = resolveOrcaBin(cfg.orcaPath)
     const opened = await runPluginOpen(bin, ['--editor', ensured.file], {
       editorId: BOARD_EDITOR_ID,
       label: 'open-board',
@@ -926,23 +999,15 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ok: true, file: ensured.file, created: ensured.created }
   }
 
-  /**
-   * When the focused workspace is a local folder workspace (not a Git worktree) that holds
-   * `dispatch.json` — for example the board folder Orca opened for `board.dispatch` — returns its path.
-   */
-  async function folderBoardDir(ctx: WorkspaceContext, signal?: AbortSignal): Promise<string | null> {
+  /** The focused workspace's row in `workspace.list` when it is a folder workspace (any host), or null. */
+  async function focusedFolder(
+    ctx: WorkspaceContext,
+    signal?: AbortSignal
+  ): Promise<{ path: string; hostId: unknown } | null> {
     if (!orca.host.has('workspace.list')) return null
     try {
       const listed = await orca.host.call('workspace.list', undefined, signal ? { signal } : undefined)
-      const folders = (listed?.workspaces ?? []).filter((w) => {
-        const hostId = (w as { hostId?: unknown }).hostId
-        return (
-          w.kind === 'folder' &&
-          (hostId === undefined || hostId === null || hostId === 'local') &&
-          typeof w.path === 'string' &&
-          w.path !== ''
-        )
-      })
+      const folders = (listed?.workspaces ?? []).filter((w) => w.kind === 'folder' && typeof w.path === 'string' && w.path !== '')
       const rawId = (ctx as { workspaceId?: unknown }).workspaceId
       const ctxId = typeof rawId === 'string' && rawId !== '' ? rawId : null
       let match = ctxId ? folders.find((w) => w.id === ctxId) : undefined
@@ -950,11 +1015,20 @@ export default function activate(orca: OrcaWorkerApi): void {
         const byName = folders.filter((w) => w.name === ctx.displayName)
         if (byName.length === 1) match = byName[0]
       }
-      if (match && (await exists(path.join(match.path, 'dispatch.json')))) return match.path
+      return match ? { path: match.path, hostId: (match as { hostId?: unknown }).hostId } : null
     } catch {
-      // Fall through to the normal no-repo error.
+      return null
     }
-    return null
+  }
+
+  /**
+   * When the focused workspace is a local folder workspace (not a Git worktree) that holds
+   * `dispatch.json` — for example the board folder an earlier Open board made Orca add — returns its path.
+   */
+  async function folderBoardDir(ctx: WorkspaceContext, signal?: AbortSignal): Promise<string | null> {
+    const folder = await focusedFolder(ctx, signal)
+    if (!folder || !isLocalHost(folder.hostId)) return null
+    return (await exists(path.join(folder.path, 'dispatch.json'))) ? folder.path : null
   }
 
   /**
@@ -1042,7 +1116,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
       dir = resolvedBoard.dir
     }
-    const opened = await openBoardInMain(dir, signal)
+    const opened = await openBoardInMain(dir, ctx, signal)
     if (!opened.ok) throw new Error(opened.error.message)
   }
 
@@ -2071,7 +2145,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return json(view)
   })
   orca.panels.handle('board.open', async ({ dir }, { signal }) => json(await openBoard(dir, signal)))
-  orca.panels.handle('board.openEditor', async (input, { signal }) => json(await openBoardInMain(input?.dir, signal)))
+  orca.panels.handle('board.openEditor', async (input, { signal }) => json(await openBoardInMain(input?.dir, input?.context, signal)))
   orca.panels.handle('board.create', async ({ repoId, dir }, { signal }) => json(await create(repoId, dir, signal)))
   orca.panels.handle('board.watch', async ({ dir }) => json(await watchBoard(dir)))
   orca.panels.handle('board.act', async ({ dir, action }, { signal }) => json(await act(dir, action, signal)))
@@ -2190,6 +2264,48 @@ function unrefTimer(timer: unknown): void {
 }
 
 /** Same workspace and terminals as an earlier `board.current`. */
+/** A `WorkspaceContext` as the panel sends it (`workspace.changed`); anything else is ignored. */
+function isContext(v: unknown): v is WorkspaceContext {
+  const c = v as Partial<WorkspaceContext> | null
+  return typeof c === 'object' && c !== null && typeof c.displayName === 'string' && typeof c.branch === 'string' && Array.isArray(c.terminals)
+}
+
+/** Orca marks local workspaces `hostId: 'local'`; project-group folders carry none. */
+function isLocalHost(hostId: unknown): boolean {
+  return hostId === undefined || hostId === null || hostId === 'local'
+}
+
+/**
+ * Keeps the board file out of Git (MV-07): adds `board.dispatch` to `info/exclude` in the repo's
+ * common git dir (`git rev-parse --git-common-dir`), so every worktree of the repo ignores it.
+ * Never edits .gitignore. Skips a folder that is no Git repo and a name Git already ignores.
+ * Never throws: answers what it did, for the log.
+ */
+async function excludeBoardFile(root: string): Promise<string> {
+  const git = (args: string[]) => runProcess('git', args, { cwd: root, timeoutMs: GIT_STATUS_TIMEOUT_MS })
+  const common = await git(['rev-parse', '--git-common-dir'])
+  if (common.kind !== 'exit' || common.code !== 0 || common.stdout.trim() === '')
+    return `${root} is not in a Git repo; nothing to exclude`
+  const ignored = await git(['check-ignore', '-q', '--no-index', '--', LAUNCHER_FILENAME])
+  if (ignored.kind === 'exit' && ignored.code === 0) return `${LAUNCHER_FILENAME} is already ignored in ${root}`
+  const exclude = path.join(path.resolve(root, common.stdout.trim()), 'info', 'exclude')
+  try {
+    let before = ''
+    try {
+      before = await readFile(exclude, 'utf8')
+    } catch (e) {
+      if ((e as { code?: unknown })?.code !== 'ENOENT') throw e
+    }
+    if (before.split(/\r?\n/).some((line) => line.trim() === LAUNCHER_FILENAME || line.trim() === `/${LAUNCHER_FILENAME}`))
+      return `${LAUNCHER_FILENAME} is already in ${exclude}`
+    await mkdir(path.dirname(exclude), { recursive: true })
+    await appendFile(exclude, `${before === '' || before.endsWith('\n') ? '' : '\n'}${LAUNCHER_FILENAME}\n`, 'utf8')
+    return `added ${LAUNCHER_FILENAME} to ${exclude}`
+  } catch (e) {
+    return `could not add ${LAUNCHER_FILENAME} to ${exclude}: ${(e as Error).message}`
+  }
+}
+
 function contextKey(context: WorkspaceContext): string {
   return JSON.stringify([context.displayName, context.branch, context.terminals.map((t) => t.id).sort()])
 }

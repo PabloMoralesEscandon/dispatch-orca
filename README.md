@@ -64,7 +64,8 @@ With that access, the plugin only:
   verified-clean local worktrees whose tasks are done, and
   `orca plugin list` and `orca plugin open` when you click the status bar item (or run "Open
   Dispatch panel") to show the panel, or press **Open board** (or run "Open Dispatch board") to
-  create `<board dir>/board.dispatch` when missing and open it in the main-area editor;
+  write `board.dispatch` into the focused workspace when missing and open it in the main-area
+  editor;
 - when you press Run with agent: `orca worktree create --agent`, which starts the agent you chose
   as the first tab of a new worktree, where it works with that agent's own access, and `orca
   terminal send` to type its brief once the task is started. To undo a failed run, `orca terminal
@@ -248,8 +249,17 @@ commands, so an action in either surface shows in the other. It never writes `di
 only file it writes is the `.dispatch` file, and only its `board` key, when the file names no
 directory or one that cannot be opened. A board whose repo no Boards line binds to that directory
 still opens, marked **Not bound**. Press **Open board** in the sidebar panel's header, or run
-**Open Dispatch board** from the command palette, to create `<board dir>/board.dispatch` when
-missing (existing files are left untouched) and open it in the main area.
+**Open Dispatch board** from the command palette, to open the board in the main area of the
+workspace you are in. Orca opens an editor in the workspace that holds its file, so Open board
+writes `board.dispatch` (naming the board directory) at the root of the focused workspace: the
+worktree root, or the folder of a folder workspace. An existing `board.dispatch` is left as it is
+and opened; `dispatch.json` is never touched. To keep the file out of Git, Open board adds
+`board.dispatch` to `info/exclude` in the repo's common git dir (`git rev-parse
+--git-common-dir`), so every worktree of the repo ignores it; it never edits `.gitignore`, and
+skips this when Git already ignores the name. With no workspace focused, or a remote one, Open
+board says so and writes nothing. (Before this, Open board wrote `<board dir>/board.dispatch`,
+which made Orca add the board directory as a folder project; that project and that file are left
+in place and still open, so remove them by hand if you no longer want them.)
 
 Settings (Orca → Settings → Dispatch Orca):
 

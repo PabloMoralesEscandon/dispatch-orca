@@ -316,6 +316,7 @@ test('a dispatch error is explained, with the command that failed', async () => 
 
 test('Open board button sends board.openEditor, disables while in flight, and shows dismissible errors', async () => {
   const opened: string[] = []
+  const focused: (string | undefined)[] = []
   let finishOpen: (() => void) | null = null
   let markStarted: (() => void) | null = null
   const reqStarted = new Promise<void>((resolve) => {
@@ -328,8 +329,9 @@ test('Open board button sends board.openEditor, disables while in flight, and sh
         context?.displayName === 'issue-1'
           ? bound(DISPATCH, MIXED, 'Dispatch')
           : bound(HERALD, recordedBoard(LIST_DONE, STATUS_DONE, '/Users/me/orca/herald'), 'Herald'),
-      'board.openEditor': ({ dir }) => {
+      'board.openEditor': ({ dir, context }) => {
         opened.push(dir)
+        focused.push(context?.displayName)
         if (mode === 'pending') {
           return new Promise((resolve) => {
             finishOpen = () => resolve({ ok: true, file: `${dir}/board.dispatch`, created: true })
@@ -368,6 +370,7 @@ test('Open board button sends board.openEditor, disables while in flight, and sh
   finishOpen!()
   await pressing
   assert.deepEqual(opened, ['/Users/me/boards/dispatch'])
+  assert.deepEqual(focused, ['issue-1'], 'sends the focused workspace, where the worker writes board.dispatch')
   assert.equal(view.find({ type: 'Button', text: 'Open board' })?.disabled, false)
 
   // Worker error shows an inline danger callout that dismisses cleanly.
