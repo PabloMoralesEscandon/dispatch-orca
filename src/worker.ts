@@ -924,8 +924,9 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   /**
-   * Writes `<root>/board.dispatch` naming the board in `dir` (checked by `boardDirError`) when missing, never overwriting an existing file
-   * and never touching `dispatch.json`, after keeping it out of Git (`excludeBoardFile`).
+   * Writes `<root>/board.dispatch` naming the board in `dir` (checked by `boardDirError`) when
+   * missing, never overwriting an existing file and never touching `dispatch.json`, after keeping it
+   * out of Git (`excludeBoardFile`).
    */
   async function ensureLauncherFile(
     dir: string,
@@ -2259,7 +2260,6 @@ function unrefTimer(timer: unknown): void {
     (timer as { unref(): void }).unref()
 }
 
-/** Same workspace and terminals as an earlier `board.current`. */
 /** Why `dir` cannot be opened as a board (missing, or no dispatch.json), or null when it can. */
 async function boardDirError(dir: string): Promise<ViewError | null> {
   if (!(await dirExists(dir))) return { code: 'missing_dir', message: `${dir} does not exist or is not a directory.` }
@@ -2313,6 +2313,7 @@ async function excludeBoardFile(root: string): Promise<string> {
   }
 }
 
+/** Same workspace and terminals as an earlier `board.current`. */
 function contextKey(context: WorkspaceContext): string {
   return JSON.stringify([context.displayName, context.branch, context.terminals.map((t) => t.id).sort()])
 }
