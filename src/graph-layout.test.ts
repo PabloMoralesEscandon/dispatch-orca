@@ -356,3 +356,132 @@ test('large 60-task (50+) board lays out with no overlapping cards, valid SVG pa
   const orderedCrossings = countCrossings(orderedCols, layout.edges)
   assert.ok(orderedCrossings < naiveCrossings, `expected crossing reduction (${orderedCrossings} < ${naiveCrossings})`)
 })
+
+test('visibleIds leaves tasks and their lines out, keeps tiers from the whole board and drops emptied tiers', () => {
+  const board: GraphBoard = {
+    groups: [group('MV')],
+    tasks: [
+      task('MV-01', { state: 'done' }),
+      task('MV-02', { state: 'done', dependsOn: ['MV-01'] }),
+      task('MV-03', { state: 'ready', dependsOn: ['MV-02'] }),
+      task('MV-04', { state: 'ready' }),
+      task('MV-05', { state: 'blocked', dependsOn: ['MV-03', 'MV-01'] })
+    ]
+  }
+  const full = buildGraphLayout(board)
+  assert.equal(full.hiddenCount, 0)
+  assert.deepEqual(
+    full.columns.map((c) => [c.tier, c.nodes.map((n) => n.id)]),
+    [
+      [1, ['MV-01', 'MV-04']],
+      [2, ['MV-02']],
+      [3, ['MV-03']],
+      [4, ['MV-05']]
+    ]
+  )
+
+  // Hide the done tasks, as the not-done state filter does.
+  const visibleIds = new Set(['MV-03', 'MV-04', 'MV-05'])
+  const hidden = buildGraphLayout(board, { visibleIds })
+  assert.equal(hidden.hiddenCount, 2)
+  assert.deepEqual(
+    hidden.columns.map((c) => ({ label: c.label, tier: c.tier, ids: c.nodes.map((n) => n.id) })),
+    [
+      { label: 'Tier 1', tier: 1, ids: ['MV-04'] },
+      { label: 'Tier 3', tier: 3, ids: ['MV-03'] },
+      { label: 'Tier 4', tier: 4, ids: ['MV-05'] }
+    ],
+    'tiers keep their numbers when their done dependencies are hidden; the emptied Tier 2 is dropped'
+  )
+  assert.equal(hidden.tierCount, 3)
+  for (const n of hidden.nodes) assert.equal(n.tier, full.nodeById.get(n.id)!.tier, `${n.id} keeps its tier`)
+  assert.deepEqual([...hidden.nodeById.keys()].sort(), ['MV-03', 'MV-04', 'MV-05'])
+  assert.deepEqual(
+    hidden.edges.map((e) => e.key),
+    ['MV-03->MV-05'],
+    'dependency lines touching a hidden task go with it'
+  )
+  assert.deepEqual(hidden.dependenciesOf.get('MV-05'), ['MV-03'])
+  assert.deepEqual(hidden.dependenciesOf.get('MV-03'), [])
+  assert.equal(computeHighlight(hidden, 'MV-01'), null, 'a hidden task cannot be highlighted')
+
+  // Columns are packed left to right with no gap where Tier 2 was.
+  assert.deepEqual(
+    hidden.columns.map((c) => c.x),
+    [0, 1, 2].map((i) => GRAPH_GEOMETRY.padX + i * (GRAPH_GEOMETRY.nodeWidth + GRAPH_GEOMETRY.colGap))
+  )
+  assert.ok(hidden.width < full.width)
+
+  // Every task visible gives the same layout as no option at all.
+  const all = buildGraphLayout(board, { visibleIds: new Set(board.tasks.map((t) => t.id)) })
+  assert.deepEqual(
+    all.nodes.map((n) => [n.id, n.x, n.y]),
+    full.nodes.map((n) => [n.id, n.x, n.y])
+  )
+  assert.deepEqual(
+    all.edges.map((e) => [e.key, e.path]),
+    full.edges.map((e) => [e.key, e.path])
+  )
+
+  // Nothing visible: an empty layout, cycle warnings and unknown dependencies still reported.
+  const none = buildGraphLayout(board, { visibleIds: new Set() })
+  assert.equal(none.nodes.length, 0)
+  assert.equal(none.edges.length, 0)
+  assert.equal(none.width, 0)
+  assert.equal(none.hiddenCount, 5)
+})
+
+test('visibleIds keeps the Cycle lane only for visible cycle tasks, and the board-wide warnings', () => {
+  const board: GraphBoard = {
+    groups: [group('DE')],
+    tasks: [
+      task('DE-01', { dependsOn: ['GHOST-1'] }),
+      task('DE-02', { state: 'done', dependsOn: ['DE-03'] }),
+      task('DE-03', { state: 'done', dependsOn: ['DE-02'] }),
+      task('DE-04', { dependsOn: ['DE-01'] })
+    ]
+  }
+  const hidden = buildGraphLayout(board, { visibleIds: new Set(['DE-01', 'DE-04']) })
+  assert.equal(hidden.hasCycles, false, 'no Cycle lane when every cycle task is hidden')
+  assert.deepEqual(hidden.cycles, [['DE-02', 'DE-03']], 'the cycle warning still covers the whole board')
+  assert.deepEqual(hidden.unknown, [{ id: 'DE-01', dep: 'GHOST-1' }])
+  assert.deepEqual(hidden.columns.map((c) => c.label), ['Tier 1', 'Tier 2'])
+
+  const one = buildGraphLayout(board, { visibleIds: new Set(['DE-02', 'DE-04']) })
+  assert.equal(one.hasCycles, true)
+  assert.deepEqual(one.columns.map((c) => [c.label, c.nodes.map((n) => n.id)]), [
+    ['Tier 2', ['DE-04']],
+    ['Cycle', ['DE-02']]
+  ])
+  assert.equal(one.edges.length, 0, 'DE-02 -> DE-03 and DE-01 -> DE-04 both lose an end')
+})
+
+test('large 60-task board with done tasks hidden keeps tiers, packs columns and draws only visible lines', () => {
+  const board = makeLargeBoard()
+  const full = buildGraphLayout(board)
+  const visibleIds = new Set(board.tasks.filter((t) => t.state !== 'done').map((t) => t.id))
+  const layout = buildGraphLayout(board, { visibleIds })
+  assert.equal(layout.nodes.length, visibleIds.size)
+  assert.equal(layout.hiddenCount, 60 - visibleIds.size)
+  assert.ok(layout.hiddenCount > 0)
+  for (const n of layout.nodes) assert.equal(n.tier, full.nodeById.get(n.id)!.tier, `${n.id} keeps its tier`)
+  for (const e of layout.edges) assert.ok(visibleIds.has(e.from) && visibleIds.has(e.to), `${e.key} joins visible tasks`)
+  const wantEdges = full.edges.filter((e) => visibleIds.has(e.from) && visibleIds.has(e.to)).map((e) => e.key).sort()
+  assert.deepEqual(layout.edges.map((e) => e.key).sort(), wantEdges)
+
+  // Rows are packed from the top in every column, and no two cards overlap.
+  for (const c of layout.columns) {
+    assert.ok(c.nodes.length > 0)
+    c.nodes.forEach((n, row) => assert.equal(n.row, row))
+  }
+  for (let i = 0; i < layout.nodes.length; i++) {
+    const a = layout.nodes[i]
+    assert.ok(a.x + a.width <= layout.width && a.y + a.height <= layout.height)
+    for (let j = i + 1; j < layout.nodes.length; j++) {
+      const b = layout.nodes[j]
+      const overlap = a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
+      assert.equal(overlap, false, `${a.id} and ${b.id} must not overlap`)
+    }
+  }
+  assert.ok(layout.height < full.height, 'the layout is drawn again, shorter without the hidden tasks')
+})

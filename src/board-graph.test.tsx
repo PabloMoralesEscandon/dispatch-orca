@@ -60,10 +60,12 @@ async function mountMainBoard(
   } = {}
 ) {
   let latest: GraphSnapshot | null = null
+  let latestHide: boolean | null = null
   let leftGraph = 0
   let currentBoard = board
 
-  const renderGraph = ({ board: b, matchedIds, onSelectTask }: GraphViewProps) => {
+  const renderGraph = ({ board: b, matchedIds, hideUnmatched, onSelectTask }: GraphViewProps) => {
+    latestHide = hideUnmatched
     const taskIds = b.tasks.map((t) => t.id)
     const matched = taskIds.filter((id) => matchedIds.has(id))
     const dimmed = taskIds.filter((id) => !matchedIds.has(id))
@@ -110,6 +112,9 @@ async function mountMainBoard(
     },
     get leftGraph() {
       return leftGraph
+    },
+    get hideUnmatched() {
+      return latestHide
     },
     setBoard(next: BoardData) {
       currentBoard = next
@@ -407,4 +412,49 @@ test('empty board and large boards (> MAX_ROWS) work cleanly in Graph view', asy
   assert.equal(largeCtx.latest?.taskIds.length, total, 'graph receives every task without MAX_ROWS truncation')
   assert.equal(largeCtx.latest?.matchedIds.length, tasks.filter((t) => t.state !== 'done').length)
   assert.equal(largeCtx.latest?.dimmedIds.length, tasks.filter((t) => t.state === 'done').length)
+})
+
+test('Hide filtered-out tasks is a switch kept per board, and the 0-match notice still offers Clear filters', async () => {
+  const ctx = await mountMainBoard(MIXED, { persisted: { tasksView: 'graph' } })
+  const hideSwitch = () => view!.find({ type: 'Switch', label: 'Hide filtered-out tasks' })
+  assert.ok(hideSwitch(), 'the graph offers the switch')
+  assert.equal(hideSwitch()?.props.checked, false, 'off by default')
+  assert.equal(ctx.hideUnmatched, false)
+  assert.deepEqual(ctx.latest?.dimmedIds, ['DE-03'])
+
+  await view!.toggle({ type: 'Switch', label: 'Hide filtered-out tasks' })
+  assert.equal(hideSwitch()?.props.checked, true)
+  assert.equal(ctx.hideUnmatched, true)
+  assert.deepEqual(view!.persisted.plugin.graphHideFiltered, { [MIXED.dir]: true })
+  // The graph still receives the whole board and the matched set, to lay it out without the rest.
+  assert.equal(ctx.latest?.taskIds.length, 6)
+  assert.deepEqual(ctx.latest?.matchedIds, ['DE-01', 'DE-02', 'DE-04', 'DO-01', 'DO-02'])
+
+  // 0 matches with the switch on: the notice says the tasks are hidden and offers Clear filters.
+  await view!.type({ label: 'Search tasks' }, 'zzz', { replace: true })
+  assert.ok(shows('No tasks match these filters and search; all tasks are hidden from the graph.'))
+  await view!.press({ type: 'Button', text: 'Clear filters' })
+  assert.deepEqual(ctx.latest?.matchedIds, ['DE-01', 'DE-02', 'DE-04', 'DO-01', 'DO-02'])
+  assert.equal(ctx.hideUnmatched, true, 'Clear filters leaves the switch as it was')
+
+  // List view has no switch; back on Graph it is still on.
+  await view!.press({ type: 'Button', text: 'List' })
+  assert.equal(hideSwitch() ?? null, null)
+  await view!.press({ type: 'Button', text: 'Graph' })
+  assert.equal(hideSwitch()?.props.checked, true)
+  await unmountView()
+
+  // Kept per board: another board's directory starts off; the persisted one starts on.
+  const other = { ...MIXED, dir: '/Users/me/boards/other' }
+  const otherCtx = await mountMainBoard(other, { persisted: { tasksView: 'graph', graphHideFiltered: { [MIXED.dir]: true } } })
+  assert.equal(hideSwitch()?.props.checked, false)
+  assert.equal(otherCtx.hideUnmatched, false)
+  await unmountView()
+  const sameCtx = await mountMainBoard(MIXED, { persisted: { tasksView: 'graph', graphHideFiltered: { [MIXED.dir]: true } } })
+  assert.equal(sameCtx.hideUnmatched, true)
+
+  // Turning it off again goes back to dimming.
+  await view!.toggle({ type: 'Switch', label: 'Hide filtered-out tasks' })
+  assert.equal(sameCtx.hideUnmatched, false)
+  assert.deepEqual(view!.persisted.plugin.graphHideFiltered, { [MIXED.dir]: false })
 })

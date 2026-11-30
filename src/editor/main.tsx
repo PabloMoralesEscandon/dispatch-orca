@@ -139,8 +139,8 @@ function Body() {
     return (
       <Board
         v={v}
-        renderGraph={({ board, matchedIds, onSelectTask }) => (
-          <TierGraph board={board} matchedIds={matchedIds} onSelectTask={onSelectTask} />
+        renderGraph={({ board, matchedIds, hideUnmatched, onSelectTask }) => (
+          <TierGraph board={board} matchedIds={matchedIds} hideUnmatched={hideUnmatched} onSelectTask={onSelectTask} />
         )}
         onLeaveGraph={resetGraphInteraction}
       />

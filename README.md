@@ -235,7 +235,9 @@ board, filters, inspector, actions, Workspaces and Logs tabs and Setup as the si
 switch in the Tasks tab (the sidebar stays a list). The Graph view lays tasks out in tier columns
 left to right with SVG dependency lines, state colours, cycle and unknown-dependency warnings, and
 hover/focus highlighting; clicking any node opens the same task inspector as the list, and filters
-and search dim non-matching tasks instead of hiding them so tiers stay stable.
+and search dim non-matching tasks in place. The **Hide filtered-out tasks** switch, kept per board,
+leaves them out instead (by default the done ones): the graph is laid out again without them and
+their dependency lines, while every task keeps the tier it has on the full board.
 The file only names the board's workflow directory (absolute, or starting with `~`):
 
 ```json

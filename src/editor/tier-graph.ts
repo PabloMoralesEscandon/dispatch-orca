@@ -14,9 +14,15 @@ export type TierGraphProps = {
   board: Pick<BoardData, 'dir' | 'groups' | 'tasks'>
   /**
    * Tasks matching the active filters/search. When provided, tasks outside this set are dimmed
-   * rather than removed so tier columns and layout stay stable (MV-06).
+   * rather than removed so tier columns and layout stay stable (MV-06), unless `hideUnmatched` is set.
    */
   matchedIds?: ReadonlySet<string>
+  /**
+   * Leave tasks outside `matchedIds` out of the layout instead of dimming them (MV-08). The graph is
+   * laid out again without them and their dependency lines go too; tiers still come from the whole
+   * board. Ignored without `matchedIds`.
+   */
+  hideUnmatched?: boolean
   /** Selected task id, highlighted with its dependencies and dependents when nothing is hovered. */
   selectedId?: string | null
   /** Controlled hovered task id (optional; omit to use the component's own pointer hover state). */
@@ -38,15 +44,25 @@ export function resetGraphInteraction(): void {
   set(focusedTask, null)
 }
 
-/** Memoize layout by tasks/groups references so hover redraws do not recompute coordinates. */
-const layoutCache = new WeakMap<readonly TaskView[], { groups: readonly GroupView[]; layout: GraphLayout }>()
+type CachedLayouts = { groups: readonly GroupView[]; full?: GraphLayout; hidden?: { key: string; layout: GraphLayout } }
 
-function layoutFor(board: GraphBoard): GraphLayout {
-  const cached = layoutCache.get(board.tasks)
-  if (cached && cached.groups === board.groups) return cached.layout
-  const layout = buildGraphLayout(board)
-  layoutCache.set(board.tasks, { groups: board.groups, layout })
-  return layout
+/**
+ * Memoize layouts by tasks/groups references so hover redraws do not recompute coordinates: the
+ * full layout, and the last layout with tasks left out, keyed by the placed ids (the matched set is
+ * a new Set on every board render, so its contents are the key, not its identity).
+ */
+const layoutCache = new WeakMap<readonly TaskView[], CachedLayouts>()
+
+function layoutFor(board: GraphBoard, visibleIds?: ReadonlySet<string>): GraphLayout {
+  let cached = layoutCache.get(board.tasks)
+  if (!cached || cached.groups !== board.groups) {
+    cached = { groups: board.groups }
+    layoutCache.set(board.tasks, cached)
+  }
+  if (!visibleIds) return (cached.full ??= buildGraphLayout(board))
+  const key = board.tasks.map((t) => (visibleIds.has(t.id) ? '1' : '0')).join('')
+  if (cached.hidden?.key !== key) cached.hidden = { key, layout: buildGraphLayout(board, { visibleIds }) }
+  return cached.hidden.layout
 }
 
 const cls = (...names: (string | false | null | undefined)[]) => names.filter(Boolean).join(' ')
@@ -289,7 +305,7 @@ function drawNode(
   )
 }
 
-function summaryText(layout: GraphLayout, highlight: GraphHighlight | null, matchedIds?: ReadonlySet<string>): string {
+function summaryText(layout: GraphLayout, highlight: GraphHighlight | null, matchedIds?: ReadonlySet<string>, hiding = false): string {
   if (highlight) {
     return `${highlight.activeId} · ${plural(highlight.dependencies.size, 'dependency', 'dependencies')} · ${plural(highlight.dependents.size, 'dependent')}`
   }
@@ -299,7 +315,9 @@ function summaryText(layout: GraphLayout, highlight: GraphHighlight | null, matc
     plural(layout.nodes.length, 'task'),
     plural(layout.edges.length, 'dependency', 'dependencies')
   ]
-  if (matchedIds !== undefined) {
+  if (hiding) {
+    if (layout.hiddenCount > 0) parts.push(`${layout.hiddenCount} hidden`)
+  } else if (matchedIds !== undefined) {
     let matched = 0
     for (const node of layout.nodes) if (matchedIds.has(node.id)) matched++
     if (matched < layout.nodes.length) parts.push(`${matched} matching`)
@@ -309,7 +327,10 @@ function summaryText(layout: GraphLayout, highlight: GraphHighlight | null, matc
 
 /** Draws the board's tasks in tier columns with SVG dependency lines and hover highlighting. */
 export function TierGraph(props: TierGraphProps): OElement {
-  const { board, matchedIds, selectedId, hoveredId, onSelectTask, onHoverTask } = props
+  const { board, selectedId, hoveredId, onSelectTask, onHoverTask } = props
+  const hiding = props.hideUnmatched === true && props.matchedIds !== undefined
+  // Hidden tasks are not drawn, so nothing left on the graph needs dimming.
+  const matchedIds = hiding ? undefined : props.matchedIds
   if (board.tasks.length === 0) {
     return dom(
       'div',
@@ -326,7 +347,7 @@ export function TierGraph(props: TierGraphProps): OElement {
     )
   }
 
-  const layout = layoutFor(board)
+  const layout = layoutFor(board, hiding ? props.matchedIds : undefined)
   const controlledHover = hoveredId !== undefined
   const pointerHover = controlledHover ? hoveredId : (() => {
     const cur = read(hoveredTask)
@@ -356,7 +377,7 @@ export function TierGraph(props: TierGraphProps): OElement {
     [
       ...warnings,
       dom('div', { class: 'tg-bar' }, [
-        dom('span', { class: 'tg-summary' }, summaryText(layout, highlight, matchedIds)),
+        dom('span', { class: 'tg-summary' }, summaryText(layout, highlight, props.matchedIds, hiding)),
         dom(
           'span',
           { class: 'tg-hint' },
@@ -367,6 +388,9 @@ export function TierGraph(props: TierGraphProps): OElement {
               : 'Hover a task to highlight dependencies'
         )
       ]),
+      ...(hiding && layout.nodes.length === 0
+        ? [dom('p', { class: 'tg-empty' }, 'Every task is hidden by the filters. Clear them, or turn off Hide filtered-out tasks.', { key: 'tg-empty' })]
+        : []),
       dom(
         'div',
         {
