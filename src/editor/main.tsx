@@ -11,7 +11,7 @@ import { isBoardPath, type Launcher } from '../launcher.ts'
 import type { BoardView } from '../protocol.ts'
 import { SetupSection } from '../setup-panel.tsx'
 import { openLauncher, type LauncherDoc } from './launcher-doc.ts'
-import { boot } from './runtime.ts'
+import { boot, type ONode } from './runtime.ts'
 import { resetGraphInteraction, TierGraph } from './tier-graph.ts'
 
 /** The board file as last read; null until Orca sends it. */
@@ -139,7 +139,7 @@ function Body() {
     return (
       <Board
         v={v}
-        renderGraph={({ board, matchedIds, hideUnmatched, selectedId, onSelectTask, onOpenTask }) => (
+        renderGraph={({ board, matchedIds, hideUnmatched, selectedId, onSelectTask, onOpenTask, selectionActions }) => (
           <TierGraph
             board={board}
             matchedIds={matchedIds}
@@ -147,6 +147,8 @@ function Body() {
             selectedId={selectedId}
             onSelectTask={onSelectTask}
             onOpenTask={onOpenTask}
+            // In this frame `orca` is src/editor/runtime.ts, so the JSX it draws is already the runtime's nodes.
+            renderSelectionActions={(task) => selectionActions(task) as unknown as ONode}
           />
         )}
         onLeaveGraph={resetGraphInteraction}

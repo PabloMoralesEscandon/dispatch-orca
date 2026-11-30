@@ -202,6 +202,11 @@ function setResultOutcome(dir: string, scope: string, result: ActionResult, sent
   setOutcome(dir, scope, text ? { ok: true, text } : null)
 }
 
+/** Shows a short, self-clearing success note at `scope` (the graph's action bar says what its press did, MV-10). */
+export function noteOutcome(dir: string, scope: string, text: string): void {
+  setOutcome(dir, scope, { ok: true, text })
+}
+
 function setOutcome(dir: string, scope: string, outcome: Outcome | null): void {
   const k = key(dir, scope)
   cancelOutcomeTimer(k)

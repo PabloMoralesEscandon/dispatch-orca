@@ -828,6 +828,10 @@ test('a click on the background or Escape clears the selection; a click on a tas
   g.root().on.keydown(other.event)
   assert.equal(g.selectedId, 'DE-04', 'other keys leave the selection')
   assert.equal(other.prevented(), false)
+  // Escape inside the bar's actions (closing the agent picker, MV-10) keeps the selection.
+  const inBar = { key: 'Escape', target: { closest: (sel: string) => (sel === '.tg-selection-actions' ? {} : null) }, preventDefault: () => assert.fail('not prevented') } as unknown as Event
+  g.root().on.keydown(inBar)
+  assert.equal(g.selectedId, 'DE-04', 'Escape in the action bar leaves the selection')
   const esc = g.key('Escape')
   g.root().on.keydown(esc.event)
   g.redraw()

@@ -513,12 +513,20 @@ export function TierGraph(props: TierGraphProps): OElement {
       on: {
         keydown: (e: Event) => {
           if ((e as KeyboardEvent).key !== 'Escape' || selectedId == null || !onSelectTask) return
+          // Escape inside the bar's own controls (the agent picker, MV-10) is theirs, not a clear.
+          if (inActions(e.target)) return
           e.preventDefault()
           clearSelection()
         }
       }
     }
   )
+}
+
+/** Whether a key event came from inside the selection bar's actions (MV-10). */
+function inActions(target: EventTarget | null): boolean {
+  const el = target as { closest?: (selector: string) => unknown } | null
+  return typeof el?.closest === 'function' && el.closest('.tg-selection-actions') !== null
 }
 
 /** Whether a click landed on a task node (or inside one) rather than on the graph's background. */
