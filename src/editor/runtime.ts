@@ -350,6 +350,7 @@ const ICONS: Record<string, string> = {
   branch: '⑂',
   file: '🗎',
   'file-text': '🗎',
+  code: '‹›',
   folder: '🗀',
   agent: '◉',
   bot: '◉',
