@@ -135,6 +135,17 @@ test('open files share one render budget: past it, a file says how much it shows
   assert.deepEqual(view?.errors, [])
 })
 
+test('the diff screen persisted from an earlier run loads on its own; Refresh reads it again', async () => {
+  let answer = ok('empty')
+  const { asked } = await open({ ...DE02, commitRefs: [] }, () => answer, { kind: 'diff', id: 'DE-02' })
+  assert.equal(asked.length, 1)
+  answer = ok('workspace')
+  await view?.press({ text: 'Refresh' })
+  assert.equal(asked.length, 2)
+  assert.ok(view?.find({ type: 'Collapsible', label: 'notes.md' }), 'the workspace changed without a new board stamp')
+  assert.deepEqual(view?.errors, [])
+})
+
 test('an empty workspace diff says there are no changes', async () => {
   await open({ ...DE02, commitRefs: [] }, () => ok('empty'), { kind: 'diff', id: 'DE-02' })
   assert.ok(view?.find({ type: 'EmptyState', label: 'No changes' }))

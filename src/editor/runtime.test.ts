@@ -5,8 +5,10 @@ import { assert, test } from 'orca/testing'
 import {
   atom,
   Badge,
+  Box,
   Button,
   Callout,
+  Code,
   Collapsible,
   derived,
   dom,
@@ -94,6 +96,15 @@ test('layout and text components draw as classed elements; function components a
   assert.equal(badge.attrs.class, 'o-badge tone-success')
   assert.equal(row.attrs.class, 'o-row gap-sm align-center justify-between wrap')
   assert.equal(textOf(tree), 'a1b done 3')
+})
+
+test('a diff line run (BP-05): a tone-tinted Box around a Code block keeps its lines in a pre', () => {
+  const box = one(render(() => h(Box, { background: 'success' }, h(Code, { block: true }, '+TWO\n+four'))))
+  assert.equal(box.attrs.class, 'o-box dir-col gap-none bg-success')
+  const pre = box.children[0] as VNode
+  assert.equal(pre.tag, 'pre')
+  assert.equal(pre.attrs.class, 'o-code block')
+  assert.deepEqual((pre.children[0] as VNode).children, ['+TWO\n+four'])
 })
 
 test('a Button presses through onPress and is disabled as a DOM property', async () => {
