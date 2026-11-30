@@ -357,7 +357,10 @@ export function TierGraph(props: TierGraphProps): OElement {
     const cur = read(focusedTask)
     return cur && cur.dir === board.dir ? cur.id : null
   })()
-  const activeId = pointerHover ?? focusHover ?? selectedId ?? null
+  // A hovered or focused task can be hidden by a filter without its node seeing mouseleave or blur;
+  // only ids on this layout count, so a hidden one neither shadows the selection nor comes back lit.
+  const onLayout = (id: string | null | undefined) => (id && layout.nodeById.has(id) ? id : null)
+  const activeId = onLayout(pointerHover) ?? onLayout(focusHover) ?? onLayout(selectedId)
   const highlight = computeHighlight(layout, activeId)
 
   // Partition edges so highlighted lines always paint on top of normal/muted lines in SVG.

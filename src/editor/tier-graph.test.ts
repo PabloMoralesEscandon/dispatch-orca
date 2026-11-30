@@ -676,3 +676,27 @@ test('large 55-task board hides the done tier and patches into the DOM, reusing 
   assert.equal(back.length, 55)
   assert.equal(back.filter((e) => hasDomClass(e, 'is-filtered-out')).length, 11)
 })
+
+test('a hovered or focused task that gets hidden does not shadow the selection or come back highlighted', () => {
+  const b = board([
+    task('DE-01', { state: 'done' }),
+    task('DE-02', { state: 'ready', dependsOn: ['DE-01'] }),
+    task('DE-03', { state: 'ready', dependsOn: ['DE-02'] })
+  ])
+  const all = new Set(['DE-01', 'DE-02', 'DE-03'])
+  const notDone = new Set(['DE-02', 'DE-03'])
+  const activeOf = (tree: VChild[]) => findAll(tree, (n) => hasClass(n, 'is-active')).map((n) => n.attrs['data-task-id'])
+
+  // Hover and focus DE-01, then a filter hides it: no mouseleave or blur reaches its removed node.
+  const de01 = findAll(drawGraph({ board: b, matchedIds: all, hideUnmatched: true }), (n) => n.attrs['data-task-id'] === 'DE-01')[0]
+  de01.on.mouseenter(fakeEvent())
+  de01.on.focus(fakeEvent())
+  const hidden = drawGraph({ board: b, matchedIds: notDone, hideUnmatched: true, selectedId: 'DE-03' })
+  assert.deepEqual(activeOf(hidden), ['DE-03'], 'the selection is highlighted, not the hidden hover')
+  assert.deepEqual(findAll(hidden, (n) => hasClass(n, 'tg-node') && hasClass(n, 'is-dependency')).map((n) => n.attrs['data-task-id']), ['DE-02'])
+
+  // A selected task that is hidden highlights nothing.
+  const none = drawGraph({ board: b, matchedIds: new Set(['DE-03']), hideUnmatched: true, selectedId: 'DE-02' })
+  assert.deepEqual(activeOf(none), [])
+  assert.equal(findAll(none, (n) => hasClass(n, 'is-muted')).length, 0)
+})
