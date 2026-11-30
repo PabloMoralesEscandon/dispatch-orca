@@ -19,6 +19,7 @@
 // `agents.installed` lists the harnesses Orca can launch for a repo, falling back to claude and
 // codex, and caches them the same way (src/harnesses.ts); `task.run` accepts only an agent from that
 // list (AG-09). `board.log` reads `dispatch log --json` with the Logs tab's filters (LG-01).
+// `task.diff` answers a task's changes from its recorded commits or its workspace, read-only (BP-04).
 // Orca transpiles this file on load.
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
 import { appendFile, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
@@ -92,6 +93,7 @@ import type {
   StateCounts,
   TaskAction,
   TaskDetailAnswer,
+  TaskDiffAnswer,
   TerminalSwitchAnswer,
   UnmatchedWorktree,
   ViewError,
@@ -106,6 +108,7 @@ import type {
 import { matchWorkspace, type RepoRow, type TerminalRow, type WorktreeRow } from './resolve.ts'
 import { expandHome, runProcess } from './run.ts'
 import { runTask } from './run-task.ts'
+import { readTaskDiff } from './task-diff.ts'
 import {
   findPluginKey,
   OPEN_PANEL_COMMAND_ID,
@@ -209,6 +212,8 @@ const RUNS_LIMIT = 100
 const TERMINAL_HANDLE = /^term_[A-Za-z0-9-]{1,100}$/
 /** An Orca repo id passed to `--repo id:<id>`; never starts with `-` or holds spaces. */
 const REPO_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/
+/** A Dispatch task id such as `DE-01`: never starts with `-`, so dispatch cannot read it as an option. */
+const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/
 /** A Dispatch workspace id passed to `dispatch workspace remove <id>`; never starts with `-` or holds spaces. */
 const WORKSPACE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 /** Max concurrent local `git status --porcelain` probes when listing workspaces. */
@@ -1153,6 +1158,32 @@ export default function activate(orca: OrcaWorkerApi): void {
     const task = parseTaskDetail(read.value.tasks[0])
     if (!task) return { ok: false, error: { code: 'bad_output', message: `dispatch show ${id} --json printed no task.` } }
     return { ok: true, task, stamp }
+  }
+
+  /**
+   * `task.diff` (BP-04): reads the task with `dispatch show` (never a mutation), then its changes
+   * with read-only git (src/task-diff.ts).
+   */
+  async function diff(rawDir: unknown, rawId: unknown, signal?: AbortSignal): Promise<TaskDiffAnswer> {
+    const dir = boardDir(rawDir)
+    if (!dir) return { ok: false, error: { code: 'invalid_action', message: `Not a board directory: ${String(rawDir)}` } }
+    if (typeof rawId !== 'string' || !TASK_ID.test(rawId))
+      return { ok: false, error: { code: 'invalid_action', message: `Not a task id: ${String(rawId)}` } }
+    const cfg = await config()
+    const stamp = await boardStamp(dir)
+    const read = await dispatchShow(rawId, { bin: cfg.dispatchPath, cwd: dir, signal })
+    if (!read.ok) return { ok: false, error: fromAction(read.error) }
+    const task = parseTaskDetail(read.value.tasks[0])
+    if (!task) return { ok: false, error: { code: 'bad_output', message: `dispatch show ${rawId} --json printed no task.` } }
+    return readTaskDiff({
+      dir,
+      id: task.id,
+      repoPath: read.value.board.repo_path,
+      commitRefs: task.commitRefs,
+      workspace: task.workspace,
+      stamp,
+      signal
+    })
   }
 
   /** `dispatch log --json` in `rawDir` with the Logs tab's filters, newest record first (LG-01). */
@@ -2148,6 +2179,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('board.act', async ({ dir, action }, { signal }) => json(await act(dir, action, signal)))
   orca.panels.handle('board.log', async (input, { signal }) => json(await readLog(input?.dir, input?.filters, signal)))
   orca.panels.handle('task.show', async ({ dir, id }, { signal }) => json(await show(dir, id, signal)))
+  orca.panels.handle('task.diff', async (input, { signal }) => json(await diff(input?.dir, input?.id, signal)))
   // No signal: a run that has begun finishes or rolls back, even if the panel stops waiting.
   orca.panels.handle('task.run', async (input) => json(await runWithAgent(input)))
   orca.panels.handle('task.skills', async (input, { signal }) => json(await checkRunSkills(input, signal)))
