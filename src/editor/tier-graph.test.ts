@@ -566,3 +566,137 @@ test('toggling a zero-match notice above TierGraph reuses the graph DOM and view
   assert.equal(findDom(root, (e) => hasDomClass(e, 'tg-viewport'))[0], initialViewport)
   assert.deepEqual(findDom(root, (e) => hasDomClass(e, 'tg-node')), initialNodes)
 })
+
+test('hideUnmatched leaves filtered-out tasks and their lines out, keeping tiers; off keeps them dimmed in place', () => {
+  const b = board([
+    task('DE-01', { state: 'done' }),
+    task('DE-02', { state: 'ready', dependsOn: ['DE-01'] }),
+    task('DE-03', { state: 'blocked', dependsOn: ['DE-02'] }),
+    task('DE-04', { state: 'ready' })
+  ])
+  const matchedIds = new Set(['DE-02', 'DE-03', 'DE-04'])
+  const nodesOf = (tree: VChild[]) => findAll(tree, (n) => hasClass(n, 'tg-node'))
+  const edgesOf = (tree: VChild[]) => findAll(tree, (n) => hasClass(n, 'tg-edge')).map((e) => e.key)
+  const summary = (tree: VChild[]) => textOf(findAll(tree, (n) => hasClass(n, 'tg-summary')))
+
+  // Off (and the default): every task keeps its tier position, the non-matching one is dimmed.
+  const unfiltered = drawGraph({ board: b })
+  for (const off of [drawGraph({ board: b, matchedIds }), drawGraph({ board: b, matchedIds, hideUnmatched: false })]) {
+    assert.deepEqual(
+      nodesOf(off).map((n) => [n.attrs['data-task-id'], n.attrs.style]),
+      nodesOf(unfiltered).map((n) => [n.attrs['data-task-id'], n.attrs.style])
+    )
+    assert.deepEqual(nodesOf(off).filter((n) => hasClass(n, 'is-filtered-out')).map((n) => n.attrs['data-task-id']), ['DE-01'])
+    assert.deepEqual(edgesOf(off), ['DE-01->DE-02', 'DE-02->DE-03'])
+    assert.ok(summary(off).includes('3 matching'))
+  }
+
+  // On: DE-01 and its line are gone, nothing is dimmed, and DE-02 keeps tier 2.
+  const on = drawGraph({ board: b, matchedIds, hideUnmatched: true })
+  const nodes = nodesOf(on)
+  assert.deepEqual(nodes.map((n) => n.attrs['data-task-id']).sort(), ['DE-02', 'DE-03', 'DE-04'])
+  assert.deepEqual(
+    nodes.map((n) => [n.attrs['data-task-id'], n.attrs['data-tier']]).sort(),
+    [
+      ['DE-02', '2'],
+      ['DE-03', '3'],
+      ['DE-04', '1']
+    ]
+  )
+  assert.equal(findAll(on, (n) => hasClass(n, 'is-filtered-out')).length, 0)
+  assert.deepEqual(edgesOf(on), ['DE-02->DE-03'])
+  assert.deepEqual(
+    findAll(on, (n) => hasClass(n, 'tg-column')).map((c) => c.attrs['data-tier']),
+    ['1', '2', '3']
+  )
+  assert.equal(summary(on), '3 tiers · 3 tasks · 1 dependency · 1 hidden')
+  assert.equal(findAll(on, (n) => hasClass(n, 'tg-empty')).length, 0)
+
+  // Hovering DE-02 counts only visible dependencies.
+  nodes.find((n) => n.attrs['data-task-id'] === 'DE-02')!.on.mouseenter(fakeEvent())
+  assert.equal(summary(drawGraph({ board: b, matchedIds, hideUnmatched: true })), 'DE-02 · 0 dependencies · 1 dependent')
+  resetGraphInteraction()
+
+  // hideUnmatched without matchedIds draws everything.
+  assert.equal(nodesOf(drawGraph({ board: b, hideUnmatched: true })).length, 4)
+
+  // Switching back and forth, and new Set instances with the same contents, give the right layout each time.
+  assert.equal(nodesOf(drawGraph({ board: b, matchedIds: new Set(matchedIds) })).length, 4)
+  assert.equal(nodesOf(drawGraph({ board: b, matchedIds: new Set(matchedIds), hideUnmatched: true })).length, 3)
+  assert.equal(nodesOf(drawGraph({ board: b, matchedIds: new Set(['DE-04']), hideUnmatched: true })).length, 1)
+
+  // 0 matches with the switch on: an empty graph with a note, never a stale layout.
+  const empty = drawGraph({ board: b, matchedIds: new Set(), hideUnmatched: true })
+  assert.equal(nodesOf(empty).length, 0)
+  assert.ok(textOf(findAll(empty, (n) => hasClass(n, 'tg-empty'))).includes('Every task is hidden by the filters'))
+  assert.equal(summary(empty), '0 tasks · 0 dependencies · 4 hidden')
+})
+
+test('large 55-task board hides the done tier and patches into the DOM, reusing nodes when toggled', () => {
+  const groups = [
+    { id: 'AA', name: 'Alpha', prefix: 'AA', description: '' },
+    { id: 'BB', name: 'Beta', prefix: 'BB', description: '' },
+    { id: 'CC', name: 'Gamma', prefix: 'CC', description: '' }
+  ]
+  const tasks: TaskView[] = []
+  const byTier: string[][] = Array.from({ length: 5 }, () => [])
+  for (let tier = 0; tier < 5; tier++) {
+    for (let i = 0; i < 11; i++) {
+      const g = groups[(tier + i) % groups.length].id
+      const id = `${g}-${String(tier * 11 + i + 1).padStart(2, '0')}`
+      const deps = tier === 0 ? [] : [byTier[tier - 1][i], byTier[tier - 1][(i + 3) % 11]]
+      tasks.push(task(id, { group: g, state: tier === 0 ? 'done' : tier === 1 ? 'doing' : 'blocked', dependsOn: deps }))
+      byTier[tier].push(id)
+    }
+  }
+  const large = board(tasks, groups, '/boards/large-hide')
+  const matchedIds = new Set(tasks.filter((t) => t.state !== 'done').map((t) => t.id))
+  const doc = new FakeDocument()
+  const root = doc.createElement('main')
+
+  patchChildren(root as unknown as Element, drawGraph({ board: large, matchedIds }))
+  assert.equal(findDom(root, (e) => hasDomClass(e, 'tg-node')).length, 55)
+  const dimmedRoot = findDom(root, (e) => hasDomClass(e, 'tg-root'))[0]
+
+  patchChildren(root as unknown as Element, drawGraph({ board: large, matchedIds, hideUnmatched: true }))
+  const nodeEls = findDom(root, (e) => hasDomClass(e, 'tg-node'))
+  assert.equal(nodeEls.length, 44)
+  assert.ok(nodeEls.every((e) => e.attributes['data-tier'] !== '1' && !hasDomClass(e, 'is-filtered-out')))
+  assert.deepEqual(
+    findDom(root, (e) => hasDomClass(e, 'tg-column')).map((e) => e.attributes['data-tier']),
+    ['2', '3', '4', '5'],
+    'tiers keep their numbers with the done Tier 1 hidden'
+  )
+  assert.equal(findDom(root, (e) => e.tagName === 'path' && hasDomClass(e, 'tg-edge')).length, 3 * 11 * 2)
+  assert.equal(findDom(root, (e) => hasDomClass(e, 'tg-root'))[0], dimmedRoot, 'the graph root is reused when the switch flips')
+
+  // Turning it off draws all 55 again, the done tier dimmed.
+  patchChildren(root as unknown as Element, drawGraph({ board: large, matchedIds }))
+  const back = findDom(root, (e) => hasDomClass(e, 'tg-node'))
+  assert.equal(back.length, 55)
+  assert.equal(back.filter((e) => hasDomClass(e, 'is-filtered-out')).length, 11)
+})
+
+test('a hovered or focused task that gets hidden does not shadow the selection or come back highlighted', () => {
+  const b = board([
+    task('DE-01', { state: 'done' }),
+    task('DE-02', { state: 'ready', dependsOn: ['DE-01'] }),
+    task('DE-03', { state: 'ready', dependsOn: ['DE-02'] })
+  ])
+  const all = new Set(['DE-01', 'DE-02', 'DE-03'])
+  const notDone = new Set(['DE-02', 'DE-03'])
+  const activeOf = (tree: VChild[]) => findAll(tree, (n) => hasClass(n, 'is-active')).map((n) => n.attrs['data-task-id'])
+
+  // Hover and focus DE-01, then a filter hides it: no mouseleave or blur reaches its removed node.
+  const de01 = findAll(drawGraph({ board: b, matchedIds: all, hideUnmatched: true }), (n) => n.attrs['data-task-id'] === 'DE-01')[0]
+  de01.on.mouseenter(fakeEvent())
+  de01.on.focus(fakeEvent())
+  const hidden = drawGraph({ board: b, matchedIds: notDone, hideUnmatched: true, selectedId: 'DE-03' })
+  assert.deepEqual(activeOf(hidden), ['DE-03'], 'the selection is highlighted, not the hidden hover')
+  assert.deepEqual(findAll(hidden, (n) => hasClass(n, 'tg-node') && hasClass(n, 'is-dependency')).map((n) => n.attrs['data-task-id']), ['DE-02'])
+
+  // A selected task that is hidden highlights nothing.
+  const none = drawGraph({ board: b, matchedIds: new Set(['DE-03']), hideUnmatched: true, selectedId: 'DE-02' })
+  assert.deepEqual(activeOf(none), [])
+  assert.equal(findAll(none, (n) => hasClass(n, 'is-muted')).length, 0)
+})

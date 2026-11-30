@@ -22,6 +22,7 @@ import {
   Select,
   set,
   Stack,
+  Switch,
   Tab,
   Tabs,
   Text,
@@ -63,8 +64,10 @@ export type TasksViewMode = 'list' | 'graph'
 export type GraphViewProps = {
   board: BoardData
   filters: Filters
-  /** Ids of tasks matching the active filters/search; tasks outside this set dim instead of hiding. */
+  /** Ids of tasks matching the active filters/search; tasks outside this set dim, or hide with `hideUnmatched`. */
   matchedIds: ReadonlySet<string>
+  /** The board's Hide filtered-out tasks switch: leave tasks outside `matchedIds` out of the graph (MV-08). */
+  hideUnmatched: boolean
   /** Opens the same task inspector as clicking a task in the list. */
   onSelectTask: (id: string) => void
 }
@@ -78,6 +81,12 @@ const search = atom('search', '')
 const collapsed = atom<Record<string, boolean>>('collapsedGroups', {}, { persist: 'plugin' })
 /** List or graph view in the Tasks tab; only used by surfaces that pass `renderGraph` (the main-area editor). */
 const tasksView = atom<string>('tasksView', 'list', { persist: 'plugin' })
+/** Hide filtered-out tasks in the graph, per board directory (MV-08); off unless set. */
+const graphHide = atom<Record<string, boolean>>('graphHideFiltered', {}, { persist: 'plugin' })
+
+function hidesFiltered(dir: string): boolean {
+  return read(graphHide)[dir] === true
+}
 
 /** The filters as the person set them for the board in `dir`. */
 function filtersFor(dir: string): Filters {
@@ -311,8 +320,16 @@ function BoardList({
           <FilterBar board={board} filters={filters} attentionIds={attentionIds} />
           {mode === 'graph' && renderGraph && matchedIds ? (
             <Stack gap="sm">
-              {matchedIds.size === 0 ? <GraphNothingMatches key="graph-empty" board={board} filters={filters} /> : null}
-              {renderGraph({ board, filters, matchedIds, onSelectTask: selectGraphTask })}
+              <Switch
+                key="graph-hide"
+                label="Hide filtered-out tasks"
+                checked={hidesFiltered(board.dir)}
+                onChange={(checked) => set(graphHide, { ...read(graphHide), [board.dir]: checked })}
+              />
+              {matchedIds.size === 0 ? (
+                <GraphNothingMatches key="graph-empty" board={board} filters={filters} hidden={hidesFiltered(board.dir)} />
+              ) : null}
+              {renderGraph({ board, filters, matchedIds, hideUnmatched: hidesFiltered(board.dir), onSelectTask: selectGraphTask })}
             </Stack>
           ) : (
             <Sections board={board} filters={filters} slug={v.repo.slug} progressMap={progressMap} attentionIds={attentionIds} />
@@ -522,17 +539,18 @@ function IssueBadge({ dir, label, url }: { dir: string; label: string; url: stri
   )
 }
 
-function GraphNothingMatches({ board, filters }: { board: BoardData; filters: Filters }) {
+function GraphNothingMatches({ board, filters, hidden }: { board: BoardData; filters: Filters; hidden: boolean }) {
+  const all = hidden ? 'all tasks are hidden from the graph' : 'all tasks in the graph are dimmed'
   const narrowed = filters.group !== ALL || filters.actor !== ALL || filters.search.trim() !== ''
   const allDone = !narrowed && filters.state === 'not-done' && board.tasks.every((t) => t.state === 'done')
   return (
     <Box direction="row" justify="between" align="center" gap="xs" wrap border radius="sm" paddingX="sm" paddingY="xs" background="muted">
       <Text size="xs" muted>
         {allDone
-          ? `${plural(board.tasks.length, 'task')} on this board, every one done; all tasks in the graph are dimmed.`
+          ? `${plural(board.tasks.length, 'task')} on this board, every one done; ${all}.`
           : narrowed
-            ? 'No tasks match these filters and search; all tasks in the graph are dimmed.'
-            : `No task is ${FILTER_LABELS[filters.state].toLowerCase()}; all tasks in the graph are dimmed.`}
+            ? `No tasks match these filters and search; ${all}.`
+            : `No task is ${FILTER_LABELS[filters.state].toLowerCase()}; ${all}.`}
       </Text>
       {allDone ? (
         <Button variant="outline" size="xs" onPress={() => set(stateFilter, 'all' satisfies StateFilter)}>

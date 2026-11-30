@@ -386,6 +386,11 @@ button.o-listitem:hover,
 .tg-summary {
   font-weight: 500;
 }
+.tg-empty {
+  margin: 0;
+  font-size: 12px;
+  color: var(--o-muted-fg);
+}
 .tg-viewport {
   overflow: auto;
   max-width: 100%;

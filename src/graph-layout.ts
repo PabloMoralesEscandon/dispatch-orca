@@ -85,6 +85,8 @@ export type GraphLayout = {
   readonly hasCycles: boolean
   readonly cycles: readonly (readonly string[])[]
   readonly unknown: readonly { readonly id: string; readonly dep: string }[]
+  /** Board tasks left out of the layout by `visibleIds` (0 when every task is placed). */
+  readonly hiddenCount: number
   readonly nodeById: ReadonlyMap<string, GraphNode>
   /** Known dependencies of each placed task (edges ending at the task). */
   readonly dependenciesOf: ReadonlyMap<string, readonly string[]>
@@ -200,7 +202,7 @@ function orderTierColumns(
   tierIds: string[][],
   byId: ReadonlyMap<string, TaskView>,
   groupOrder: ReadonlyMap<string, number>,
-  tierOf: ReadonlyMap<string, number>,
+  colOf: ReadonlyMap<string, number>,
   depsById: ReadonlyMap<string, readonly string[]>,
   dependentsById: ReadonlyMap<string, readonly string[]>,
   tierEdges: readonly PlacedEdge[]
@@ -223,8 +225,8 @@ function orderTierColumns(
       for (let r = 0; r < col.length; r++) {
         const id = col[r]
         const deps = (depsById.get(id) ?? []).filter((d) => {
-          const dt = tierOf.get(d)
-          return dt !== undefined && dt - 1 < c
+          const dc = colOf.get(d)
+          return dc !== undefined && dc < c
         })
         if (deps.length > 0) {
           let sum = 0
@@ -250,8 +252,8 @@ function orderTierColumns(
       for (let r = 0; r < col.length; r++) {
         const id = col[r]
         const nexts = (dependentsById.get(id) ?? []).filter((d) => {
-          const dt = tierOf.get(d)
-          return dt !== undefined && dt - 1 > c
+          const dc = colOf.get(d)
+          return dc !== undefined && dc > c
         })
         if (nexts.length > 0) {
           let sum = 0
@@ -479,11 +481,21 @@ function buildEdgePath(
   }
 }
 
+export type GraphLayoutOptions = {
+  /**
+   * Only these tasks are placed (MV-08: hide filtered-out tasks). Tiers are still computed from the
+   * whole board, so a task keeps its tier when its dependencies are left out; tier columns left
+   * empty are dropped, and dependency lines touching a left-out task go with it. Omit to place
+   * every task.
+   */
+  readonly visibleIds?: ReadonlySet<string>
+}
+
 /**
- * Builds the full tier-column graph layout for `board`: tiers from `computeTiers`, crossing-reducing
+ * Builds the tier-column graph layout for `board`: tiers from `computeTiers`, crossing-reducing
  * order inside each tier, a separate Cycle lane when needed, node coordinates and SVG dependency lines.
  */
-export function buildGraphLayout(board: GraphBoard): GraphLayout {
+export function buildGraphLayout(board: GraphBoard, options: GraphLayoutOptions = {}): GraphLayout {
   const groupOrder = new Map<string, number>()
   board.groups.forEach((g: GroupView, i: number) => {
     if (!groupOrder.has(g.id)) groupOrder.set(g.id, i)
@@ -498,20 +510,25 @@ export function buildGraphLayout(board: GraphBoard): GraphLayout {
     uniqueTasks.push(t)
   }
 
+  // Tiers come from the whole board, before any task is left out.
   const tiers = computeTiers(uniqueTasks)
 
-  // Deduplicated known dependencies & dependents for every placed task.
+  const visibleIds = options.visibleIds
+  const placed = visibleIds ? uniqueTasks.filter((t) => visibleIds.has(t.id)) : uniqueTasks
+  const isPlaced = visibleIds ? (id: string) => visibleIds.has(id) && byId.has(id) : (id: string) => byId.has(id)
+
+  // Deduplicated known dependencies & dependents for every placed task, between placed tasks only.
   const dependenciesOf = new Map<string, string[]>()
   const dependentsOf = new Map<string, string[]>()
-  for (const t of uniqueTasks) {
+  for (const t of placed) {
     dependenciesOf.set(t.id, [])
     dependentsOf.set(t.id, [])
   }
   const allEdges: PlacedEdge[] = []
-  for (const t of uniqueTasks) {
+  for (const t of placed) {
     const seen = new Set<string>()
     for (const dep of t.dependsOn) {
-      if (seen.has(dep) || !byId.has(dep)) continue
+      if (seen.has(dep) || !isPlaced(dep)) continue
       seen.add(dep)
       dependenciesOf.get(t.id)!.push(dep)
       dependentsOf.get(dep)!.push(t.id)
@@ -519,17 +536,32 @@ export function buildGraphLayout(board: GraphBoard): GraphLayout {
     }
   }
 
-  // Group non-cycle tasks into 1-based tier buckets.
+  // Group placed non-cycle tasks into 1-based tier buckets; with every task placed no tier is
+  // empty, and when tasks are left out the empty tiers are dropped (the rest keep their numbers).
   let maxTier = 0
   for (const n of tiers.tier.values()) if (n > maxTier) maxTier = n
   const tierBuckets: string[][] = Array.from({ length: maxTier }, () => [])
-  for (const [id, n] of tiers.tier) tierBuckets[n - 1].push(id)
+  for (const [id, n] of tiers.tier) if (isPlaced(id)) tierBuckets[n - 1].push(id)
+  const shownTiers: number[] = []
+  for (let i = 0; i < tierBuckets.length; i++) if (tierBuckets[i].length > 0) shownTiers.push(i + 1)
+  const colOf = new Map<string, number>()
+  shownTiers.forEach((tier, col) => {
+    for (const id of tierBuckets[tier - 1]) colOf.set(id, col)
+  })
 
-  const tierEdges = allEdges.filter((e) => tiers.tier.has(e.from) && tiers.tier.has(e.to))
-  const orderedTiers = orderTierColumns(tierBuckets, byId, groupOrder, tiers.tier, dependenciesOf, dependentsOf, tierEdges)
+  const tierEdges = allEdges.filter((e) => colOf.has(e.from) && colOf.has(e.to))
+  const orderedTiers = orderTierColumns(
+    shownTiers.map((tier) => tierBuckets[tier - 1]),
+    byId,
+    groupOrder,
+    colOf,
+    dependenciesOf,
+    dependentsOf,
+    tierEdges
+  )
 
-  // Separate Cycle lane when any cycle exists (tasks in cycle order, then board order).
-  const cycleIds = tiers.cycles.flat()
+  // Separate Cycle lane when any placed task is on a cycle (tasks in cycle order, then board order).
+  const cycleIds = tiers.cycles.flat().filter(isPlaced)
   const hasCycles = cycleIds.length > 0
 
   const { nodeWidth, nodeHeight, colGap, rowGap, padX, padY, headerHeight, lanePad, cycleArcPad } = GRAPH_GEOMETRY
@@ -569,7 +601,7 @@ export function buildGraphLayout(board: GraphBoard): GraphLayout {
   }
 
   for (let i = 0; i < orderedTiers.length; i++) {
-    pushColumn('tier', i + 1, `Tier ${i + 1}`, orderedTiers[i])
+    pushColumn('tier', shownTiers[i], `Tier ${shownTiers[i]}`, orderedTiers[i])
   }
   if (hasCycles) {
     pushColumn('cycle', null, 'Cycle', cycleIds)
@@ -620,6 +652,7 @@ export function buildGraphLayout(board: GraphBoard): GraphLayout {
     hasCycles,
     cycles: tiers.cycles,
     unknown: tiers.unknown,
+    hiddenCount: uniqueTasks.length - placed.length,
     nodeById,
     dependenciesOf,
     dependentsOf
