@@ -681,7 +681,8 @@ export function computeHighlight(
       const at = queue[i]
       for (const other of next.get(at) ?? []) {
         edges.add(edgeKey(at, other))
-        if (other !== activeId) ids.add(other)
+        // On a cycle the walk comes back to the task itself, which is not its own dependency.
+        if (!options.transitive || other !== activeId) ids.add(other)
         if (options.transitive && !seen.has(other)) {
           seen.add(other)
           queue.push(other)
