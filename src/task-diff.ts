@@ -46,6 +46,8 @@ export type TaskDiffInput = {
   budget?: DiffBudget
   /** For tests: the git binary. */
   git?: string
+  /** For tests: a shorter git timeout. */
+  timeoutMs?: number
 }
 
 export type TaskDiffResult = { ok: true; data: TaskDiff } | { ok: false; error: ActionError }
@@ -105,7 +107,7 @@ function fail(code: string, message: string, taskId: string | null = null, comma
 }
 
 async function git(cwd: string, args: string[], input: TaskDiffInput): Promise<RunOutcome> {
-  return runProcess(input.git ?? 'git', args, { cwd, timeoutMs: GIT_DIFF_TIMEOUT_MS, signal: input.signal })
+  return runProcess(input.git ?? 'git', args, { cwd, timeoutMs: input.timeoutMs ?? GIT_DIFF_TIMEOUT_MS, signal: input.signal })
 }
 
 function commandText(args: readonly string[]): string {
@@ -116,10 +118,10 @@ function commandText(args: readonly string[]): string {
 async function gitOk(cwd: string, args: string[], input: TaskDiffInput, what: string): Promise<string> {
   const out = await git(cwd, args, input)
   if (out.kind === 'exit' && out.code === 0) return out.stdout
-  throw new GitFailure(gitError(out, args, what))
+  throw new GitFailure(gitError(out, args, what, input.timeoutMs))
 }
 
-function gitError(out: RunOutcome, args: readonly string[], what: string): ActionError {
+function gitError(out: RunOutcome, args: readonly string[], what: string, timeoutMs = GIT_DIFF_TIMEOUT_MS): ActionError {
   const command = commandText(args)
   switch (out.kind) {
     case 'spawn_error':
@@ -130,7 +132,7 @@ function gitError(out: RunOutcome, args: readonly string[], what: string): Actio
         detail: out.message
       }
     case 'timeout':
-      return { code: 'git_failed', message: `git took too long ${what} (over ${GIT_DIFF_TIMEOUT_MS / 1000} s) or printed too much.`, command, detail: out.stderr.trim() || undefined }
+      return { code: 'git_failed', message: `git took too long ${what} (over ${timeoutMs / 1000} s) or printed too much.`, command, detail: out.stderr.trim() || undefined }
     case 'cancelled':
       return { code: 'cancelled', message: 'The panel stopped waiting for the diff.', command }
     case 'exit':
@@ -153,7 +155,7 @@ async function gitRoot(dir: string, label: string, input: TaskDiffInput): Promis
   const out = await git(dir, args, input)
   if (out.kind === 'exit' && out.code !== 0 && /not a git repository/i.test(out.stderr))
     throw new GitFailure({ code: 'not_git_repo', message: `${label} at ${dir} is not a Git repo.`, command: commandText(args), detail: out.stderr.trim() })
-  if (out.kind !== 'exit' || out.code !== 0) throw new GitFailure(gitError(out, args, `finding the repo at ${dir}`))
+  if (out.kind !== 'exit' || out.code !== 0) throw new GitFailure(gitError(out, args, `finding the repo at ${dir}`, input.timeoutMs))
   const top = out.stdout.trim()
   if ((await canonical(top)) !== (await canonical(dir)))
     throw new GitFailure({ code: 'not_git_repo', message: `${label} at ${dir} is not a Git repo (it is inside ${top}).`, command: commandText(args) })
@@ -182,7 +184,7 @@ async function diffFiles(cwd: string, statsArgs: string[], patchArgs: string[], 
     // Too much output for the worker's buffer: what arrived is already more than the limit shows.
     patch = out.stdout.slice(0, out.stdout.lastIndexOf('\ndiff --git ') + 1)
     cut = true
-  } else throw new GitFailure(gitError(out, patchArgs, what))
+  } else throw new GitFailure(gitError(out, patchArgs, what, input.timeoutMs))
   let files: DiffFile[] | null = cut ? null : attachPatches(entries, patch)
   let warning: string | null = null
   if (cut) {
@@ -222,7 +224,7 @@ async function commitPart(cwd: string, ref: string, id: string, input: TaskDiffI
       command: commandText(verify),
       detail: found.stderr.trim() || undefined
     })
-  if (found.kind !== 'exit') throw new GitFailure(gitError(found, verify, `looking up ${ref}`))
+  if (found.kind !== 'exit') throw new GitFailure(gitError(found, verify, `looking up ${ref}`, input.timeoutMs))
   const sha = found.stdout.trim()
   const header = parseCommitHeader(await gitOk(cwd, commitHeaderArgs(sha), input, `reading commit ${ref}`))
   if (!header) throw new GitFailure({ code: 'git_failed', message: `git printed a commit header the plugin cannot read for ${ref}.`, command: commandText(commitHeaderArgs(sha)) })
@@ -252,7 +254,7 @@ async function workspaceParts(cwd: string, branch: string, input: TaskDiffInput)
       mainRef = ref
       break
     }
-    if (out.kind !== 'exit') throw new GitFailure(gitError(out, gitArgs(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]), 'looking for the main branch'))
+    if (out.kind !== 'exit') throw new GitFailure(gitError(out, gitArgs(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]), 'looking for the main branch', input.timeoutMs))
   }
   if (!mainRef)
     throw new GitFailure({ code: 'git_failed', message: `Found no main branch to compare the workspace with (tried origin/HEAD, origin/main, origin/master, main, master).` })

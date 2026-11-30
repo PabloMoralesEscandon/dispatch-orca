@@ -155,7 +155,7 @@ test('task.diff: a recorded commit missing from the repo, or not a commit id, is
 
 test('task.diff: a repo path that is not a Git repo (or only inside one) is not_git_repo', async () => {
   const box = await sandbox()
-  const { repo, sha, board } = await world(box)
+  const { sha, board } = await world(box)
   const plain = await box.dir('plain')
   const inside = await box.dir('work', 'repo', 'sub')
   for (const [dir, words] of [
@@ -171,7 +171,6 @@ test('task.diff: a repo path that is not a Git repo (or only inside one) is not_
       assert.ok(answer.error.message.includes(words), answer.error.message)
     }
   }
-  void repo
 })
 
 test('task.diff: a workspace with no main branch to compare with is git_failed', async () => {
