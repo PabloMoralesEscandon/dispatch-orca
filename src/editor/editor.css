@@ -386,6 +386,45 @@ button.o-listitem:hover,
 .tg-summary {
   font-weight: 500;
 }
+.tg-selection {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--o-sm);
+  flex-wrap: wrap;
+  min-height: 28px;
+  padding: 4px var(--o-sm);
+  border: 1px solid color-mix(in srgb, var(--o-accent) 45%, var(--o-border));
+  border-radius: var(--o-radius);
+  background: color-mix(in srgb, var(--o-accent) 7%, var(--o-card));
+  font-size: 12px;
+}
+.tg-selection-task {
+  display: flex;
+  align-items: baseline;
+  gap: var(--o-sm);
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.tg-selection-title {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 40ch;
+}
+.tg-selection-hint {
+  font-size: 11px;
+  color: var(--o-muted-fg);
+}
+.tg-selection-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--o-xs);
+}
+.tg-selection-actions:empty {
+  display: none;
+}
 .tg-empty {
   margin: 0;
   font-size: 12px;
@@ -550,7 +589,7 @@ button.o-listitem:hover,
   background: color-mix(in srgb, var(--o-accent) 9%, var(--o-card));
 }
 .tg-node.is-selected {
-  box-shadow: 0 0 0 1px var(--o-ring);
+  box-shadow: 0 0 0 2px var(--o-ring), 0 2px 8px rgba(0, 0, 0, 0.22);
 }
 .tg-node:focus-visible {
   opacity: 1;

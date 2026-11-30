@@ -1,7 +1,8 @@
 // Main-area board view switching between list and tier graph (issue #20, MV-06):
 // the List/Graph switch in Board, persisted view mode, filters and search dimming tasks instead
-// of hiding them in Graph view, clicking a node opening the same task inspector as the list,
-// returning to Graph view on Back to board, and leaving the graph clearing interaction state.
+// of hiding them in Graph view, a first click on a node selecting it and a second opening the same
+// task inspector as the list (MV-09), returning to Graph view and the selection on Back to board,
+// and leaving the graph clearing interaction state.
 import { Button, read, Stack, Text, type PanelContext } from 'orca'
 import { afterEach, assert, mockHost, mount, test, type TestPanel } from 'orca/testing'
 import { PROGRESS_KEY, runStorageKey } from './agent-events.ts'
@@ -61,11 +62,16 @@ async function mountMainBoard(
 ) {
   let latest: GraphSnapshot | null = null
   let latestHide: boolean | null = null
+  let latestSelected: string | null | undefined
+  let clearSelection: (() => void) | null = null
   let leftGraph = 0
   let currentBoard = board
 
-  const renderGraph = ({ board: b, matchedIds, hideUnmatched, onSelectTask }: GraphViewProps) => {
+  // Each node button acts as TierGraph's node does: select it, or open it once it is selected.
+  const renderGraph = ({ board: b, matchedIds, hideUnmatched, selectedId, onSelectTask, onOpenTask }: GraphViewProps) => {
     latestHide = hideUnmatched
+    latestSelected = selectedId
+    clearSelection = () => onSelectTask(null)
     const taskIds = b.tasks.map((t) => t.id)
     const matched = taskIds.filter((id) => matchedIds.has(id))
     const dimmed = taskIds.filter((id) => !matchedIds.has(id))
@@ -74,7 +80,7 @@ async function mountMainBoard(
       <Stack gap="xs">
         <Text>{`GRAPH:${matched.length}/${taskIds.length}`}</Text>
         {b.tasks.map((t) => (
-          <Button key={t.id} onPress={() => onSelectTask(t.id)}>
+          <Button key={t.id} onPress={() => (t.id === selectedId ? onOpenTask(t.id) : onSelectTask(t.id))}>
             {`node:${t.id}:${matchedIds.has(t.id) ? 'match' : 'dim'}`}
           </Button>
         ))}
@@ -115,6 +121,12 @@ async function mountMainBoard(
     },
     get hideUnmatched() {
       return latestHide
+    },
+    get selectedId() {
+      return latestSelected
+    },
+    clearSelection() {
+      clearSelection?.()
     },
     setBoard(next: BoardData) {
       currentBoard = next
@@ -263,7 +275,7 @@ test('all-done board and agent attention hints work in Graph view without hiding
   assert.deepEqual(attnCtx.latest?.dimmedIds, ['DE-02', 'DE-03'])
 })
 
-test('clicking a graph node (matching or dimmed) opens the same task inspector as the list, and Back returns to Graph', async () => {
+test('a first click selects a graph node, a second opens the same task inspector as the list, and Back returns to the selection', async () => {
   const shownIds: string[] = []
   const detailDe02 = parseTaskDetail(SHOW_RICH.tasks[0]) as TaskDetail
   const detailDe01: TaskDetail = {
@@ -285,38 +297,66 @@ test('clicking a graph node (matching or dimmed) opens the same task inspector a
       }
     }
   })
+  assert.equal(ctx.selectedId, null, 'nothing is selected at first')
 
-  // Click matching node DE-02 in Graph view and capture the rendered inspector tree.
-  assert.ok(view!.find({ type: 'Button', text: 'node:DE-02:match' }))
+  // The first click on matching node DE-02 selects it and stays on the graph.
+  await view!.press({ type: 'Button', text: 'node:DE-02:match' })
+  assert.equal(ctx.selectedId, 'DE-02')
+  assert.deepEqual(shownIds, [])
+  assert.equal(ctx.leftGraph, 0)
+  assert.equal(shows('Task inspector'), false)
+
+  // The second click opens the inspector, clearing graph hover/focus first.
   await view!.press({ type: 'Button', text: 'node:DE-02:match' })
   assert.deepEqual(shownIds, ['DE-02'])
-  assert.equal(ctx.leftGraph, 1, 'clicking a node clears graph hover/focus before opening the inspector')
+  assert.equal(ctx.leftGraph, 1, 'opening clears graph hover/focus before the inspector')
   assert.ok(shows('Back to board'))
   assert.ok(shows('Task inspector'))
   assert.ok(shows(detailDe02.description))
   assert.ok(shows('Finish'), 'same lifecycle actions as opening from the list')
   const graphInspectorTree = view!.tree()
 
-  // Back to board returns directly to Graph view.
+  // Back to board returns directly to Graph view with DE-02 still selected.
   await view!.press({ type: 'Button', text: 'Back to board' })
   assert.equal(view!.find({ type: 'Button', text: 'Graph' })?.props.variant, 'solid')
+  assert.equal(ctx.selectedId, 'DE-02')
   assert.ok(view!.find({ type: 'Button', text: 'node:DE-01:dim' }), 'done task DE-01 is dimmed in Graph view')
 
   // Switch to List view and open DE-02 from the list: the rendered inspector tree is identical.
   await view!.press({ type: 'Button', text: 'List' })
   await view!.press({ type: 'Link', text: 'Task inspector' })
-  assert.deepEqual(view!.tree(), graphInspectorTree, 'clicking a graph node opens the exact same inspector as the list')
+  assert.deepEqual(view!.tree(), graphInspectorTree, 'a graph node opens the exact same inspector as the list')
   await view!.press({ type: 'Button', text: 'Back to board' })
   await view!.press({ type: 'Button', text: 'Graph' })
+  assert.equal(ctx.selectedId, 'DE-02', 'the selection outlasts a trip through List view')
 
-  // Clicking a dimmed (done) node also opens its inspector.
+  // Clicking another (dimmed, done) node moves the selection; its second click opens it.
+  const before = shownIds.length
   await view!.press({ type: 'Button', text: 'node:DE-01:dim' })
-  assert.deepEqual(shownIds, ['DE-02', 'DE-01'])
-  assert.equal(ctx.leftGraph, 3)
+  assert.equal(ctx.selectedId, 'DE-01')
+  assert.equal(shownIds.length, before, 'selecting asks for no task')
+  await view!.press({ type: 'Button', text: 'node:DE-01:dim' })
+  assert.deepEqual(shownIds.slice(before), ['DE-01'])
   assert.ok(shows('Done task detail.'))
-
   await view!.press({ type: 'Button', text: 'Back to board' })
-  assert.equal(view!.find({ type: 'Button', text: 'Graph' })?.props.variant, 'solid')
+  assert.equal(ctx.selectedId, 'DE-01')
+
+  // Clearing (background click or Escape in the graph) leaves nothing selected; the next click selects again.
+  ctx.clearSelection()
+  await view!.settled()
+  assert.equal(ctx.selectedId, null)
+  await view!.press({ type: 'Button', text: 'node:DE-01:dim' })
+  assert.equal(ctx.selectedId, 'DE-01')
+  assert.equal(shownIds.length, before + 1)
+})
+
+test('the graph selection is kept per board', async () => {
+  const ctx = await mountMainBoard(MIXED, { persisted: { tasksView: 'graph' } })
+  await view!.press({ type: 'Button', text: 'node:DO-01:match' })
+  assert.equal(ctx.selectedId, 'DO-01')
+  await unmountView()
+  const other = await mountMainBoard({ ...MIXED, dir: '/Users/me/boards/other' }, { persisted: { tasksView: 'graph' } })
+  assert.equal(other.selectedId, null, 'another board directory starts with nothing selected')
 })
 
 test('leaving Graph via Workspaces tab or New task calls onLeaveGraph, while leaving List does not', async () => {

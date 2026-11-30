@@ -661,22 +661,42 @@ export function buildGraphLayout(board: GraphBoard, options: GraphLayoutOptions 
 
 /**
  * Computes which nodes and edges to highlight when `activeId` is hovered, focused or selected:
- * the task itself, its direct dependencies (and incoming edges), and its direct dependents
- * (and outgoing edges). Returns null when nothing on the layout is active.
+ * the task itself, its dependencies (and the edges into them), and its dependents (and the edges
+ * out of them). Direct ones only by default; with `transitive` (a selected task, MV-09) every task
+ * reachable along dependency lines in either direction, with the lines between them. Returns null
+ * when nothing on the layout is active.
  */
-export function computeHighlight(layout: GraphLayout, activeId: string | null | undefined): GraphHighlight | null {
+export function computeHighlight(
+  layout: GraphLayout,
+  activeId: string | null | undefined,
+  options: { transitive?: boolean } = {}
+): GraphHighlight | null {
   if (!activeId || !layout.nodeById.has(activeId)) return null
-  const deps = new Set(layout.dependenciesOf.get(activeId) ?? [])
-  const dependents = new Set(layout.dependentsOf.get(activeId) ?? [])
-  const dependencyEdges = new Set<string>()
-  const dependentEdges = new Set<string>()
-  for (const dep of deps) dependencyEdges.add(`${dep}->${activeId}`)
-  for (const dep of dependents) dependentEdges.add(`${activeId}->${dep}`)
+  const walk = (next: ReadonlyMap<string, readonly string[]>, edgeKey: (from: string, to: string) => string) => {
+    const ids = new Set<string>()
+    const edges = new Set<string>()
+    const queue = [activeId]
+    const seen = new Set(queue)
+    for (let i = 0; i < queue.length; i++) {
+      const at = queue[i]
+      for (const other of next.get(at) ?? []) {
+        edges.add(edgeKey(at, other))
+        if (other !== activeId) ids.add(other)
+        if (options.transitive && !seen.has(other)) {
+          seen.add(other)
+          queue.push(other)
+        }
+      }
+    }
+    return { ids, edges }
+  }
+  const deps = walk(layout.dependenciesOf, (at, dep) => `${dep}->${at}`)
+  const dependents = walk(layout.dependentsOf, (at, dependent) => `${at}->${dependent}`)
   return {
     activeId,
-    dependencies: deps,
-    dependents,
-    dependencyEdges,
-    dependentEdges
+    dependencies: deps.ids,
+    dependents: dependents.ids,
+    dependencyEdges: deps.edges,
+    dependentEdges: dependents.edges
   }
 }
