@@ -264,11 +264,12 @@ test('controlled hoveredId, board switching and all-cycle summary behave cleanly
   const b1 = board([task('DE-01'), task('DE-02', { dependsOn: ['DE-01'] })], undefined, '/boards/one')
   const b2 = board([task('DE-01'), task('DE-02')], undefined, '/boards/two')
 
-  // Controlled hoveredId overrides selectedId; null falls back to selectedId.
+  // A selection stays highlighted under a controlled hover; without one the hover is highlighted.
   let tree = drawGraph({ board: b1, hoveredId: 'DE-01', selectedId: 'DE-02' })
-  assert.ok(hasClass(findAll(tree, (n) => n.attrs['data-task-id'] === 'DE-01')[0], 'is-active'))
-  tree = drawGraph({ board: b1, hoveredId: null, selectedId: 'DE-02' })
   assert.ok(hasClass(findAll(tree, (n) => n.attrs['data-task-id'] === 'DE-02')[0], 'is-active'))
+  assert.ok(hasClass(findAll(tree, (n) => n.attrs['data-task-id'] === 'DE-01')[0], 'is-dependency'))
+  tree = drawGraph({ board: b1, hoveredId: 'DE-01', selectedId: null })
+  assert.ok(hasClass(findAll(tree, (n) => n.attrs['data-task-id'] === 'DE-01')[0], 'is-active'))
 
   // Hovering DE-01 on board one does not highlight DE-01 when another board directory is rendered.
   tree = drawGraph({ board: b1 })
@@ -283,34 +284,33 @@ test('controlled hoveredId, board switching and all-cycle summary behave cleanly
   assert.equal(summary, 'cycle lane · 2 tasks · 2 dependencies')
 })
 
-test('keyboard focus, selectedId and click onSelectTask work cleanly', () => {
+test('keyboard focus highlights a task while nothing is selected, and a selection wins over focus', () => {
   const b = board([
     task('DE-01'),
-    task('DE-02', { dependsOn: ['DE-01'] })
+    task('DE-02', { dependsOn: ['DE-01'] }),
+    task('DE-03')
   ])
-  const clicked: string[] = []
-  let tree = drawGraph({ board: b, selectedId: 'DE-01', onSelectTask: (id) => clicked.push(id) })
+  let tree = drawGraph({ board: b, selectedId: 'DE-01' })
   let nodes = new Map(findAll(tree, (n) => hasClass(n, 'tg-node')).map((n) => [n.attrs['data-task-id'], n]))
   assert.ok(hasClass(nodes.get('DE-01')!, 'is-active') && hasClass(nodes.get('DE-01')!, 'is-selected'))
   assert.equal(nodes.get('DE-01')!.attrs['aria-pressed'], 'true')
+  assert.equal(nodes.get('DE-02')!.attrs['aria-pressed'], 'false')
   assert.ok(hasClass(nodes.get('DE-02')!, 'is-dependent'))
 
-  // Keyboard focus on DE-02 overrides selectedId while focused.
-  nodes.get('DE-02')!.on.focus(fakeEvent())
-  tree = drawGraph({ board: b, selectedId: 'DE-01', onSelectTask: (id) => clicked.push(id) })
-  nodes = new Map(findAll(tree, (n) => hasClass(n, 'tg-node')).map((n) => [n.attrs['data-task-id'], n]))
-  assert.ok(hasClass(nodes.get('DE-02')!, 'is-active'))
-  assert.ok(hasClass(nodes.get('DE-01')!, 'is-dependency'))
-
-  // Clicking DE-02 invokes onSelectTask.
-  nodes.get('DE-02')!.on.click(fakeEvent())
-  assert.deepEqual(clicked, ['DE-02'])
-
-  // Blur falls back to selectedId.
-  nodes.get('DE-02')!.on.blur(fakeEvent())
+  // Focus on DE-03 leaves the selection highlighted.
+  nodes.get('DE-03')!.on.focus(fakeEvent())
   tree = drawGraph({ board: b, selectedId: 'DE-01' })
   nodes = new Map(findAll(tree, (n) => hasClass(n, 'tg-node')).map((n) => [n.attrs['data-task-id'], n]))
   assert.ok(hasClass(nodes.get('DE-01')!, 'is-active'))
+  assert.ok(hasClass(nodes.get('DE-03')!, 'is-muted'))
+
+  // With no selection, the focused task is highlighted until it blurs.
+  tree = drawGraph({ board: b, selectedId: null })
+  nodes = new Map(findAll(tree, (n) => hasClass(n, 'tg-node')).map((n) => [n.attrs['data-task-id'], n]))
+  assert.ok(hasClass(nodes.get('DE-03')!, 'is-active'))
+  nodes.get('DE-03')!.on.blur(fakeEvent())
+  tree = drawGraph({ board: b, selectedId: null })
+  assert.equal(findAll(tree, (n) => hasClass(n, 'is-active')).length, 0)
 })
 
 test('matchedIds dims non-matching tasks and edges while keeping tier positions unchanged', () => {
@@ -455,14 +455,14 @@ test('filters and search via matchingTaskIds dim nodes without shifting tiers, a
     assert.ok(textOf(findAll(tree, (n) => hasClass(n, 'tg-summary'))).includes(`${c.wantMatched.length} matching`), `${c.name}: summary reports matching count`)
   }
 
-  // Hint notes click-to-inspect when onSelectTask is wired; clicking a dimmed node fires onSelectTask,
+  // Hint notes click-to-inspect when only onOpenTask is wired; clicking a dimmed node fires onOpenTask,
   // and resetGraphInteraction clears hover/focus so returning from the inspector leaves no stuck highlight.
   const opened: string[] = []
   const matchedNotDone = matchingTaskIds(rec, DEFAULT_FILTERS)
   const props: TierGraphProps = {
     board: rec,
     matchedIds: matchedNotDone,
-    onSelectTask: (id) => {
+    onOpenTask: (id) => {
       resetGraphInteraction()
       opened.push(id)
     }
@@ -699,4 +699,199 @@ test('a hovered or focused task that gets hidden does not shadow the selection o
   const none = drawGraph({ board: b, matchedIds: new Set(['DE-03']), hideUnmatched: true, selectedId: 'DE-02' })
   assert.deepEqual(activeOf(none), [])
   assert.equal(findAll(none, (n) => hasClass(n, 'is-muted')).length, 0)
+})
+
+// --- Select before inspect (MV-09) ---------------------------------------------------------------
+
+/** A board where DE-03 sits in the middle of chains both ways, with DE-06 unrelated to it. */
+const chainBoard = () =>
+  board([
+    task('DE-01'),
+    task('DE-02', { dependsOn: ['DE-01'] }),
+    task('DE-03', { dependsOn: ['DE-02'] }),
+    task('DE-04', { dependsOn: ['DE-03'] }),
+    task('DE-05', { dependsOn: ['DE-04'] }),
+    task('DE-06', { dependsOn: ['DE-01'] })
+  ])
+
+/** Draws the graph with its selection held here, as src/board-view.tsx holds it. */
+function selectionHarness(b: Pick<BoardData, 'dir' | 'groups' | 'tasks'>, extra: Partial<TierGraphProps> = {}) {
+  const log: string[] = []
+  let selectedId: string | null = null
+  const draw = () =>
+    drawGraph({
+      board: b,
+      selectedId,
+      onSelectTask: (id) => {
+        log.push(`select:${id}`)
+        selectedId = id
+      },
+      onOpenTask: (id) => log.push(`open:${id}`),
+      ...extra
+    })
+  let tree = draw()
+  const node = (id: string) => findAll(tree, (n) => n.attrs['data-task-id'] === id)[0]
+  const classed = (name: string) => findAll(tree, (n) => hasClass(n, 'tg-node') && hasClass(n, name)).map((n) => n.attrs['data-task-id'])
+  const root = () => findAll(tree, (n) => hasClass(n, 'tg-root'))[0]
+  const viewport = () => findAll(tree, (n) => hasClass(n, 'tg-viewport'))[0]
+  const key = (k: string) => {
+    let prevented = false
+    return { event: { key: k, currentTarget: {}, preventDefault: () => (prevented = true) } as unknown as Event, prevented: () => prevented }
+  }
+  return {
+    log,
+    get selectedId() {
+      return selectedId
+    },
+    redraw: () => (tree = draw()),
+    get tree() {
+      return tree
+    },
+    node,
+    classed,
+    root,
+    viewport,
+    key,
+    click(id: string) {
+      node(id).on.click(fakeEvent())
+      tree = draw()
+    }
+  }
+}
+
+test('a first click selects a task: its transitive dependencies and dependents and their lines stay lit, the rest muted', () => {
+  const g = selectionHarness(chainBoard())
+  assert.equal(findAll(g.tree, (n) => hasClass(n, 'tg-selection')).length, 0, 'no selection bar before a selection')
+  g.click('DE-03')
+  assert.deepEqual(g.log, ['select:DE-03'], 'the first click selects and does not open')
+  assert.deepEqual(g.classed('is-active'), ['DE-03'])
+  assert.deepEqual(g.classed('is-selected'), ['DE-03'])
+  assert.deepEqual(g.classed('is-dependency').sort(), ['DE-01', 'DE-02'])
+  assert.deepEqual(g.classed('is-dependent').sort(), ['DE-04', 'DE-05'])
+  assert.deepEqual(g.classed('is-muted'), ['DE-06'])
+  const edges = findAll(g.tree, (n) => hasClass(n, 'tg-edge'))
+  assert.deepEqual(edges.filter((e) => hasClass(e, 'is-highlighted')).map((e) => e.key).sort(), ['DE-01->DE-02', 'DE-02->DE-03', 'DE-03->DE-04', 'DE-04->DE-05'])
+  assert.deepEqual(edges.filter((e) => hasClass(e, 'is-muted')).map((e) => e.key), ['DE-01->DE-06'])
+  assert.equal(textOf(findAll(g.tree, (n) => hasClass(n, 'tg-summary'))), 'DE-03 selected · 2 dependencies · 2 dependents')
+
+  // The selection bar names the task and leaves an empty slot for its actions.
+  const bar = findAll(g.tree, (n) => hasClass(n, 'tg-selection'))[0]
+  assert.ok(bar)
+  assert.ok(textOf([bar]).includes('DE-03') && textOf([bar]).includes('Task DE-03'))
+  assert.ok(textOf([bar]).includes('Click it again to open it'))
+  const slot = findAll([bar], (n) => hasClass(n, 'tg-selection-actions'))[0]
+  assert.equal(slot.attrs['data-slot'], 'task-actions')
+  assert.equal(slot.children.length, 0)
+
+  // Hovering another task keeps the selection lit.
+  g.node('DE-06').on.mouseenter(fakeEvent())
+  g.redraw()
+  assert.deepEqual(g.classed('is-active'), ['DE-03'])
+  assert.deepEqual(g.classed('is-muted'), ['DE-06'])
+})
+
+test('clicking another task moves the selection; a second click on the selected task opens it', () => {
+  const g = selectionHarness(chainBoard())
+  g.click('DE-03')
+  g.click('DE-06')
+  assert.deepEqual(g.log, ['select:DE-03', 'select:DE-06'])
+  assert.deepEqual(g.classed('is-selected'), ['DE-06'])
+  assert.deepEqual(g.classed('is-dependency'), ['DE-01'])
+  assert.deepEqual(g.classed('is-dependent'), [])
+  assert.deepEqual(g.classed('is-muted').sort(), ['DE-02', 'DE-03', 'DE-04', 'DE-05'])
+
+  g.click('DE-06')
+  assert.deepEqual(g.log, ['select:DE-03', 'select:DE-06', 'open:DE-06'], 'the second click opens and keeps the selection')
+  assert.equal(g.selectedId, 'DE-06')
+})
+
+test('a click on the background or Escape clears the selection; a click on a task does not count as background', () => {
+  const g = selectionHarness(chainBoard())
+  g.click('DE-02')
+
+  // The click event of a node also bubbles to the viewport: that one keeps the selection.
+  g.viewport().on.click({ target: { closest: (sel: string) => (sel === '.tg-node' ? {} : null) } } as unknown as Event)
+  assert.equal(g.selectedId, 'DE-02')
+
+  g.viewport().on.click({ target: { closest: () => null } } as unknown as Event)
+  g.redraw()
+  assert.deepEqual(g.log, ['select:DE-02', 'select:null'])
+  assert.equal(g.classed('is-active').length + g.classed('is-muted').length, 0, 'nothing highlighted or muted')
+  assert.equal(findAll(g.tree, (n) => hasClass(n, 'tg-selection')).length, 0)
+
+  // Background clicks with nothing selected report nothing.
+  g.viewport().on.click({ target: null } as unknown as Event)
+  assert.deepEqual(g.log, ['select:DE-02', 'select:null'])
+
+  g.click('DE-04')
+  const other = g.key('a')
+  g.root().on.keydown(other.event)
+  assert.equal(g.selectedId, 'DE-04', 'other keys leave the selection')
+  assert.equal(other.prevented(), false)
+  const esc = g.key('Escape')
+  g.root().on.keydown(esc.event)
+  g.redraw()
+  assert.equal(g.selectedId, null)
+  assert.ok(esc.prevented())
+  assert.deepEqual(g.classed('is-selected'), [])
+
+  // Escape with nothing selected does nothing.
+  const again = g.key('Escape')
+  g.root().on.keydown(again.event)
+  assert.equal(again.prevented(), false)
+  assert.deepEqual(g.log, ['select:DE-02', 'select:null', 'select:DE-04', 'select:null'])
+})
+
+test('Enter and Space on a focused task select it, then open it, once per key press', () => {
+  const g = selectionHarness(chainBoard())
+  g.node('DE-05').on.focus(fakeEvent())
+  g.redraw()
+  assert.deepEqual(g.classed('is-active'), ['DE-05'], 'focus alone highlights without selecting')
+  assert.equal(g.selectedId, null)
+
+  const enter = g.key('Enter')
+  g.node('DE-05').on.keydown(enter.event)
+  g.redraw()
+  assert.ok(enter.prevented(), 'Enter does not also fire the button click')
+  assert.equal(g.selectedId, 'DE-05')
+  assert.deepEqual(g.classed('is-dependency').sort(), ['DE-01', 'DE-02', 'DE-03', 'DE-04'])
+
+  const space = g.key(' ')
+  g.node('DE-05').on.keydown(space.event)
+  assert.ok(space.prevented())
+  const spaceUp = g.key(' ')
+  g.node('DE-05').on.keyup(spaceUp.event)
+  assert.ok(spaceUp.prevented(), "Space's keyup click is cancelled")
+  assert.deepEqual(g.log, ['select:DE-05', 'open:DE-05'])
+
+  // A held key's repeats do nothing.
+  g.node('DE-05').on.keydown({ key: 'Enter', repeat: true, preventDefault() {} } as unknown as Event)
+  assert.deepEqual(g.log, ['select:DE-05', 'open:DE-05'])
+
+  const tab = g.key('Tab')
+  g.node('DE-05').on.keydown(tab.event)
+  assert.equal(tab.prevented(), false)
+  assert.deepEqual(g.log, ['select:DE-05', 'open:DE-05'])
+})
+
+test('without onSelectTask a click opens the task at once, and a selection hidden by a filter shows no bar', () => {
+  const opened: string[] = []
+  const tree = drawGraph({ board: chainBoard(), onOpenTask: (id) => opened.push(id) })
+  findAll(tree, (n) => n.attrs['data-task-id'] === 'DE-02')[0].on.click(fakeEvent())
+  assert.deepEqual(opened, ['DE-02'])
+  assert.ok(textOf(findAll(tree, (n) => hasClass(n, 'tg-hint'))).includes('Click a task to inspect'))
+
+  const hidden = drawGraph({
+    board: chainBoard(),
+    matchedIds: new Set(['DE-01', 'DE-02']),
+    hideUnmatched: true,
+    selectedId: 'DE-05',
+    onSelectTask: () => {}
+  })
+  assert.equal(findAll(hidden, (n) => hasClass(n, 'tg-selection')).length, 0)
+  assert.equal(findAll(hidden, (n) => hasClass(n, 'is-muted')).length, 0)
+
+  // The action slot takes what renderSelectionActions draws.
+  const filled = drawGraph({ board: chainBoard(), selectedId: 'DE-01', onSelectTask: () => {}, renderSelectionActions: (t) => dom('span', { class: 'probe' }, `actions:${t.id}`) })
+  assert.equal(textOf(findAll(filled, (n) => hasClass(n, 'probe'))), 'actions:DE-01')
 })

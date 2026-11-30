@@ -302,6 +302,45 @@ test('computeHighlight returns direct dependencies, direct dependents and their 
   assert.equal(isolated.dependents.size, 0)
 })
 
+test('computeHighlight with transitive follows every chain both ways, with the lines between, and ends on cycles', () => {
+  const layout = buildGraphLayout({
+    groups: [group('T')],
+    tasks: [
+      task('T-01'),
+      task('T-02', { dependsOn: ['T-01'] }),
+      task('T-03', { dependsOn: ['T-02'] }),
+      task('T-04', { dependsOn: ['T-02'] }),
+      task('T-05', { dependsOn: ['T-03'] }),
+      task('T-06'),
+      task('T-07', { dependsOn: ['T-01', 'T-06'] })
+    ]
+  })
+  const h = computeHighlight(layout, 'T-03', { transitive: true })!
+  assert.deepEqual([...h.dependencies].sort(), ['T-01', 'T-02'])
+  assert.deepEqual([...h.dependents], ['T-05'])
+  assert.deepEqual([...h.dependencyEdges].sort(), ['T-01->T-02', 'T-02->T-03'])
+  assert.deepEqual([...h.dependentEdges], ['T-03->T-05'])
+  assert.equal(h.dependents.has('T-04'), false, "a dependency's other dependents are not the task's")
+  assert.equal(h.dependencies.has('T-06'), false)
+  assert.deepEqual([...computeHighlight(layout, 'T-03')!.dependencies], ['T-02'], 'direct by default')
+
+  // On a cycle the walk stops, every task on it is both a dependency and a dependent, and the task is neither.
+  const cycle = buildGraphLayout({
+    groups: [group('T')],
+    tasks: [task('T-01', { dependsOn: ['T-03'] }), task('T-02', { dependsOn: ['T-01'] }), task('T-03', { dependsOn: ['T-02'] })]
+  })
+  const c = computeHighlight(cycle, 'T-01', { transitive: true })!
+  assert.deepEqual([...c.dependencies].sort(), ['T-02', 'T-03'])
+  assert.deepEqual([...c.dependents].sort(), ['T-02', 'T-03'])
+  assert.deepEqual([...c.dependencyEdges].sort(), ['T-01->T-02', 'T-02->T-03', 'T-03->T-01'])
+  assert.deepEqual([...c.dependentEdges].sort(), ['T-01->T-02', 'T-02->T-03', 'T-03->T-01'])
+
+  // A task that depends on itself keeps itself as a direct dependency, as before, but not transitively.
+  const self = buildGraphLayout({ groups: [group('T')], tasks: [task('T-01', { dependsOn: ['T-01'] })] })
+  assert.deepEqual([...computeHighlight(self, 'T-01')!.dependencies], ['T-01'])
+  assert.deepEqual([...computeHighlight(self, 'T-01', { transitive: true })!.dependencies], [])
+})
+
 test('lays out recorded boards from board.ts cleanly', () => {
   const mixed = buildGraphLayout(recordedBoard(LIST_MIXED, STATUS_MIXED))
   assert.equal(mixed.tierCount, 2)

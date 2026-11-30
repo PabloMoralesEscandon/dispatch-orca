@@ -1,7 +1,9 @@
 // Tier graph view for the main-area board editor (issue #20, MV-05): draws tier columns left to
 // right in crossing-reducing order, SVG dependency lines from dependency to dependent, list-parity
 // state colours, review flag and assigned actor on nodes, cycle and unknown-dependency warnings,
-// and hover/focus/selection highlighting of dependencies and dependents.
+// and hover/focus highlighting of dependencies and dependents. A click (or Enter/Space) selects a
+// task (MV-09): its transitive dependencies and dependents stay highlighted until another task is
+// selected, the background is clicked or Escape is pressed; a click on the selected task opens it.
 //
 // Imports from `./runtime.ts` (which is `orca` inside src/editor/index.html's import map) so the
 // component renders and patches identically in the editor frame and in Node tests.
@@ -23,12 +25,25 @@ export type TierGraphProps = {
    * board. Ignored without `matchedIds`.
    */
   hideUnmatched?: boolean
-  /** Selected task id, highlighted with its dependencies and dependents when nothing is hovered. */
+  /**
+   * Selected task id (MV-09): highlighted with its transitive dependencies and dependents, ahead of
+   * hover and focus, the rest muted. Ignored while the task is not on the layout.
+   */
   selectedId?: string | null
   /** Controlled hovered task id (optional; omit to use the component's own pointer hover state). */
   hoveredId?: string | null
-  /** Called when a task node is pressed (MV-06 wires this to open the task inspector). */
-  onSelectTask?: (id: string) => void
+  /**
+   * Called to change the selection: with a task id when a task other than the selected one is
+   * clicked (or gets Enter/Space), with null when the background is clicked or Escape is pressed.
+   */
+  onSelectTask?: (id: string | null) => void
+  /**
+   * Called when the selected task is clicked again (or gets Enter/Space): opens the task inspector.
+   * Without `onSelectTask`, every click opens the task.
+   */
+  onOpenTask?: (id: string) => void
+  /** Fills the selected task's action bar (the slot under the summary while a task is selected). */
+  renderSelectionActions?: (task: TaskView) => ONode
   /** Called when pointer hover changes. */
   onHoverTask?: (id: string | null) => void
 }
@@ -219,7 +234,7 @@ function drawNode(
     matchedIds?: ReadonlySet<string>
     controlledHover: boolean
     pointerHover: string | null
-    onSelectTask?: (id: string) => void
+    activate: (id: string) => void
     onHoverTask?: (id: string | null) => void
   }
 ): OElement {
@@ -298,16 +313,34 @@ function drawNode(
           if (cur && cur.dir === dir && cur.id === node.id) set(focusedTask, null)
         },
         click: () => {
-          opts.onSelectTask?.(node.id)
+          opts.activate(node.id)
+        },
+        // Enter and Space act here rather than through the button's own click, so one key press is
+        // one activation; Space's click would come on keyup, which is cancelled for the same reason.
+        keydown: (e: Event) => {
+          const key = (e as KeyboardEvent).key
+          if (key !== 'Enter' && key !== ' ') return
+          e.preventDefault()
+          // A held key repeats: it must not run on from selecting into opening.
+          if (!(e as KeyboardEvent).repeat) opts.activate(node.id)
+        },
+        keyup: (e: Event) => {
+          if ((e as KeyboardEvent).key === ' ') e.preventDefault()
         }
       }
     }
   )
 }
 
-function summaryText(layout: GraphLayout, highlight: GraphHighlight | null, matchedIds?: ReadonlySet<string>, hiding = false): string {
+function summaryText(
+  layout: GraphLayout,
+  highlight: GraphHighlight | null,
+  matchedIds?: ReadonlySet<string>,
+  hiding = false,
+  selected = false
+): string {
   if (highlight) {
-    return `${highlight.activeId} · ${plural(highlight.dependencies.size, 'dependency', 'dependencies')} · ${plural(highlight.dependents.size, 'dependent')}`
+    return `${highlight.activeId}${selected ? ' selected' : ''} · ${plural(highlight.dependencies.size, 'dependency', 'dependencies')} · ${plural(highlight.dependents.size, 'dependent')}`
   }
   const parts = [
     ...(layout.tierCount > 0 ? [plural(layout.tierCount, 'tier')] : []),
@@ -327,7 +360,7 @@ function summaryText(layout: GraphLayout, highlight: GraphHighlight | null, matc
 
 /** Draws the board's tasks in tier columns with SVG dependency lines and hover highlighting. */
 export function TierGraph(props: TierGraphProps): OElement {
-  const { board, selectedId, hoveredId, onSelectTask, onHoverTask } = props
+  const { board, selectedId, hoveredId, onSelectTask, onOpenTask, onHoverTask } = props
   const hiding = props.hideUnmatched === true && props.matchedIds !== undefined
   // Hidden tasks are not drawn, so nothing left on the graph needs dimming.
   const matchedIds = hiding ? undefined : props.matchedIds
@@ -360,8 +393,19 @@ export function TierGraph(props: TierGraphProps): OElement {
   // A hovered or focused task can be hidden by a filter without its node seeing mouseleave or blur;
   // only ids on this layout count, so a hidden one neither shadows the selection nor comes back lit.
   const onLayout = (id: string | null | undefined) => (id && layout.nodeById.has(id) ? id : null)
-  const activeId = onLayout(pointerHover) ?? onLayout(focusHover) ?? onLayout(selectedId)
-  const highlight = computeHighlight(layout, activeId)
+  // A selection stays lit while the pointer or focus moves over other tasks (MV-09).
+  const selected = onLayout(selectedId)
+  const highlight = selected
+    ? computeHighlight(layout, selected, { transitive: true })
+    : computeHighlight(layout, onLayout(pointerHover) ?? onLayout(focusHover))
+
+  const activate = (id: string) => {
+    if (onSelectTask && id !== selectedId) onSelectTask(id)
+    else onOpenTask?.(id)
+  }
+  const clearSelection = () => {
+    if (selectedId != null) onSelectTask?.(null)
+  }
 
   // Partition edges so highlighted lines always paint on top of normal/muted lines in SVG.
   const backEdges: OElement[] = []
@@ -380,17 +424,22 @@ export function TierGraph(props: TierGraphProps): OElement {
     [
       ...warnings,
       dom('div', { class: 'tg-bar' }, [
-        dom('span', { class: 'tg-summary' }, summaryText(layout, highlight, props.matchedIds, hiding)),
+        dom('span', { class: 'tg-summary' }, summaryText(layout, highlight, props.matchedIds, hiding, selected !== null)),
         dom(
           'span',
           { class: 'tg-hint' },
-          highlight
-            ? 'Highlighting dependencies and dependents'
-            : onSelectTask
-              ? 'Hover to highlight dependencies · Click a task to inspect'
-              : 'Hover a task to highlight dependencies'
+          selected
+            ? 'Showing everything it depends on and everything that depends on it'
+            : highlight
+              ? 'Highlighting dependencies and dependents'
+              : onSelectTask
+                ? 'Hover to highlight dependencies · Click a task to select it'
+                : onOpenTask
+                  ? 'Hover to highlight dependencies · Click a task to inspect'
+                  : 'Hover a task to highlight dependencies'
         )
       ]),
+      ...(selected ? [SelectionBar(layout.nodeById.get(selected)!.task, onOpenTask !== undefined, props.renderSelectionActions)] : []),
       ...(hiding && layout.nodes.length === 0
         ? [dom('p', { class: 'tg-empty' }, 'Every task is hidden by the filters. Clear them, or turn off Hide filtered-out tasks.', { key: 'tg-empty' })]
         : []),
@@ -429,7 +478,7 @@ export function TierGraph(props: TierGraphProps): OElement {
               'div',
               { class: 'tg-nodes' },
               layout.nodes.map((node) =>
-                drawNode(board.dir, node, highlight, { selectedId, matchedIds, controlledHover, pointerHover, onSelectTask, onHoverTask })
+                drawNode(board.dir, node, highlight, { selectedId: selectedId === undefined ? undefined : selected, matchedIds, controlledHover, pointerHover, activate, onHoverTask })
               )
             )
           ],
@@ -448,9 +497,53 @@ export function TierGraph(props: TierGraphProps): OElement {
               }
             }
           }
-        )
+        ),
+        {
+          key: 'tg-viewport',
+          on: {
+            click: (e: Event) => {
+              if (!onTask(e.target)) clearSelection()
+            }
+          }
+        }
       )
     ],
-    { key: 'tier-graph' }
+    {
+      key: 'tier-graph',
+      on: {
+        keydown: (e: Event) => {
+          if ((e as KeyboardEvent).key !== 'Escape' || selectedId == null || !onSelectTask) return
+          e.preventDefault()
+          clearSelection()
+        }
+      }
+    }
+  )
+}
+
+/** Whether a click landed on a task node (or inside one) rather than on the graph's background. */
+function onTask(target: EventTarget | null): boolean {
+  const el = target as { closest?: (selector: string) => unknown } | null
+  return typeof el?.closest === 'function' && el.closest('.tg-node') !== null
+}
+
+/**
+ * The selected task's bar (MV-09): which task is selected, how to open or clear it, and the slot
+ * its actions go in (`renderSelectionActions`).
+ */
+function SelectionBar(task: TaskView, canOpen: boolean, renderActions?: (task: TaskView) => ONode): OElement {
+  const how = canOpen ? 'Click it again to open it · Esc or a click on the background clears' : 'Esc or a click on the background clears'
+  return dom(
+    'div',
+    { class: 'tg-selection', role: 'status', 'aria-label': `Selected task ${task.id}` },
+    [
+      dom('div', { class: 'tg-selection-task' }, [
+        dom('code', { class: 'o-code tg-node-id' }, task.id),
+        dom('span', { class: 'tg-selection-title' }, task.title || '(no title)'),
+        dom('span', { class: 'tg-selection-hint' }, how)
+      ]),
+      dom('div', { class: 'tg-selection-actions', 'data-slot': 'task-actions' }, renderActions?.(task) ?? null)
+    ],
+    { key: 'tg-selection' }
   )
 }

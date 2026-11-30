@@ -68,8 +68,12 @@ export type GraphViewProps = {
   matchedIds: ReadonlySet<string>
   /** The board's Hide filtered-out tasks switch: leave tasks outside `matchedIds` out of the graph (MV-08). */
   hideUnmatched: boolean
-  /** Opens the same task inspector as clicking a task in the list. */
-  onSelectTask: (id: string) => void
+  /** The graph's selected task (MV-09), kept per board while the inspector is open; null for none. */
+  selectedId: string | null
+  /** Selects a task, or clears the selection with null. */
+  onSelectTask: (id: string | null) => void
+  /** Opens the same task inspector as clicking a task in the list (the selected task's second click). */
+  onOpenTask: (id: string) => void
 }
 
 /** The state filter, the same for every board. */
@@ -83,6 +87,15 @@ const collapsed = atom<Record<string, boolean>>('collapsedGroups', {}, { persist
 const tasksView = atom<string>('tasksView', 'list', { persist: 'plugin' })
 /** Hide filtered-out tasks in the graph, per board directory (MV-08); off unless set. */
 const graphHide = atom<Record<string, boolean>>('graphHideFiltered', {}, { persist: 'plugin' })
+/**
+ * The graph's selected task per board directory (MV-09). Not persisted, and kept while the
+ * inspector is open so Back to board returns to the same selection.
+ */
+const graphSelection = atom<Record<string, string | null>>('graphSelection', {})
+
+function selectedIn(dir: string): string | null {
+  return read(graphSelection)[dir] ?? null
+}
 
 function hidesFiltered(dir: string): boolean {
   return read(graphHide)[dir] === true
@@ -276,7 +289,8 @@ function BoardList({
     if (mode === 'graph') onLeaveGraph?.()
     openScreen(board.dir, screen)
   }
-  const selectGraphTask = (id: string) => {
+  const selectGraphTask = (id: string | null) => set(graphSelection, { ...read(graphSelection), [board.dir]: id })
+  const openGraphTask = (id: string) => {
     onLeaveGraph?.()
     openTask(board, id)
   }
@@ -329,7 +343,15 @@ function BoardList({
               {matchedIds.size === 0 ? (
                 <GraphNothingMatches key="graph-empty" board={board} filters={filters} hidden={hidesFiltered(board.dir)} />
               ) : null}
-              {renderGraph({ board, filters, matchedIds, hideUnmatched: hidesFiltered(board.dir), onSelectTask: selectGraphTask })}
+              {renderGraph({
+                board,
+                filters,
+                matchedIds,
+                hideUnmatched: hidesFiltered(board.dir),
+                selectedId: selectedIn(board.dir),
+                onSelectTask: selectGraphTask,
+                onOpenTask: openGraphTask
+              })}
             </Stack>
           ) : (
             <Sections board={board} filters={filters} slug={v.repo.slug} progressMap={progressMap} attentionIds={attentionIds} />
