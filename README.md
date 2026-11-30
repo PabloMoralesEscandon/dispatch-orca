@@ -109,7 +109,14 @@ repo's name:
   updating live as `dispatch.json` changes even while the panel is closed, and hiding when no board
   is focused. Clicking it opens the **Dispatch** panel.
 - **Inspector:** a task's title opens it: the full description, dependencies (with blockers) and
-  dependents, commits, workspace, linked issue and history.
+  dependents, commits, workspace, linked issue and history. **Open diff** (for a task with recorded
+  commits or an active workspace) shows its changes from `task.diff` in place of the inspector: each
+  commit, or the workspace branch against main and its uncommitted changes, with the changed files
+  and their counts; each file opens to its patch in monospace, added and removed lines tinted with
+  the theme's success and danger tones, plus the note when the worker cut the diff and its errors.
+  **Back to task** returns. Orca's own diff view is not used: plugins have no host method for it and
+  `orca file diff` shows only a worktree's uncommitted changes. One render draws at most 96K
+  characters of the open patches.
 - **Workspaces tab:** lists the board's Dispatch workspaces next to their matching Orca worktrees
   (plus any other non-main Orca worktrees of the repo), showing branch, task state, whether the
   worktree is dirty (`git status --porcelain`), whether it still exists, an **Open** button
@@ -297,6 +304,7 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/logs.ts` | The Logs filters, their `dispatch log` argv, reading log records, each filter's choices and the summary line (pure). |
 | `src/workspaces.ts` | Parses Dispatch workspaces and Orca worktrees, pairs them, classifies orphans, plans safe "Prune done", sorts them, computes summaries and formats `workspace.open` / prune errors and outcomes (pure). |
 | `src/inspector.tsx` | The task inspector, the task and group forms, and running actions. |
+| `src/diff-panel.tsx` | The inspector's diff screen (BP-05): `task.diff` as files with counts, collapsible tinted patches, the cut note and errors. |
 | `src/actions.ts` | Actions → dispatch argv, Dispatch's results, which actions a task offers (pure). |
 | `src/worktree.ts` | The `orca worktree create` argv that links a task's issue (pure). |
 | `src/run-task.ts` | "Run with agent": worktree, adopt, start, launch, and the rollback. |
@@ -360,7 +368,7 @@ run one at a time:
 ```sh
 orca plugin validate .    # the manifest and files, as Orca loads them
 orca plugin test .        # every *.test.ts(x), spike/ included
-orca plugin check .       # renders the panel per scenario in src/panel.check.ts (empty, mixed, inspector, linked-task, run-ready, run-sequence, …)
+orca plugin check .       # renders the panel per scenario in src/panel.check.ts (empty, mixed, inspector, linked-task, run-ready, run-sequence, diff-small, diff-large, …)
 ```
 
 They run on this machine and do not need the Orca app running. Tests run on `node` from PATH when

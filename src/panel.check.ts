@@ -10,13 +10,14 @@ import { parseTaskDetail } from './board.ts'
 import { LIST_RICH, RECORDED, SHOW_RICH, STATUS_RICH } from './fixtures-actions.ts'
 import { LIST_DONE, LIST_EMPTY, LIST_MIXED, recordedBoard, STATUS_DONE, STATUS_EMPTY, STATUS_MIXED } from './fixtures.ts'
 import { LIST_ISSUE, RECORDED_ISSUES, SHOW_ISSUE, STATUS_ISSUE } from './fixtures-issues.ts'
+import { DIFF_ERRORS, recordedTaskDiff } from './fixtures-diff.ts'
 import { recordedHarnessList } from './fixtures-harnesses.ts'
 import { RUN_DISPATCH, RUN_ORCA } from './fixtures-run.ts'
 import { DISPATCH_MISSING, recordedDispatch, recordedDoctor, recordedGh, recordedHarnesses, recordedReport, recordedSkills } from './fixtures-setup-report.ts'
 import { LOG_RUNS } from './fixtures-log.ts'
 import { parseLogRecord } from './logs.ts'
 import { ORCA_WORKTREES_MIXED, WORKSPACE_LIST_MIXED, WS_REPO_ID } from './fixtures-workspaces.ts'
-import type { AgentProgress, BoardData, BoardView, DispatchWorkspace, LogData, LogRecord, OrcaWorktree, SetupReport, TaskDetail, WorkspacesData } from './protocol.ts'
+import type { AgentProgress, BoardData, BoardView, DispatchWorkspace, LogData, LogRecord, OrcaWorktree, SetupReport, TaskDetail, TaskDiffAnswer, WorkspacesData } from './protocol.ts'
 import { pairWorkspaces, parseDispatchWorkspace, parseOrcaWorktree, sortWorkspaceEntries } from './workspaces.ts'
 
 const repo = { id: 'repo-id', name: 'dispatch-orca', path: '/Users/me/orca/dispatch-orca', slug: 'PabloMoralesEscandon/dispatch-orca' }
@@ -47,6 +48,23 @@ const refusalOf = (name: string) => {
 }
 /** DE-01 of the issue board, with its link cleared: what Link issue starts from. */
 const UNLINKED = { ...(parseTaskDetail(LIST_ISSUE.tasks[0]) as TaskDetail), issue: null }
+
+/** The diff screen on DE-02 (BP-05) with these files of its first part open. */
+const diffOn = (paths: string[]) => ({
+  plugin: { screens: { [DIR]: { kind: 'diff', id: 'DE-02' } }, diffOpenFiles: Object.fromEntries(paths.map((p) => [`${DIR}\nDE-02\n0\n${p}`, true])) }
+})
+const diffAnswer = (answer: TaskDiffAnswer) => ({
+  'board.current': () => bound(RICH),
+  'task.show': () => ({ ok: true as const, task: parseTaskDetail(SHOW_RICH.tasks[0]) as TaskDetail, stamp: 'stamp-1' }),
+  'task.diff': () => answer
+})
+const LARGE_DIFF = recordedTaskDiff('large', DIR)
+/** Whole files past the render budget, then the one the worker cut and one it left without a patch. */
+const LARGE_OPEN = [
+  ...LARGE_DIFF.parts[0].files.slice(0, 6).map((f) => f.path),
+  LARGE_DIFF.parts[0].files.find((f) => f.truncated && f.patch !== '')!.path,
+  LARGE_DIFF.parts[0].files[499].path
+]
 
 /** The board recorded for DO-07 (src/fixtures-run.ts) and its tasks as Dispatch printed them. */
 const runDoc = (name: string) => JSON.parse(RUN_DISPATCH[name].stdout) as { tasks: { id: string }[] }
@@ -426,6 +444,30 @@ export default defineCheck(withSetup({
       'board.current': () => bound(RICH),
       'task.show': () => ({ ok: true, task: parseTaskDetail(SHOW_RICH.tasks[0]) as TaskDetail, stamp: 'stamp-1' })
     }
+  },
+  /** BP-05: DE-02's diff from its recorded commit (src/fixtures-diff.ts), keep.txt and the type change opened: tinted added, removed and hunk lines. */
+  'diff-small': {
+    events: focused,
+    persisted: diffOn(['keep.txt', 'link-target']),
+    requests: diffAnswer({ ok: true, data: recordedTaskDiff('small', DIR) })
+  },
+  /** BP-05: a diff past the worker's limits: the cut note, files left out, a cut patch open and the render budget's notice. */
+  'diff-large': {
+    events: focused,
+    persisted: diffOn(LARGE_OPEN),
+    requests: diffAnswer({ ok: true, data: LARGE_DIFF })
+  },
+  /** BP-05: a workspace with nothing changed yet against main. */
+  'diff-empty': {
+    events: focused,
+    persisted: diffOn([]),
+    requests: diffAnswer({ ok: true, data: recordedTaskDiff('empty', DIR) })
+  },
+  /** BP-05: git failed reading a recorded commit: the message, command and git's output, with Try again. */
+  'diff-failed': {
+    events: focused,
+    persisted: diffOn([]),
+    requests: diffAnswer({ ok: false, error: DIFF_ERRORS.git_failed })
   },
   /** New task with a draft Dispatch refused: its invalid_title error is shown under the form, the title marked. */
   'new-task-error': {

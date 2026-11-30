@@ -249,3 +249,59 @@ export function totals(files: readonly DiffEntry[]): { additions: number; deleti
   }
   return { additions, deletions }
 }
+
+/** How the panel colours a stretch of patch lines (BP-05). */
+export type PatchLineKind = 'meta' | 'hunk' | 'context' | 'added' | 'removed'
+
+/** Consecutive patch lines of one kind, drawn as one monospace block. */
+export type PatchRun = { kind: PatchLineKind; text: string; lines: number }
+
+/** What the panel may still draw in one render: patch characters and runs (each a few nodes). */
+export type RenderBudget = { chars: number; runs: number }
+
+export type PatchView = {
+  runs: PatchRun[]
+  /** Lines drawn, and the lines the patch has; fewer drawn when the budget ran out. */
+  shown: number
+  total: number
+}
+
+/**
+ * Splits a file's patch into runs of one kind, spending `budget` (it is changed in place, so the
+ * caller can share it across files): headers (`diff --git` to the first `@@`) and `\ No newline`
+ * notes are `meta`, `@@` lines `hunk`, then `+`, `-` and the rest. Stops at a whole line once the
+ * budget is spent.
+ */
+export function patchRuns(patch: string, budget: RenderBudget): PatchView {
+  const lines = patch === '' ? [] : patch.split('\n')
+  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
+  const runs: PatchRun[] = []
+  let header = false
+  let shown = 0
+  for (const line of lines) {
+    let kind: PatchLineKind
+    if (line.startsWith('diff --git ')) {
+      header = true
+      kind = 'meta'
+    } else if (line.startsWith('@@')) {
+      header = false
+      kind = 'hunk'
+    } else if (header || line.startsWith('\\')) kind = 'meta'
+    else if (line.startsWith('+')) kind = 'added'
+    else if (line.startsWith('-')) kind = 'removed'
+    else kind = 'context'
+    const last = runs[runs.length - 1]
+    const extends_ = last !== undefined && last.kind === kind
+    if (budget.chars < line.length + 1 || (!extends_ && budget.runs < 1)) break
+    budget.chars -= line.length + 1
+    if (extends_) {
+      last.text += `\n${line}`
+      last.lines++
+    } else {
+      budget.runs--
+      runs.push({ kind, text: line, lines: 1 })
+    }
+    shown++
+  }
+  return { runs, shown, total: lines.length }
+}

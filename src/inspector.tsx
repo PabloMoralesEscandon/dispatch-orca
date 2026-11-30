@@ -33,6 +33,7 @@ import { ACTION_LABELS, actionArgs, actionErrorTitle, describeResult, issueRef, 
 import { acting, applied, isActing, scopeKey, screenClosed, showLog } from './acting.ts'
 import { progressBadge, progressForTask } from './agent-progress.ts'
 import { AgentProgressSection, readAgentProgress, sendAgentBack } from './agent-progress-panel.tsx'
+import { DiffView, hasDiff, loadDiff, syncDiff } from './diff-panel.tsx'
 import { issueLabel } from './filters.ts'
 import { RunSection } from './run-panel.tsx'
 import { BlockedNote, blockedReason } from './setup-panel.tsx'
@@ -42,6 +43,8 @@ import type { ActionAnswer, ActionError, ActionResult, BoardData, SendBackAnswer
 export type Screen =
   | { kind: 'task'; id: string }
   | { kind: 'edit'; id: string }
+  /** The task's diff (BP-05); Back returns to the task. */
+  | { kind: 'diff'; id: string }
   | { kind: 'new-task'; group?: string }
   | { kind: 'new-group' }
 
@@ -121,6 +124,12 @@ export function openTask(board: BoardData, id: string): void {
   syncDetail(board)
 }
 
+/** Shows the task's diff in place of the inspector (BP-05). */
+export function openDiff(board: BoardData, id: string): void {
+  openScreen(board.dir, { kind: 'diff', id })
+  void loadDiff(board.dir, id, board.stamp)
+}
+
 /** The inspected task's id on `board`, if the inspector or its edit form is open. */
 function inspectedId(dir: string): string | null {
   const s = screenOf(dir)
@@ -133,6 +142,8 @@ function inspectedId(dir: string): string | null {
  */
 export function syncDetail(board: BoardData | null): void {
   if (!board) return
+  const s = screenOf(board.dir)
+  if (s?.kind === 'diff') return syncDiff(board, s.id)
   const id = inspectedId(board.dir)
   if (!id) return
   const d = read(detail)
@@ -541,6 +552,23 @@ function TaskBody({ board, task, slug, repoId }: { board: BoardData; task: TaskD
             None recorded.
           </Text>
         )}
+        {hasDiff(task) ? (
+          <Row gap="xs">
+            <Button
+              size="xs"
+              variant="outline"
+              icon="code"
+              tooltip={
+                task.commitRefs.length > 0
+                  ? `Show the changes of the ${task.commitRefs.length === 1 ? 'recorded commit' : `${task.commitRefs.length} recorded commits`} (git show, read-only)`
+                  : `Show the workspace's changes: ${task.workspace?.branch ?? 'its branch'} against the main branch, and what is not committed yet (git diff, read-only)`
+              }
+              onPress={() => openDiff(board, task.id)}
+            >
+              Open diff
+            </Button>
+          </Row>
+        ) : null}
       </Stack>
 
       <Stack gap="xs">
@@ -1047,6 +1075,8 @@ export function ScreenView({ board, screen, slug, repoId = null }: { board: Boar
       return <Inspector board={board} id={screen.id} slug={slug} repoId={repoId} />
     case 'edit':
       return <EditTaskForm board={board} id={screen.id} />
+    case 'diff':
+      return <DiffView board={board} id={screen.id} onBack={() => openTask(board, screen.id)} />
     case 'new-task':
       return <NewTaskForm board={board} group={screen.group} />
     case 'new-group':
