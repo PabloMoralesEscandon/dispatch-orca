@@ -420,7 +420,10 @@ button.o-listitem:hover,
 .tg-selection-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--o-xs);
+  min-width: 0;
+  max-width: 100%;
 }
 .tg-selection-actions:empty {
   display: none;

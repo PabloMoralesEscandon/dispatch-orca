@@ -54,6 +54,7 @@ import { LogsView } from './logs-panel.tsx'
 import type { AgentProgress, BoardData, BoardView, StateCounts, TaskView } from './protocol.ts'
 import { BlockedNote, blockedReason } from './setup-panel.tsx'
 import { WorkspacesView } from './workspaces-panel.tsx'
+import { GraphTaskActions } from './graph-actions.tsx'
 
 /** A board drawn with more rows than this is cut, to stay inside Orca's render limits. */
 export const MAX_ROWS = 200
@@ -74,6 +75,8 @@ export type GraphViewProps = {
   onSelectTask: (id: string | null) => void
   /** Opens the same task inspector as clicking a task in the list (the selected task's second click). */
   onOpenTask: (id: string) => void
+  /** The selected task's quick actions (MV-10), for the graph's selection bar. */
+  selectionActions: (task: TaskView) => OrcaNode
 }
 
 /** The state filter, the same for every board. */
@@ -294,6 +297,14 @@ function BoardList({
     onLeaveGraph?.()
     openTask(board, id)
   }
+  // After a quick action the selection stays on its task, unless another task was selected meanwhile.
+  const followGraphTask = (id: string) => {
+    const now = selectedIn(board.dir)
+    if (now === null || now === id) selectGraphTask(id)
+  }
+  const selectionActions = (task: TaskView) => (
+    <GraphTaskActions board={board} task={task} repoId={v.repo.id} onFollow={followGraphTask} onLeaveGraph={onLeaveGraph} />
+  )
   const matchedIds = mode === 'graph' ? matchingTaskIds(board, filters, attentionIds) : null
   const createButtons = (
     <Row gap="xs" wrap>
@@ -350,7 +361,8 @@ function BoardList({
                 hideUnmatched: hidesFiltered(board.dir),
                 selectedId: selectedIn(board.dir),
                 onSelectTask: selectGraphTask,
-                onOpenTask: openGraphTask
+                onOpenTask: openGraphTask,
+                selectionActions
               })}
             </Stack>
           ) : (

@@ -246,8 +246,15 @@ directory you choose and binds it. Data comes from `dispatch list all --json` an
 board, filters, inspector, actions, Workspaces and Logs tabs and Setup as the sidebar, plus a **List / Graph**
 switch in the Tasks tab (the sidebar stays a list). The Graph view lays tasks out in tier columns
 left to right with SVG dependency lines, state colours, cycle and unknown-dependency warnings, and
-hover/focus highlighting; clicking any node opens the same task inspector as the list, and filters
-and search dim non-matching tasks in place. The **Hide filtered-out tasks** switch, kept per board,
+hover/focus highlighting; a click selects a node (its whole dependency chain stays lit) and a
+second click opens the same task inspector as the list, and filters and search dim non-matching
+tasks in place. The selected task's bar offers **quick actions** by state, through the inspector's
+own requests and Dispatch commands: **Ready** and **Ready without review** on a proposed or paused
+task, **Run with agent** (the installed-harness picker with the board's last choice, and the
+pre-run skills check) on a ready one, and **Open diff** and **Mark reviewed** (`dispatch review`)
+on one in review. Outcomes and errors show in the bar, the board redraws from the action's answer
+with the selection still on the task, and while Setup blocks actions the buttons stay disabled
+with its reason. The **Hide filtered-out tasks** switch, kept per board,
 leaves them out instead (by default the done ones): the graph is laid out again without them and
 their dependency lines, while every task keeps the tier it has on the full board.
 The file only names the board's workflow directory (absolute, or starting with `~`):
@@ -296,7 +303,8 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/board-session.tsx` | The board a surface shows and how it stays current: re-reads on `board.changed`, the watch re-arm, action answers. Each surface sets how it asks for its board. |
 | `src/editor/index.html`, `src/editor/main.tsx` | The board editor for `.dispatch` files: the board file's directory → `board.open`, the board-file states, drawn by the shared board modules with the List/Graph switch wired to `TierGraph`. |
 | `src/editor/runtime.ts`, `src/editor/editor.css` | The `orca` module inside the editor frame: atoms, the worker bridge and Orca's components drawn as DOM, so the shared modules run there unchanged. |
-| `src/editor/tier-graph.ts` | The tier graph view inside the editor frame: tier columns, SVG dependency lines, state colours, cycle and unknown-dependency warnings, and hover highlighting. |
+| `src/editor/tier-graph.ts` | The tier graph view inside the editor frame: tier columns, SVG dependency lines, state colours, cycle and unknown-dependency warnings, hover highlighting, and the selected task's bar. |
+| `src/graph-actions.tsx` | The selected graph task's quick actions by state (Ready, Run with agent, Open diff, Mark reviewed), through the inspector's requests. |
 | `src/editor/launcher-doc.ts` | The board file as the editor syncs it with Orca (`orca.document.session`), and its one edit. |
 | `src/launcher.ts` | The `.dispatch` board file format (pure). |
 | `src/workspaces-panel.tsx` | The Workspaces tab: lists Dispatch workspaces next to their Orca worktrees, opens them in Orca, flags orphans and runs safe "Prune done" with confirmation. |

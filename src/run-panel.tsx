@@ -125,8 +125,14 @@ function agentName(repoId: string | null, agent: string): string {
   return (repoId ? offered(repoId).harnesses?.find((h) => h.id === agent)?.name : undefined) ?? agent
 }
 
+/**
+ * What Run with agent needs of a task: the inspector's `TaskDetail` or a board row (`TaskView`,
+ * the graph's quick actions, MV-10). Only whether there is a workspace matters, not its shape.
+ */
+export type RunTask = Pick<TaskDetail, 'id' | 'state' | 'assignedTo' | 'requiresReview' | 'dependents' | 'issue'> & { workspace: object | null }
+
 /** Only a ready task nobody holds can be run; Dispatch's adopt would refuse anything else. */
-export function runnable(task: Pick<TaskDetail, 'state' | 'assignedTo' | 'workspace'>): boolean {
+export function runnable(task: Pick<RunTask, 'state' | 'assignedTo' | 'workspace'>): boolean {
   return task.state === 'ready' && !task.assignedTo && !task.workspace
 }
 
@@ -299,8 +305,11 @@ function clearSwitchError(dir: string, id: string): void {
   set(switchErrors, errors)
 }
 
-/** The inspector's "Run with an agent" block: the form on a runnable task, pre-run check, then the outcome. */
-export function RunSection({ board, task, repoId }: { board: BoardData; task: TaskDetail; repoId: string | null }) {
+/**
+ * The inspector's "Run with an agent" block: the form on a runnable task, pre-run check, then the
+ * outcome. `compact` (the graph's action bar, MV-10) leaves out the heading and the explanation.
+ */
+export function RunSection({ board, task, repoId, compact = false }: { board: BoardData; task: RunTask; repoId: string | null; compact?: boolean }) {
   const dir = board.dir
   const k = scopeKey(dir, task.id)
   const list = repoId ? offered(repoId) : null
@@ -329,6 +338,7 @@ export function RunSection({ board, task, repoId }: { board: BoardData; task: Ta
           canChain={canChain}
           sequence={sequence}
           showSkillsHint={!promptMine && !checkingMine}
+          compact={compact}
         />
       ) : null}
       {checkingMine && !mine ? (
@@ -355,20 +365,22 @@ function RunForm({
   choice,
   canChain,
   sequence,
-  showSkillsHint
+  showSkillsHint,
+  compact
 }: {
   dir: string
-  task: TaskDetail
+  task: RunTask
   repoId: string
   offeredList: { harnesses: Harness[] | null; note: string | null; tone: 'warning' | null }
   choice: Harness | null
   canChain: boolean
   sequence: boolean
   showSkillsHint: boolean
+  compact: boolean
 }) {
   const k = scopeKey(dir, task.id)
   const { harnesses, note, tone } = offeredList
-  const heading = (
+  const heading = compact ? null : (
     <Text size="sm" weight="semibold">
       Run with an agent
     </Text>
@@ -439,9 +451,11 @@ function RunForm({
           onChange={(checked) => set(runSequence, { ...read(runSequence), [k]: checked })}
         />
       ) : null}
-      <Text muted size="xs">
-        {`Creates the worktree ${name}${task.issue ? ` linked to the issue` : ''} with ${choice.name} in its first tab, records it in Dispatch, starts ${task.id} as ${agent} and then hands ${choice.name} a brief: commit on the branch, do not push, finish with dispatch finish.`}
-      </Text>
+      {compact ? null : (
+        <Text muted size="xs">
+          {`Creates the worktree ${name}${task.issue ? ` linked to the issue` : ''} with ${choice.name} in its first tab, records it in Dispatch, starts ${task.id} as ${agent} and then hands ${choice.name} a brief: commit on the branch, do not push, finish with dispatch finish.`}
+        </Text>
+      )}
     </Stack>
   )
 }
