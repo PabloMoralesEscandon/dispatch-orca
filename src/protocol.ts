@@ -577,6 +577,72 @@ export type LogData = {
 
 export type LogAnswer = { ok: true; data: LogData } | { ok: false; error: ViewError }
 
+/** How git lists a changed file; `untracked` is a file git does not track yet (workspace diffs only). */
+export type DiffFileStatus = 'added' | 'modified' | 'deleted' | 'renamed' | 'copied' | 'type_changed' | 'unmerged' | 'untracked' | 'unknown'
+
+/** One changed file of a `task.diff` part (BP-04). */
+export type DiffFile = {
+  path: string
+  /** The path before a rename or copy, else null. */
+  oldPath: string | null
+  status: DiffFileStatus
+  /** Lines added and removed; null for a binary or untracked file. */
+  additions: number | null
+  deletions: number | null
+  binary: boolean
+  /** The file's `diff --git` section(s), possibly cut (`truncated`); empty for an untracked file. */
+  patch: string
+  /** The patch was cut to the size limit, or dropped once the limit was reached. */
+  truncated: boolean
+}
+
+/**
+ * One source of a task's changes: a recorded commit (`git show`), the workspace branch against its
+ * merge base with the main branch, or the workspace's uncommitted changes (against HEAD, with
+ * untracked files listed without a patch).
+ */
+export type DiffPart = {
+  kind: 'commit' | 'branch' | 'uncommitted'
+  /** commit: its subject; branch: `<branch> against <main> (merge base <sha7>)`; uncommitted: `Uncommitted changes`. */
+  title: string
+  /** commit: the recorded commit; else null. */
+  commit: { sha: string; ref: string; parents: string[]; author: string; date: string | null; subject: string } | null
+  /** branch: the merge base; uncommitted: HEAD; commit: null. */
+  base: string | null
+  /** branch: the main branch it was compared with (`origin/main`); else null. */
+  baseRef: string | null
+  files: DiffFile[]
+  /** Over all the part's files, including any left out by the file limit. */
+  additions: number
+  deletions: number
+  /** Files of this part left out by the file limit. */
+  omittedFiles: number
+  /** Something about this part worth saying (a patch that could not be split per file), else null. */
+  warning: string | null
+}
+
+export type TaskDiff = {
+  dir: string
+  id: string
+  /** `commits`: the task's recorded commits; `workspace`: its active workspace, which has none yet. */
+  source: 'commits' | 'workspace'
+  /** Where git ran: the board's repo, or the workspace's worktree. */
+  gitDir: string
+  parts: DiffPart[]
+  /** Something was cut to the limits; `note` says what. */
+  truncated: boolean
+  note: string | null
+  limits: { patchChars: number; files: number }
+  stamp: string | null
+}
+
+/**
+ * `task.diff` failed. Besides Dispatch's and the plugin's codes (`task_not_found`, `busy`, …):
+ * `no_commits` (none recorded and no active workspace), `commit_not_found` (a recorded commit is
+ * not in the repo), `not_git_repo`, `git_failed`.
+ */
+export type TaskDiffAnswer = { ok: true; data: TaskDiff } | { ok: false; error: ActionError }
+
 /** `workspaces.open { workspaceId }`: Orca showed the workspace (`workspace.open`), or why it could not. */
 export type WorkspaceOpenAnswer = { ok: true } | { ok: false; error: ViewError }
 
@@ -688,6 +754,13 @@ declare module 'orca' {
     'board.act': { input: { dir: string; action: TaskAction }; output: ActionAnswer }
     /** `dispatch show <id> --json` in `dir`: the task in full, for the inspector. */
     'task.show': { input: { dir: string; id: string }; output: TaskDetailAnswer }
+    /**
+     * The task's changes, read-only (BP-04): each recorded commit as `git show` in the board's
+     * repo; with none recorded and an active workspace, that worktree's branch against its merge
+     * base with the main branch, plus its uncommitted changes apart. Files with counts and patches,
+     * cut to `DIFF_PATCH_LIMIT` / `DIFF_FILE_LIMIT`. Runs only `dispatch show` and read-only git.
+     */
+    'task.diff': { input: { dir: string; id: string }; output: TaskDiffAnswer }
     /**
      * Runs a ready task with an agent (ADR 0010): an Orca worktree with the task's issue and the
      * agent as its first tab, `dispatch workspace adopt` and `start` as the agent, then the brief

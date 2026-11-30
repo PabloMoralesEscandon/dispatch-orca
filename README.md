@@ -59,6 +59,11 @@ With that access, the plugin only:
   agent can launch, kept until a setting changes or Refresh, with claude and codex when the command
   is missing before Orca 1.4.263 or fails),
   `git status --porcelain` in local worktrees shown on the Workspaces tab,
+  read-only git for a task's diff (`task.diff`, BP-04): `git show` of each commit the task records,
+  in the board's repo, or, while the task has an active workspace and no commits yet, `git diff`
+  of the workspace branch against its merge base with the main branch and of its uncommitted
+  changes, with `git ls-files --others` for untracked files. Every one runs as
+  `git --no-optional-locks`, so it never rewrites the index; it changes no ref, file or task state,
   `workspace.open` when you press Open on a worktree in the Workspaces tab,
   `orca worktree rm` (never `--force` or `--delete-branch`) when you confirm **Prune done** on
   verified-clean local worktrees whose tasks are done, and
