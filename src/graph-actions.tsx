@@ -33,13 +33,13 @@ export function quickActions(task: TaskView): OfferedAction[] {
   return []
 }
 
-/** The bar's note for a successful action: what Dispatch says the board does not show, else the task's new state. */
-function successText(task: TaskView, action: TaskAction, answer: Extract<ActionAnswer, { ok: true }>): string {
+/** The bar's note for a successful action: the task's new state and what else Dispatch says changed; null when there is nothing to say. */
+function successText(task: TaskView, action: TaskAction, answer: Extract<ActionAnswer, { ok: true }>): string | null {
   const r = answer.result
   const extra = describeResult(r, action)
   const state = r.newState ?? answer.board?.tasks.find((t) => t.id === task.id)?.state ?? null
   const moved = r.changed && state ? `${task.id} is now ${state}.` : null
-  return [moved, extra].filter((p): p is string => p !== null).join(' ') || `${task.id}: done.`
+  return [moved, extra].filter((p): p is string => p !== null).join(' ') || null
 }
 
 export function GraphTaskActions({
@@ -66,7 +66,8 @@ export function GraphTaskActions({
   const press = (o: OfferedAction) =>
     act(dir, scope, o.action, (answer) => {
       if (!answer.ok) return
-      noteOutcome(dir, scope, successText(task, o.action, answer))
+      const text = successText(task, o.action, answer)
+      if (text) noteOutcome(dir, scope, text)
       onFollow(task.id)
     })
   return (
