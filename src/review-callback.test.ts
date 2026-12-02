@@ -1,8 +1,10 @@
 // AG-15: the review callback's rules (src/review-callback.ts), against the recipients recorded from
 // Orca 1.4.278 (src/fixtures-review-callback.ts).
 import { assert, test } from 'orca/testing'
+import { parseTerminalListOutput } from './agent-health.ts'
 import { REVIEW_ORCA, REVIEW_TERMINAL_HANDLE } from './fixtures-review-callback.ts'
 import {
+  callbackLiveness,
   checkReviewCallback,
   parseStoredCallbacks,
   pruneCallbacks,
@@ -10,6 +12,7 @@ import {
   REVIEW_LABEL_LIMIT,
   reviewAddressKind,
   reviewCallbackKey,
+  reviewRecipients,
   withCallback
 } from './review-callback.ts'
 
@@ -122,4 +125,53 @@ test("pruning drops only deleted tasks' callbacks on that board", () => {
   assert.deepEqual(pruneCallbacks(stored, '/b', ['DE-01', 'DE-02']), { '/b\nDE-01': cb, '/b2\nDE-09': cb, '/b/sub\nDE-09': cb })
   assert.equal(pruneCallbacks(stored, '/b2', ['DE-09']), null, 'nothing to drop')
   assert.deepEqual(stored['/b\nDE-09'], cb, 'the input is left as it was')
+})
+
+/** The recorded `orca terminal list` terminals, with `extra` records added after them. */
+function listed(...extra: Record<string, unknown>[]) {
+  const doc = JSON.parse(REVIEW_ORCA.terminal_list.stdout) as { result: { terminals: Record<string, unknown>[] } }
+  const base = doc.result.terminals[0]
+  doc.result.terminals.push(...extra.map((e) => ({ ...base, ...e })))
+  const probe = parseTerminalListOutput(JSON.stringify(doc))
+  assert.equal(probe.kind, 'ok')
+  return probe.kind === 'ok' ? probe.terminals : []
+}
+
+test('BP-06: the recorded agent terminal is offered as a recipient with its agent, worktree and title', () => {
+  assert.deepEqual(reviewRecipients(listed()), [
+    { to: REVIEW_TERMINAL_HANDLE, agent: 'claude', worktree: 'claude-DE-01', title: 'Review callback storage for AG-15', label: 'claude in claude-DE-01' }
+  ])
+})
+
+test('BP-06: shells, closed, orphaned and repeated terminals are not offered; the rest sort by agent', () => {
+  const recipients = reviewRecipients(
+    listed(
+      { handle: 'term_shell', agentIdentity: null, title: 'Terminal 1' },
+      { handle: 'term_closed', connected: false },
+      { handle: 'term_orphan', orphaned: true },
+      { handle: REVIEW_TERMINAL_HANDLE },
+      { handle: 'term_codex', agentIdentity: 'codex', worktreePath: null, worktreeId: 'repo::/work/x/codex-BP-01/', title: 'Line\nbreak' },
+      { handle: 'term_aider', agentIdentity: 'aider', worktreePath: '/work/repo/' + 'w'.repeat(90) }
+    )
+  )
+  assert.deepEqual(recipients.map((r) => r.to), ['term_aider', REVIEW_TERMINAL_HANDLE, 'term_codex'])
+  const codex = recipients[2]
+  assert.equal(codex.worktree, 'codex-BP-01', 'from the worktree id when Orca gives no path')
+  assert.equal(codex.title, 'Line break', 'one line')
+  const aider = recipients[0]
+  assert.equal([...aider.label].length, REVIEW_LABEL_LIMIT, 'the label fits the stored limit')
+  assert.ok(aider.label.endsWith('…'))
+  assert.equal(checkReviewCallback({ to: aider.to, label: aider.label }).ok, true, 'every recipient can be stored as offered')
+})
+
+test('BP-06: a terminal callback the complete live list lacks is stale; others cannot be judged', () => {
+  const recipients = reviewRecipients(listed())
+  const live = { to: REVIEW_TERMINAL_HANDLE, label: 'claude in claude-DE-01' }
+  const gone = { to: toOf('send_stale_handle'), label: 'claude in claude-OLD' }
+  assert.equal(callbackLiveness(null, { recipients, complete: true }), 'user')
+  assert.equal(callbackLiveness(live, { recipients, complete: true }), 'live')
+  assert.equal(callbackLiveness(gone, { recipients, complete: true }), 'stale')
+  assert.equal(callbackLiveness(gone, { recipients, complete: false }), 'unknown', 'a cut list may hold it')
+  assert.equal(callbackLiveness(gone, null), 'unknown', 'not listed yet')
+  assert.equal(callbackLiveness({ to: toOf('send_missing_run'), label: 'Orchestrator' }, { recipients, complete: true }), 'unknown', 'not a terminal')
 })

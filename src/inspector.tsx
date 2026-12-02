@@ -35,6 +35,7 @@ import { progressBadge, progressForTask } from './agent-progress.ts'
 import { AgentProgressSection, readAgentProgress, sendAgentBack } from './agent-progress-panel.tsx'
 import { DiffView, hasDiff, loadDiff, syncDiff } from './diff-panel.tsx'
 import { issueLabel } from './filters.ts'
+import { loadCallback, ReviewCallbackSection } from './review-callback-panel.tsx'
 import { RunSection } from './run-panel.tsx'
 import { BlockedNote, blockedReason } from './setup-panel.tsx'
 import type { ActionAnswer, ActionError, ActionResult, BoardData, SendBackAnswer, TaskAction, TaskDetail, TaskView, ViewError } from './protocol.ts'
@@ -158,6 +159,7 @@ export async function loadDetail(dir: string, id: string, stamp: string | null):
   const before = read(detail)
   const keep = before && before.dir === dir && before.id === id ? before.task : null
   set(detail, { dir, id, stamp, status: 'loading', task: keep, error: null })
+  void loadCallback(dir, id)
   try {
     const answer = await plugin.request('task.show', { dir, id })
     if (mine !== detailSeq) return
@@ -537,6 +539,8 @@ function TaskBody({ board, task, slug, repoId }: { board: BoardData; task: TaskD
           Updated <RelativeTime at={task.updatedAt} />
         </Text>
       ) : null}
+
+      <ReviewCallbackSection dir={dir} id={task.id} />
 
       <IssueSection board={board} task={task} slug={slug} />
 

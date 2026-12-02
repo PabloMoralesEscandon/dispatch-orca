@@ -35,7 +35,7 @@ panel in the right sidebar and bind a board (below).
 |---|---|
 | `trusted-worker` execution | The worker is a separate Node.js process on the Orca host, with **your user account's access to that machine**. It needs that to run `dispatch`, `orca`, `git` and, for the Setup check only, `gh --version` and `gh auth status` ([ADR 0001](docs/adr/0001-cli-backed-architecture.md)). |
 | `settings:own` | Reads the Boards and binary settings; Create board adds a Boards line. |
-| `storage:own` | Keeps each agent run's terminal and matched progress hints with its task, for DO-08, and each task's review callback (who to tell when it reaches review; AG-15) by board directory and task id ([ADR 0010](docs/adr/0010-run-with-agent.md), [ADR 0003](docs/adr/0003-task-state-only-through-dispatch.md)). |
+| `storage:own` | Keeps each agent run's terminal and matched progress hints with its task, for DO-08, and each task's review callback (who to tell when it reaches review; AG-15), set in the inspector's Review callback row (BP-06), by board directory and task id ([ADR 0010](docs/adr/0010-run-with-agent.md), [ADR 0003](docs/adr/0003-task-state-only-through-dispatch.md)). |
 | `workspace:read` | The focused workspace's name, branch and terminals, to find its repo ([ADR 0005](docs/adr/0005-board-binding.md)), keep the status bar counts current on focus changes (`workspace.changed`), and `workspace.removed` events for launched runs. |
 | `workspace:write` | Opens a workspace in Orca (`workspace.open`) when you press Open in the Workspaces tab. |
 | `agent:read` | `agent.status.changed` events, matched by worktree path to runs this plugin started (ignoring foreign workspaces and repeats) as read-only progress hints ([ADR 0003](docs/adr/0003-task-state-only-through-dispatch.md)). |
@@ -54,7 +54,8 @@ With that access, the plugin only:
   part-way, `unassign` and `workspace remove` ([ADR 0010](docs/adr/0010-run-with-agent.md)).
   Confirming **Prune done** in the Workspaces tab runs `workspace remove` (never `--force`) on
   confirmed clean done workspaces. It never writes `dispatch.json` itself;
-- runs `orca repo list`, `orca worktree list`, `orca terminal list` and `orca agent installed
+- runs `orca repo list`, `orca worktree list`, `orca terminal list` (also to offer the live agent
+  terminals as a task's review callback, and flag one that is gone) and `orca agent installed
   --worktree <the repo's checkout>` (read-only, `--json`; the last lists the harnesses Run with
   agent can launch, kept until a setting changes or Refresh, with claude and codex when the command
   is missing before Orca 1.4.263 or fails),

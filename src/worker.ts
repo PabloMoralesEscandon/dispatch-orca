@@ -90,6 +90,7 @@ import type {
   ReviewCallback,
   ReviewCallbackAnswer,
   ReviewCallbackListAnswer,
+  ReviewRecipientsAnswer,
   RunAnswer,
   RunnerSkillsCheck,
   RunRequest,
@@ -120,6 +121,7 @@ import {
   REVIEW_CALLBACKS_KEY,
   REVIEW_CALLBACKS_LIMIT,
   reviewCallbackKey,
+  reviewRecipients,
   withCallback
 } from './review-callback.ts'
 import { briefCallbackSection, runTask } from './run-task.ts'
@@ -1266,6 +1268,22 @@ export default function activate(orca: OrcaWorkerApi): void {
       return { ok: false, error: { code: 'storage_failed', message: `Could not clear the review callback of ${target.id}: ${(e as Error).message}` } }
     }
     return { ok: true, callback: null }
+  }
+
+  /**
+   * The live agent terminals a review callback may name (BP-06): `orca terminal list --json` over
+   * every worktree, read-only. Changes no plugin storage and no Dispatch state.
+   */
+  async function listRecipients(signal?: AbortSignal): Promise<ReviewRecipientsAnswer> {
+    const cfg = await config()
+    const out = await runOrca<unknown>(['terminal', 'list'], { bin: resolveOrcaBin(cfg.orcaPath), timeoutMs: 15_000, signal })
+    if (!out.ok) {
+      orca.log(`${out.error.command}: ${out.error.orcaCode ?? out.error.code}`)
+      return { ok: false, error: fromOrca(out.error) }
+    }
+    const probe = terminalListProbeFromOrca(out)
+    if (probe.kind !== 'ok') return { ok: false, error: { code: 'bad_output', message: probe.message, command: 'orca terminal list --json' } }
+    return { ok: true, recipients: reviewRecipients(probe.terminals), complete: !probe.truncated && probe.omittedHostIds.length === 0 }
   }
 
   /** Drops task `id`'s callback on the board in `dir`, if it has one. Logs instead of throwing unless `strict`. */
@@ -2431,6 +2449,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('reviewCallback.list', async (input) => json(await listCallbacks(input)))
   orca.panels.handle('reviewCallback.set', async (input) => json(await setCallback(input)))
   orca.panels.handle('reviewCallback.clear', async (input) => json(await clearCallbackRequest(input)))
+  orca.panels.handle('reviewCallback.recipients', async (_input, { signal }) => json(await listRecipients(signal)))
   orca.panels.handle('terminal.switch', async (input, { signal }) => json(await switchTerminal(input, signal)))
   orca.panels.handle('agent.progress', async (input) => json(await readProgress(input?.dir)))
   orca.panels.handle('agent.sendBack', async (input, { signal }) => json(await sendBack(input, signal)))

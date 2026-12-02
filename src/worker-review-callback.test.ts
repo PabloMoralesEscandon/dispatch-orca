@@ -7,9 +7,9 @@ import { chmod, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import * as main from './worker.ts'
 import { RECORDED } from './fixtures-actions.ts'
-import { REVIEW_TERMINAL_HANDLE } from './fixtures-review-callback.ts'
+import { REVIEW_ORCA, REVIEW_TERMINAL_HANDLE } from './fixtures-review-callback.ts'
 import { LIST_MIXED, STATUS_MIXED } from './fixtures.ts'
-import type { ActionAnswer, ReviewCallbackAnswer } from './protocol.ts'
+import type { ActionAnswer, ReviewCallbackAnswer, ReviewRecipientsAnswer } from './protocol.ts'
 import { REVIEW_CALLBACKS_KEY, reviewCallbackKey } from './review-callback.ts'
 import { answerWith, sandbox, writeBoard, type Sandbox } from './test-stubs.ts'
 
@@ -156,5 +156,31 @@ test('a refused delete keeps the callback', async () => {
   const answer = (await worker.request('board.act', { dir, action: { kind: 'delete', id: 'DE-01' } })) as ActionAnswer
   assert.equal(answer.ok, false)
   assert.deepEqual(stored(host), { [reviewCallbackKey(dir, 'DE-01')]: CALLBACK })
+  await worker.deactivate()
+})
+
+test('BP-06: recipients lists the live agent terminals with orca terminal list, and changes nothing', async () => {
+  const { box, host, worker } = await setup()
+  const recorded = (JSON.parse(REVIEW_ORCA.terminal_list.stdout) as { result: { terminals: Record<string, unknown>[] } }).result.terminals
+  await box.orcaAnswers({ terminals: [...recorded, { ...recorded[0], handle: 'term_shell', agentIdentity: null }, { ...recorded[0], handle: 'term_closed', connected: false }] })
+  const answer = (await worker.request('reviewCallback.recipients', undefined)) as ReviewRecipientsAnswer
+  assert.deepEqual(answer, {
+    ok: true,
+    recipients: [{ to: REVIEW_TERMINAL_HANDLE, agent: 'claude', worktree: 'claude-DE-01', title: 'Review callback storage for AG-15', label: 'claude in claude-DE-01' }],
+    complete: true
+  })
+  assert.deepEqual(await box.orcaCalls(), ['terminal list --json'])
+  assert.deepEqual(await box.dispatchCalls(), [], 'never runs dispatch')
+  assert.equal(stored(host), undefined, 'stores nothing')
+  await worker.deactivate()
+})
+
+test('BP-06: recipients says why when orca cannot list the terminals', async () => {
+  const box = await sandbox()
+  const host = mockHost({ settings: { boards: '', dispatchPath: box.dispatch, orcaPath: path.join(box.root, 'no-orca') } })
+  const worker = await mountWorker(main, { host })
+  const answer = (await worker.request('reviewCallback.recipients', undefined)) as ReviewRecipientsAnswer
+  assert.equal(answer.ok, false)
+  if (!answer.ok) assert.equal(answer.error.code, 'orca_not_found')
   await worker.deactivate()
 })
