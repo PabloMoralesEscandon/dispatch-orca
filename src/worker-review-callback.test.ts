@@ -2,6 +2,8 @@
 // only: these requests never run dispatch or orca, it survives a worker restart and board reads,
 // and it goes when its task is deleted (from the panel, or found missing on a board read).
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import { existsSync } from 'node:fs'
+import { chmod, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import * as main from './worker.ts'
 import { RECORDED } from './fixtures-actions.ts'
@@ -9,16 +11,18 @@ import { REVIEW_TERMINAL_HANDLE } from './fixtures-review-callback.ts'
 import { LIST_MIXED, STATUS_MIXED } from './fixtures.ts'
 import type { ActionAnswer, ReviewCallbackAnswer } from './protocol.ts'
 import { REVIEW_CALLBACKS_KEY, reviewCallbackKey } from './review-callback.ts'
-import { answerWith, sandbox, writeBoard } from './test-stubs.ts'
+import { answerWith, sandbox, writeBoard, type Sandbox } from './test-stubs.ts'
 
 const CALLBACK = { to: REVIEW_TERMINAL_HANDLE, label: 'claude in claude-MV-10' }
 
-async function setup(storage: Record<string, unknown> = {}) {
+/** A worker on a fresh board; `dispatchBin` may wrap the sandbox's stub dispatch. */
+async function setup(storage: Record<string, unknown> = {}, dispatchBin?: (box: Sandbox) => Promise<string>) {
   const box = await sandbox()
   const repo = await box.dir('work', 'repo')
   const dir = path.join(box.root, 'boards', 'dispatch')
   await writeBoard(dir, repo, { list: LIST_MIXED, status: STATUS_MIXED })
-  const host = mockHost({ settings: { boards: '', dispatchPath: box.dispatch, orcaPath: box.orca }, storage: storage as never })
+  const dispatchPath = dispatchBin ? await dispatchBin(box) : box.dispatch
+  const host = mockHost({ settings: { boards: '', dispatchPath, orcaPath: box.orca }, storage: storage as never })
   const worker = await mountWorker(main, { host })
   const ask = async (name: string, input: unknown) => (await worker.request(name, input as never)) as ReviewCallbackAnswer
   return { box, dir, host, worker, ask }
@@ -99,6 +103,38 @@ test('the callback survives a worker restart and board reads; a task the board n
     [reviewCallbackKey(other, 'DE-09')]: CALLBACK
   }, "DE-09 is gone from this board; the other board's callbacks are not touched")
   await worker.deactivate()
+})
+
+test('a board read never prunes a callback set after its task list was read', async () => {
+  const { box, dir, host, worker, ask } = await setup({}, async (box) => {
+    // `status` runs after `list all` and before the prune: this dispatch holds it until `gate`.
+    const wrapper = path.join(box.root, 'bin', 'dispatch-gated')
+    const gate = path.join(box.root, 'gate')
+    const waiting = path.join(box.root, 'waiting')
+    await writeFile(
+      wrapper,
+      `#!/bin/sh\nif [ "$1" = status ]; then : > '${waiting}'; while [ ! -f '${gate}' ]; do sleep 0.05; done; fi\nexec '${box.dispatch}' "$@"\n`
+    )
+    await chmod(wrapper, 0o755)
+    return wrapper
+  })
+  try {
+    await answerWith(dir, 'ready', RECORDED.ready)
+    const acting = worker.request('board.act', { dir, action: { kind: 'ready', id: 'DE-01' } }) as Promise<ActionAnswer>
+    const waiting = path.join(box.root, 'waiting')
+    for (let i = 0; i < 400 && !existsSync(waiting); i++) await new Promise((r) => setTimeout(r, 25))
+    assert.ok(existsSync(waiting), 'the board read reached status')
+    // DE-09 was created after that list ran, and given a callback.
+    assert.deepEqual(await ask('reviewCallback.set', { dir, id: 'DE-09', callback: CALLBACK }), { ok: true, callback: CALLBACK })
+    await writeFile(path.join(box.root, 'gate'), '')
+    const acted = await acting
+    assert.ok(acted.ok && acted.board, JSON.stringify(acted))
+    assert.deepEqual(stored(host), { [reviewCallbackKey(dir, 'DE-09')]: CALLBACK }, 'kept: the read could not have seen DE-09')
+  } finally {
+    // Never leave status waiting, or a failed assertion would hold the test process open.
+    await writeFile(path.join(box.root, 'gate'), '')
+    await worker.deactivate()
+  }
 })
 
 test('deleting the task from the panel drops its callback', async () => {

@@ -117,6 +117,7 @@ import {
   parseStoredCallbacks,
   pruneCallbacks,
   REVIEW_CALLBACKS_KEY,
+  REVIEW_CALLBACKS_LIMIT,
   reviewCallbackKey,
   withCallback
 } from './review-callback.ts'
@@ -335,6 +336,13 @@ export default function activate(orca: OrcaWorkerApi): void {
   /** Cached `doing` tasks per normalized board directory, keyed by `dispatch.json` stamp (ADR 0006). */
   const doingByBoard = new Map<string, { stamp: string; doing: DoingTask[] }>()
   let eventQueue: Promise<void> = Promise.resolve()
+  /**
+   * Counts `reviewCallback.set`s in this worker. `callbackSetAt` keeps the count each key was last
+   * set at, so a board read never prunes a callback set after its `list all` ran (a task created
+   * meanwhile is not in that list yet). Bounded like storage; older entries predate any read.
+   */
+  let callbackGen = 0
+  const callbackSetAt = new Map<string, number>()
   let healthCheckInFlight = false
 
   function enqueueEvent<T>(task: () => Promise<T>): Promise<T> {
@@ -556,6 +564,7 @@ export default function activate(orca: OrcaWorkerApi): void {
    */
   async function readBoard(dir: string, cfg: Config, signal?: AbortSignal): Promise<DispatchResult<BoardData>> {
     const stamp = await boardStamp(dir)
+    const callbacksBefore = callbackGen
     const opts = { bin: cfg.dispatchPath, cwd: dir, signal }
     const list = await dispatchListAll(opts)
     if (!list.ok) return list
@@ -569,7 +578,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       stamp,
       data.tasks.filter((t) => t.state === 'doing').map((t) => ({ id: t.id, assignedTo: t.assignedTo }))
     )
-    await dropCallbacks(dir, data.tasks.map((t) => t.id))
+    await dropCallbacks(dir, data.tasks.map((t) => t.id), callbacksBefore)
     return { ok: true, value: data }
   }
 
@@ -1209,7 +1218,12 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (missing) return { ok: false, error: missing }
     const key = reviewCallbackKey(target.dir, target.id)
     try {
-      await changeCallbacks((stored) => ({ next: withCallback(stored, key, checked.value), value: null }))
+      await changeCallbacks((stored) => {
+        callbackSetAt.delete(key)
+        callbackSetAt.set(key, ++callbackGen)
+        if (callbackSetAt.size > REVIEW_CALLBACKS_LIMIT) callbackSetAt.delete(callbackSetAt.keys().next().value as string)
+        return { next: withCallback(stored, key, checked.value), value: null }
+      })
     } catch (e) {
       return { ok: false, error: { code: 'storage_failed', message: `Could not keep the review callback of ${target.id}: ${(e as Error).message}` } }
     }
@@ -1244,10 +1258,18 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
-  /** Drops the callbacks of tasks the board in `dir` no longer has (deleted from the panel or the CLI). */
-  async function dropCallbacks(dir: string, liveIds: readonly string[]): Promise<void> {
+  /**
+   * Drops the callbacks of tasks the board in `dir` no longer has (deleted from the panel or the
+   * CLI). `liveIds` is the board as read when `callbackGen` was `before`: callbacks set since are kept.
+   */
+  async function dropCallbacks(dir: string, liveIds: readonly string[], before: number): Promise<void> {
     try {
-      await changeCallbacks((stored) => ({ next: pruneCallbacks(stored, dir, liveIds), value: null }))
+      await changeCallbacks((stored) => {
+        const keep = new Set(liveIds)
+        const prefix = reviewCallbackKey(dir, '')
+        for (const [key, at] of callbackSetAt) if (at > before && key.startsWith(prefix)) keep.add(key.slice(prefix.length))
+        return { next: pruneCallbacks(stored, dir, keep), value: null }
+      })
     } catch (e) {
       orca.log(`could not prune review callbacks in ${dir}: ${(e as Error).message}`)
     }
