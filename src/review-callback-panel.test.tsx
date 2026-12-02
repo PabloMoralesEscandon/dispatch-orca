@@ -196,12 +196,43 @@ test('a cut terminal list does not flag a callback it may have left out', async 
   assert.equal(showsPart('not live'), false)
 })
 
-test('when Orca cannot list the terminals, Edit says so and still offers User', async () => {
-  await open(CLAUDE, { recipients: { ok: false, error: { code: 'orca_not_found', message: 'Could not run the orca CLI (orca). Set its path in Settings.' } } })
+test('when Orca cannot list the terminals, Edit says so and offers the current callback and User', async () => {
+  const { calls } = await open(CLAUDE, { recipients: { ok: false, error: { code: 'orca_not_found', message: 'Could not run the orca CLI (orca). Set its path in Settings.' } } })
   await view?.press({ type: 'Button', text: 'Edit' })
   assert.ok(await until(() => showsPart('Could not list the agent terminals')))
-  assert.deepEqual(picker()?.props.options, [{ value: 'user', label: 'User (none)' }])
+  assert.ok(showsPart('Only the current callback and User are offered.'))
+  assert.deepEqual(picker()?.props.options, [
+    { value: 'user', label: 'User (none)' },
+    { value: REVIEW_TERMINAL_HANDLE, label: 'claude in claude-DE-01 (current)' }
+  ])
+  assert.equal(picker()?.props.value, REVIEW_TERMINAL_HANDLE, 'not User: one Save must not clear it')
+  assert.equal(view?.find({ type: 'Button', text: 'Save' })?.props.disabled, true)
   assert.equal(showsPart('not live'), false, 'an error is not a stale callback')
+  await view?.select(picker()!, 'user')
+  await view?.press({ type: 'Button', text: 'Save' })
+  assert.deepEqual(calls.clear, [{ dir: DIR, id: 'DE-02' }], 'User can still be picked on purpose')
+})
+
+test('a run: callback is shown as set, never flagged, and stays picked in the editor', async () => {
+  const orchestrator = { to: 'run:run_42', label: 'Orchestrator' }
+  const { calls } = await open(orchestrator)
+  assert.ok(showsPart('Orchestrator'))
+  assert.ok(view?.find({ type: 'Code', text: 'run:run_42' }))
+  assert.equal(calls.recipients, 0, 'a terminal list cannot judge it')
+  await view?.press({ type: 'Button', text: 'Edit' })
+  assert.ok(await until(() => (picker()?.props.options as unknown[] | undefined)?.length === 2 + LIVE.length))
+  assert.deepEqual((picker()?.props.options as { value: string }[])[1], { value: 'run:run_42', label: 'Orchestrator (current)' })
+  assert.equal(picker()?.props.value, 'run:run_42')
+  assert.equal(view?.find({ type: 'Button', text: 'Save' })?.props.disabled, true)
+  assert.equal(showsPart('not live'), false)
+})
+
+test('a cut list keeps a callback it left out as current in the editor', async () => {
+  await open(GONE, { recipients: { ok: true, recipients: LIVE, complete: false } })
+  await view?.press({ type: 'Button', text: 'Edit' })
+  assert.ok(await until(() => (picker()?.props.options as unknown[] | undefined)?.length === 2 + LIVE.length))
+  assert.equal(picker()?.props.value, GONE.to)
+  assert.equal(view?.find({ type: 'Button', text: 'Save' })?.props.disabled, true)
 })
 
 test('a refused save stays in the editor with the reason, until Dismiss', async () => {

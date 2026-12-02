@@ -211,16 +211,36 @@ export function ReviewCallbackSection({ dir, id }: { dir: string; id: string }) 
           The agent stops and waits for you when it finishes.
         </Text>
       ) : null}
-      {edit ? <Editor dir={dir} id={id} edit={edit} current={callback} list={list} /> : null}
+      {edit ? <Editor dir={dir} id={id} edit={edit} current={callback} currentStale={stale} list={list} /> : null}
     </Stack>
   )
 }
 
-function Editor({ dir, id, edit, current, list }: { dir: string; id: string; edit: Editing; current: ReviewCallback | null; list: RecipientsState | null }) {
+/**
+ * The picker. A current callback the live list does not hold (the list is on its way, failed or
+ * was cut, or the address is not a terminal) stays offered as "current", so the picker never shows
+ * User for it and one Save cannot clear it unasked. A stale one is not offered again.
+ */
+function Editor({
+  dir,
+  id,
+  edit,
+  current,
+  currentStale,
+  list
+}: {
+  dir: string
+  id: string
+  edit: Editing
+  current: ReviewCallback | null
+  currentStale: boolean
+  list: RecipientsState | null
+}) {
   const k = scopeKey(dir, id)
   const offered = list?.recipients ?? []
+  const keepCurrent = current && !currentStale && !offered.some((r) => r.to === current.to) ? current : null
   const busy = read(saving) !== null
-  const pick = edit.pick === USER_CHOICE || offered.some((r) => r.to === edit.pick) ? edit.pick : USER_CHOICE
+  const pick = edit.pick === USER_CHOICE || offered.some((r) => r.to === edit.pick) || edit.pick === keepCurrent?.to ? edit.pick : USER_CHOICE
   const unchanged = pick === USER_CHOICE ? current === null : current?.to === pick
   return (
     <Box border radius="sm" padding="sm">
@@ -230,7 +250,11 @@ function Editor({ dir, id, edit, current, list }: { dir: string; id: string; edi
           labelHidden
           value={pick}
           disabled={busy}
-          options={[{ value: USER_CHOICE, label: 'User (none)' }, ...offered.map((r) => ({ value: r.to, label: optionLabel(r) }))]}
+          options={[
+            { value: USER_CHOICE, label: 'User (none)' },
+            ...(keepCurrent ? [{ value: keepCurrent.to, label: `${keepCurrent.label} (current)`.slice(0, 160) }] : []),
+            ...offered.map((r) => ({ value: r.to, label: optionLabel(r) }))
+          ]}
           onChange={(value) => patch<Editing>(editing, k, { pick: value, error: null })}
         />
         {!list || (list.status === 'loading' && !list.recipients) ? (
@@ -239,11 +263,11 @@ function Editor({ dir, id, edit, current, list }: { dir: string; id: string; edi
           </Text>
         ) : list.status === 'error' ? (
           <Text size="xs" tone="warning">
-            {`Could not list the agent terminals: ${list.error.message} Only User is offered.`}
+            {`Could not list the agent terminals: ${list.error.message} ${keepCurrent ? 'Only the current callback and User are offered.' : 'Only User is offered.'}`}
           </Text>
         ) : offered.length === 0 ? (
           <Text size="xs" muted>
-            No live agent terminal in Orca. Only User is offered.
+            {keepCurrent ? 'No other live agent terminal in Orca.' : 'No live agent terminal in Orca. Only User is offered.'}
           </Text>
         ) : null}
         {edit.error ? <Problem title="Could not change the review callback" error={edit.error} onDismiss={() => patch<Editing>(editing, k, { pick, error: null })} /> : null}
