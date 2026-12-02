@@ -14,6 +14,7 @@ import type {
   HarnessList,
   RunAnswer,
   ReviewCallback,
+  ReviewRecipient,
   RunnerSkillsCheck,
   RunRequest,
   SendBriefAnswer,
@@ -84,6 +85,10 @@ type OpenOptions = {
   sendBrief?: (req: { dir: string; id: string }) => SendBriefAnswer | Promise<SendBriefAnswer>
   /** The board's review callbacks `reviewCallback.list` answers with, each time it is asked (AG-16); none by default. */
   callbacks?: () => Record<string, ReviewCallback>
+  /** Stores what the inspector's Review callback row sets (a callback) or clears (null) for task `id` (BP-06). */
+  changeCallback?: (id: string, callback: ReviewCallback | null) => void
+  /** What `reviewCallback.recipients` answers (BP-06); no live terminal by default. */
+  recipients?: ReviewRecipient[]
 }
 
 async function open(
@@ -102,6 +107,16 @@ async function open(
   const callbackLists: { dir: string }[] = []
   const host = mockHost({
     requests: {
+      'reviewCallback.get': (req: { dir: string; id: string }) => ({ ok: true, callback: (o.callbacks ? o.callbacks() : {})[req.id] ?? null }),
+      'reviewCallback.set': (req: { dir: string; id: string; callback: ReviewCallback }) => {
+        o.changeCallback?.(req.id, req.callback)
+        return { ok: true, callback: req.callback }
+      },
+      'reviewCallback.clear': (req: { dir: string; id: string }) => {
+        o.changeCallback?.(req.id, null)
+        return { ok: true, callback: null }
+      },
+      'reviewCallback.recipients': () => ({ ok: true, recipients: o.recipients ?? [], complete: true }),
       'reviewCallback.list': (req: { dir: string }) => {
         callbackLists.push(req)
         return { ok: true, dir: req.dir, callbacks: o.callbacks ? o.callbacks() : {} }
@@ -699,7 +714,45 @@ test('with no review callback the Run form says nothing about one (AG-16)', asyn
   const { callbackLists } = await open(READY, undefined, undefined, { callbacks: () => ({ 'DE-02': { to: REVIEWER, label: 'Elsewhere' } }) })
   assert.ok(await until(() => callbackLists.length > 0))
   await view?.settled()
-  assert.ok(!shows('Review callback') && !shows('Elsewhere'))
+  // The inspector's own Review callback row (BP-06) says User; the Run form says nothing.
+  assert.ok(!shows('Review callback: when') && !shows('Elsewhere'))
+})
+
+test("setting and clearing the callback in the inspector's Review callback row updates the Run form (BP-06)", async () => {
+  let callbacks: Record<string, ReviewCallback> = {}
+  const reviewer: ReviewRecipient = { to: REVIEWER, agent: 'claude', worktree: 'claude-MV-10', title: 'Graph', label: 'claude in claude-MV-10' }
+  const { callbackLists } = await open(READY, undefined, undefined, {
+    callbacks: () => callbacks,
+    changeCallback: (id, callback) => {
+      callbacks = { ...callbacks }
+      if (callback) callbacks[id] = callback
+      else delete callbacks[id]
+    },
+    recipients: [reviewer]
+  })
+  assert.ok(await until(() => callbackLists.length > 0 && view?.find({ type: 'Button', text: 'Edit' }) !== null))
+  assert.ok(!shows('Review callback: when'), 'none yet')
+
+  const picker = () => view?.find({ type: 'Select', label: 'Review callback' }) ?? null
+  await view?.press({ type: 'Button', text: 'Edit' })
+  assert.ok(await until(() => (picker()?.props.options as unknown[] | undefined)?.length === 2))
+  await view?.select(picker()!, REVIEWER)
+  let asked = callbackLists.length
+  await view?.press({ type: 'Button', text: 'Save' })
+  assert.ok(await until(() => callbackLists.length > asked), 'the Run form reads the callbacks again')
+  assert.ok(
+    await until(() => shows(`Review callback: when DE-01 is finished, Claude sends \\"DE-01 ready for review\\" to claude in claude-MV-10 (${REVIEWER}) and waits for its reply.`)),
+    'the Run form shows the callback just set'
+  )
+
+  await view?.press({ type: 'Button', text: 'Edit' })
+  assert.ok(await until(() => picker()?.props.value === REVIEWER))
+  await view?.select(picker()!, 'user')
+  asked = callbackLists.length
+  await view?.press({ type: 'Button', text: 'Save' })
+  assert.ok(await until(() => callbackLists.length > asked))
+  assert.ok(await until(() => !shows('Review callback: when')), 'and drops it once cleared')
+  assert.deepEqual(view?.errors, [])
 })
 
 test('Whole sequence also shows the callbacks of the tasks the sequence may reach (AG-16)', async () => {

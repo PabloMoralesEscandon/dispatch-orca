@@ -3,12 +3,14 @@
 // Edit offers the live Orca agent terminals (`reviewCallback.recipients`, `orca terminal list`)
 // and User (none), and a callback whose terminal is gone is flagged with a way to pick another.
 // Reads and writes go through the worker's `reviewCallback.get|set|clear` (AG-15): plugin storage
-// only, never Dispatch state. Shared by the sidebar and the main-area board editor.
+// only, never Dispatch state. Shared by the sidebar and the main-area board editor. A change
+// re-reads the Run form's callbacks (`loadRunCallbacks`, AG-16), so both show the same one.
 import { atom, type Atom, Badge, Box, Button, Callout, Code, plugin, read, Row, Select, set, Stack, Text } from 'orca'
 import { requestError } from './actions.ts'
 import { scopeKey } from './acting.ts'
 import type { ReviewCallback, ReviewRecipient, ViewError } from './protocol.ts'
 import { callbackLiveness, reviewAddressKind } from './review-callback.ts'
+import { loadRunCallbacks } from './run-panel.tsx'
 
 /** The Select value for "no callback": the agent stops and waits for the user. */
 export const USER_CHOICE = 'user'
@@ -105,6 +107,8 @@ async function save(dir: string, id: string, pick: string, offered: readonly Rev
       callbackSeq.set(k, (callbackSeq.get(k) ?? 0) + 1)
       patch<CallbackState>(callbacks, k, { status: 'ok', callback: answer.callback })
       patch<Editing>(editing, k, null)
+      // The Run form shows the board's callbacks too (AG-16): read them again so both views agree.
+      void loadRunCallbacks(dir)
     } else error = answer.error
   } catch (e) {
     error = requestError(e)
