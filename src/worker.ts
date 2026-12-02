@@ -87,6 +87,8 @@ import type {
   OrcaWorktree,
   PruneItemOutcome,
   RepoSummary,
+  ReviewCallback,
+  ReviewCallbackAnswer,
   RunAnswer,
   RunnerSkillsCheck,
   RunRequest,
@@ -110,6 +112,14 @@ import type {
 } from './protocol.ts'
 import { matchWorkspace, type RepoRow, type TerminalRow, type WorktreeRow } from './resolve.ts'
 import { expandHome, runProcess } from './run.ts'
+import {
+  checkReviewCallback,
+  parseStoredCallbacks,
+  pruneCallbacks,
+  REVIEW_CALLBACKS_KEY,
+  reviewCallbackKey,
+  withCallback
+} from './review-callback.ts'
 import { runTask } from './run-task.ts'
 import { readTaskDiff } from './task-diff.ts'
 import {
@@ -559,6 +569,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       stamp,
       data.tasks.filter((t) => t.state === 'doing').map((t) => ({ id: t.id, assignedTo: t.assignedTo }))
     )
+    await dropCallbacks(dir, data.tasks.map((t) => t.id))
     return { ok: true, value: data }
   }
 
@@ -1144,6 +1155,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       return { ok: false, error: fromAction(done.error) }
     }
     orca.log(`${done.value.command}: ${done.value.action}${done.value.changed ? '' : ' (no change)'}`)
+    if (action.kind === 'delete' && done.value.changed) await clearCallback(dir, action.id)
     const read = await readBoard(dir, cfg, signal)
     const board = read.ok ? read.value : null
     if (board) {
@@ -1151,6 +1163,94 @@ export default function activate(orca: OrcaWorkerApi): void {
       orca.panels.post('board.changed', { reason: 'disk', dir, stamp: board.stamp })
     }
     return { ok: true, result: done.value, board }
+  }
+
+  /**
+   * Review callbacks (AG-15) live in plugin storage only, written one change at a time. Nothing
+   * on this path runs `dispatch` or writes Dispatch state.
+   */
+  let callbackQueue: Promise<void> = Promise.resolve()
+
+  function changeCallbacks<T>(task: (stored: Record<string, ReviewCallback>) => { next: Record<string, ReviewCallback> | null; value: T }): Promise<T> {
+    const run = callbackQueue.then(async () => {
+      const { next, value } = task(parseStoredCallbacks(await orca.storage.get(REVIEW_CALLBACKS_KEY)))
+      if (next) await orca.storage.set(REVIEW_CALLBACKS_KEY, next as never)
+      return value
+    })
+    callbackQueue = run.then(
+      () => {},
+      () => {}
+    )
+    return run
+  }
+
+  /** The board directory and task id of a `reviewCallback.*` request, or why they are refused. */
+  function callbackTarget(input: unknown): { ok: true; dir: string; id: string } | { ok: false; error: ViewError } {
+    const { dir: rawDir, id } = (typeof input === 'object' && input !== null ? input : {}) as { dir?: unknown; id?: unknown }
+    const dir = boardDir(rawDir)
+    if (!dir) return { ok: false, error: { code: 'invalid_action', message: `Not a board directory: ${String(rawDir)}` } }
+    if (typeof id !== 'string' || !TASK_ID.test(id)) return { ok: false, error: { code: 'invalid_action', message: `Not a task id: ${String(id)}` } }
+    return { ok: true, dir, id }
+  }
+
+  async function getCallback(input: unknown): Promise<ReviewCallbackAnswer> {
+    const target = callbackTarget(input)
+    if (!target.ok) return target
+    const stored = parseStoredCallbacks(await orca.storage.get(REVIEW_CALLBACKS_KEY))
+    return { ok: true, callback: stored[reviewCallbackKey(target.dir, target.id)] ?? null }
+  }
+
+  async function setCallback(input: unknown): Promise<ReviewCallbackAnswer> {
+    const target = callbackTarget(input)
+    if (!target.ok) return target
+    const checked = checkReviewCallback((input as { callback?: unknown }).callback)
+    if (!checked.ok) return { ok: false, error: { code: 'invalid_action', message: checked.message } }
+    const missing = await boardDirError(target.dir)
+    if (missing) return { ok: false, error: missing }
+    const key = reviewCallbackKey(target.dir, target.id)
+    try {
+      await changeCallbacks((stored) => ({ next: withCallback(stored, key, checked.value), value: null }))
+    } catch (e) {
+      return { ok: false, error: { code: 'storage_failed', message: `Could not keep the review callback of ${target.id}: ${(e as Error).message}` } }
+    }
+    orca.log(`review callback of ${target.id} in ${target.dir}: ${checked.value.to}`)
+    return { ok: true, callback: checked.value }
+  }
+
+  async function clearCallbackRequest(input: unknown): Promise<ReviewCallbackAnswer> {
+    const target = callbackTarget(input)
+    if (!target.ok) return target
+    try {
+      await clearCallback(target.dir, target.id, true)
+    } catch (e) {
+      return { ok: false, error: { code: 'storage_failed', message: `Could not clear the review callback of ${target.id}: ${(e as Error).message}` } }
+    }
+    return { ok: true, callback: null }
+  }
+
+  /** Drops task `id`'s callback on the board in `dir`, if it has one. Logs instead of throwing unless `strict`. */
+  async function clearCallback(dir: string, id: string, strict = false): Promise<void> {
+    const key = reviewCallbackKey(dir, id)
+    try {
+      await changeCallbacks((stored) => {
+        if (!(key in stored)) return { next: null, value: null }
+        const next = { ...stored }
+        delete next[key]
+        return { next, value: null }
+      })
+    } catch (e) {
+      if (strict) throw e
+      orca.log(`could not drop the review callback of ${id}: ${(e as Error).message}`)
+    }
+  }
+
+  /** Drops the callbacks of tasks the board in `dir` no longer has (deleted from the panel or the CLI). */
+  async function dropCallbacks(dir: string, liveIds: readonly string[]): Promise<void> {
+    try {
+      await changeCallbacks((stored) => ({ next: pruneCallbacks(stored, dir, liveIds), value: null }))
+    } catch (e) {
+      orca.log(`could not prune review callbacks in ${dir}: ${(e as Error).message}`)
+    }
   }
 
   async function show(rawDir: string, id: string, signal?: AbortSignal): Promise<TaskDetailAnswer> {
@@ -2261,6 +2361,9 @@ export default function activate(orca: OrcaWorkerApi): void {
   // No signal: a run that has begun finishes or rolls back, even if the panel stops waiting.
   orca.panels.handle('task.run', async (input) => json(await runWithAgent(input)))
   orca.panels.handle('task.skills', async (input, { signal }) => json(await checkRunSkills(input, signal)))
+  orca.panels.handle('reviewCallback.get', async (input) => json(await getCallback(input)))
+  orca.panels.handle('reviewCallback.set', async (input) => json(await setCallback(input)))
+  orca.panels.handle('reviewCallback.clear', async (input) => json(await clearCallbackRequest(input)))
   orca.panels.handle('terminal.switch', async (input, { signal }) => json(await switchTerminal(input, signal)))
   orca.panels.handle('agent.progress', async (input) => json(await readProgress(input?.dir)))
   orca.panels.handle('agent.sendBack', async (input, { signal }) => json(await sendBack(input, signal)))

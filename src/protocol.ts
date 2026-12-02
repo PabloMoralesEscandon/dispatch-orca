@@ -654,6 +654,23 @@ export type TaskDiff = {
  */
 export type TaskDiffAnswer = { ok: true; data: TaskDiff } | { ok: false; error: ActionError }
 
+/**
+ * Who to tell when a task reaches review (AG-15, issue #76), kept by the plugin since Dispatch has
+ * no such field. No callback means the user, as before.
+ */
+export type ReviewCallback = {
+  /**
+   * An address `orca orchestration send --to` accepts: a terminal handle (`term_…`) today, or
+   * `run:<id>`, `dispatch:<id>` or `bot:<name>` (src/review-callback.ts checks it).
+   */
+  to: string
+  /** What the panel shows: `claude in claude-MV-10`, `Orchestrator`. */
+  label: string
+}
+
+/** `reviewCallback.get|set|clear`: the task's callback after the request (null: the user). */
+export type ReviewCallbackAnswer = { ok: true; callback: ReviewCallback | null } | { ok: false; error: ViewError }
+
 /** `workspaces.open { workspaceId }`: Orca showed the workspace (`workspace.open`), or why it could not. */
 export type WorkspaceOpenAnswer = { ok: true } | { ok: false; error: ViewError }
 
@@ -792,6 +809,19 @@ declare module 'orca' {
      * them again.
      */
     'agents.installed': { input: { repoId: string; force?: boolean }; output: HarnessList }
+    /**
+     * The review callback of task `id` on the board in `dir` (AG-15), from plugin storage: null
+     * when it has none (the user is told). Reads no Dispatch state.
+     */
+    'reviewCallback.get': { input: { dir: string; id: string }; output: ReviewCallbackAnswer }
+    /**
+     * Sets task `id`'s review callback, refused unless `callback.to` looks like an Orca recipient
+     * and `dir` holds a board. Kept across board reloads; dropped when the task is deleted. Only
+     * plugin storage changes: never Dispatch state.
+     */
+    'reviewCallback.set': { input: { dir: string; id: string; callback: ReviewCallback }; output: ReviewCallbackAnswer }
+    /** Clears task `id`'s review callback, so the user is told again. Only plugin storage changes. */
+    'reviewCallback.clear': { input: { dir: string; id: string }; output: ReviewCallbackAnswer }
     /** Brings a launched agent's terminal to the front (`orca terminal switch --terminal <handle>`). */
     'terminal.switch': { input: { handle: string }; output: TerminalSwitchAnswer }
     /**

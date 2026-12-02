@@ -35,7 +35,7 @@ panel in the right sidebar and bind a board (below).
 |---|---|
 | `trusted-worker` execution | The worker is a separate Node.js process on the Orca host, with **your user account's access to that machine**. It needs that to run `dispatch`, `orca`, `git` and, for the Setup check only, `gh --version` and `gh auth status` ([ADR 0001](docs/adr/0001-cli-backed-architecture.md)). |
 | `settings:own` | Reads the Boards and binary settings; Create board adds a Boards line. |
-| `storage:own` | Keeps each agent run's terminal and matched progress hints with its task, for DO-08 ([ADR 0010](docs/adr/0010-run-with-agent.md), [ADR 0003](docs/adr/0003-task-state-only-through-dispatch.md)). |
+| `storage:own` | Keeps each agent run's terminal and matched progress hints with its task, for DO-08, and each task's review callback (who to tell when it reaches review; AG-15) by board directory and task id ([ADR 0010](docs/adr/0010-run-with-agent.md), [ADR 0003](docs/adr/0003-task-state-only-through-dispatch.md)). |
 | `workspace:read` | The focused workspace's name, branch and terminals, to find its repo ([ADR 0005](docs/adr/0005-board-binding.md)), keep the status bar counts current on focus changes (`workspace.changed`), and `workspace.removed` events for launched runs. |
 | `workspace:write` | Opens a workspace in Orca (`workspace.open`) when you press Open in the Workspaces tab. |
 | `agent:read` | `agent.status.changed` events, matched by worktree path to runs this plugin started (ignoring foreign workspaces and repeats) as read-only progress hints ([ADR 0003](docs/adr/0003-task-state-only-through-dispatch.md)). |
@@ -334,6 +334,7 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/actions.ts` | Actions → dispatch argv, Dispatch's results, which actions a task offers (pure). |
 | `src/worktree.ts` | The `orca worktree create` argv that links a task's issue (pure). |
 | `src/run-task.ts` | "Run with agent": worktree, adopt, start, launch, and the rollback. |
+| `src/review-callback.ts` | A task's review callback (AG-15): the Orca recipient (`term_…`, `run:`, `dispatch:`, `bot:`) and label kept in plugin storage by board and task, its checks, and dropping it when the task is deleted. |
 | `src/brief-delivery.ts` | Hands the agent its brief once it is ready for input: the readiness check, the send, the `--retry-request` recheck and the one resend (AG-13). |
 | `src/run-plan.ts` | The agents, the worktree name, the `--external` id, the brief, pre-run skills decisions, orca output parsing (pure). |
 | `src/run-panel.tsx` | The inspector's "Run with an agent" block: picker, pre-run skills check, progress, outcome. |
@@ -365,6 +366,7 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/fixtures-actions.ts` | Recorded mutation results and errors (Dispatch#10 build), and the old build's refusals. |
 | `src/fixtures-issues.ts` | Recorded issue link, unlink and refusal output (Dispatch#1 build), and the old build's refusals. |
 | `src/fixtures-run.ts` | Recorded `workspace adopt`/`start`/`unassign`/`workspace remove`/`show` and orca worktree, reference, first-tab agent launch (claude and antigravity) and terminal output. |
+| `src/fixtures-review-callback.ts` | Recorded `orca terminal list` and `orchestration send` refusals for each recipient form, including free text Orca takes as `--to` (AG-15). |
 | `src/fixtures-brief.ts` | Recorded Antigravity startup, sign-in, a stalled sign-in and a lost prompt as `orca terminal show`, `read --screen`, `wait --for tui-idle` and `send` (with `--retry-request`) show them (AG-13). |
 | `src/fixtures-workspaces.ts` | Recorded `dispatch workspace list --json` and `orca worktree list --json` output for Workspaces tests and check scenarios. |
 | `src/fixtures-log.ts` | Recorded `dispatch log --json` output: the whole log, filtered, no match, a skipped line and a refused filter. |
