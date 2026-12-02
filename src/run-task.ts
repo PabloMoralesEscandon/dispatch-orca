@@ -13,7 +13,7 @@
 // answer says what was undone: the agent's terminal is closed, the task unassigned, the workspace
 // record removed, and the worktree removed only if this run created it and it is clean.
 import path from 'node:path'
-import { realpath } from 'node:fs/promises'
+import { realpath, stat } from 'node:fs/promises'
 import { ACTOR } from './actions.ts'
 import { parseTask } from './board.ts'
 import { slugFromCanonicalKey } from './bindings.ts'
@@ -34,6 +34,7 @@ import type { RepoRow } from './resolve.ts'
 import { expandHome, runProcess } from './run.ts'
 import {
   agentBrief,
+  BOARD_NOTE_FILES,
   externalIdFor,
   parseCreatedAgent,
   parseCreatedWorktree,
@@ -75,6 +76,20 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
  */
 export const CREATE_TIMEOUT_MS = 75_000
 export const RUN_DEADLINE_MS = 110_000
+
+/** Which of the board's optional notes for agents (AGENTS.md, CLAUDE.md) are files in `dir` (AG-14). Read-only. */
+export async function boardNoteFiles(dir: string): Promise<string[]> {
+  const found = await Promise.all(
+    BOARD_NOTE_FILES.map(async (f) => {
+      try {
+        return (await stat(path.join(dir, f))).isFile() ? f : null
+      } catch {
+        return null
+      }
+    })
+  )
+  return found.filter((f) => f !== null)
+}
 
 export async function runTask(req: RunRequest, deps: RunDeps): Promise<RunOutcome> {
   const { dir, id, agent, repoId } = req
@@ -202,7 +217,8 @@ export async function runTask(req: RunRequest, deps: RunDeps): Promise<RunOutcom
     worktree: { path: worktree.path, branch: worktree.branch || worktree.name },
     next: later.map((t) => ({ id: t, title: titles.get(t) ?? '' })),
     reviewGate: record.reviewGate,
-    skills: req.skills === true
+    skills: req.skills === true,
+    boardFiles: await boardNoteFiles(dir)
   })
 
   // The brief goes in only now, so the agent's first act is on a task that is already `doing` as it,

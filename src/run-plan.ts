@@ -32,12 +32,15 @@ export function shellQuote(s: string): string {
 }
 
 /**
- * The board's AGENTS.md: Dispatch's full rules for agents. The worktree lives in Orca's workspaces
- * folder, outside the board directory, so the agent's own CLAUDE.md / AGENTS.md loading never finds
- * it; the brief names it by absolute path.
+ * Files a board may keep with its own notes for agents. Dispatch is skills-only (its ADR 0014), so
+ * a board need not have either; the brief names the ones that exist. The worktree lives in Orca's
+ * workspaces folder, outside the board directory, so the agent's own CLAUDE.md / AGENTS.md loading
+ * never finds them: the brief names them by absolute path.
  */
-export function boardAgentsPath(boardDir: string): string {
-  return `${boardDir.replace(/\/+$/, '')}/AGENTS.md`
+export const BOARD_NOTE_FILES = ['AGENTS.md', 'CLAUDE.md'] as const
+
+export function boardFilePath(boardDir: string, name: string): string {
+  return `${boardDir.replace(/\/+$/, '')}/${name}`
 }
 
 /** A brief longer than this is cut in its description; the agent reads the rest with `dispatch show`. */
@@ -60,15 +63,18 @@ export type BriefInput = {
    * (self-contained rules-only brief).
    */
   skills?: boolean
+  /** Which of BOARD_NOTE_FILES the board directory has (AG-14); default none. */
+  boardFiles?: readonly string[]
 }
 
 /**
  * The brief `orca terminal send` types into the agent's first tab once the task is started.
  * Always carries what to do, where (worktree, board directory, exact dispatch command, and that
- * the task is already started), Dispatch's critical rules and the board's AGENTS.md path. When
- * `skills` is true (AG-06), points to `dispatch-work` and `dispatch-plan` and drops the protocol
- * steps they already cover; otherwise stays self-contained with the full protocol (ADR 0003: the
- * agent finishes the task itself; commit, never push).
+ * the task is already started) and Dispatch's critical rules. When `skills` is true (AG-06), points
+ * to `dispatch-work` and `dispatch-plan`, which hold Dispatch's full rules, and drops the protocol
+ * steps they already cover; otherwise stays self-contained with the full protocol and the critical
+ * rules inline (ADR 0003: the agent finishes the task itself; commit, never push). The board's
+ * AGENTS.md or CLAUDE.md is named only when the board has it (AG-14).
  */
 export function agentBrief(b: BriefInput): string {
   const { id } = b.task
@@ -134,13 +140,19 @@ export function agentBrief(b: BriefInput): string {
       `6. If finish says the task needs review, stop and wait for the user.`
     )
   }
+  const notes = BOARD_NOTE_FILES.filter((f) => b.boardFiles?.includes(f)).map((f) => boardFilePath(b.boardDir, f))
   lines.push(
     '',
     'Dispatch rules (always):',
     '- Change workflow state only with dispatch commands.',
     '- Never read or edit dispatch.json, and never infer task state from it.',
     `- Pass --actor ${b.agent} on every dispatch command that changes something.`,
-    `- The board's full rules are in ${boardAgentsPath(b.boardDir)}. Read it before planning or creating tasks or groups.`
+    skills
+      ? "- The dispatch-work and dispatch-plan skills hold Dispatch's full rules: follow them."
+      : '- Leave any task you create proposed, and never ready or review (accept) a task yourself: that is for the user.',
+    ...(notes.length > 0
+      ? [`- The board's own notes for agents are in ${notes.join(' and ')}. Read ${notes.length > 1 ? 'them' : 'it'} before planning or creating tasks or groups.`]
+      : [])
   )
   return lines.join('\n')
 }
@@ -254,7 +266,7 @@ export function preRunSkillsDecision(check: RunnerSkillsCheck, taskId: string): 
         : `Dispatch skills are missing for ${check.runner}`,
       message,
       consequence:
-        'Launching without them uses the rules-only brief (AGENTS.md and the basic protocol) instead of the dispatch-work and dispatch-plan skills.',
+        "Launching without them uses the rules-only brief (Dispatch's critical rules and the basic protocol) instead of the dispatch-work and dispatch-plan skills.",
       fixLabel: 'Install skills and run',
       fixTooltip: `Runs ${command}, then runs ${taskId} with ${check.runner}. Copies you edited are left alone.`,
       anywayLabel: 'Run without skills',

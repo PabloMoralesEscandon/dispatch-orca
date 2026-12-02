@@ -140,10 +140,11 @@ test('run: worktree with the issue and the agent as its first tab, adopt, start,
     'dispatch commit add DE-01 <sha> --actor claude',
     'dispatch finish DE-01 --actor claude',
     'Never read or edit dispatch.json',
-    `The board's full rules are in ${t.dir}/AGENTS.md.`
+    'Leave any task you create proposed'
   ])
     assert.ok(brief.includes(part), `the brief has: ${part}`)
   assert.ok(!brief.includes('Dispatch skills:'), 'rules-only brief when skills is omitted')
+  assert.ok(!brief.includes('AGENTS.md') && !brief.includes('CLAUDE.md'), 'a skills-only board has neither file, and the brief names none (AG-14)')
   const r = answer.run
   assert.deepEqual(
     [r.taskId, r.agent, r.terminal, r.worktree.path, r.worktree.branch, r.workspace, r.externalId, r.tasks, r.issueUrl, r.prompt],
@@ -209,11 +210,34 @@ test('run: with skills installed, the brief points to dispatch-work and dispatch
     'Change workflow state only with dispatch commands.',
     'Never read or edit dispatch.json',
     'Pass --actor claude',
-    `The board's full rules are in ${t.dir}/AGENTS.md.`
+    "The dispatch-work and dispatch-plan skills hold Dispatch's full rules: follow them."
   ])
     assert.ok(brief.includes(part), `the brief has: ${part}`)
-  for (const dropped of ['Protocol:', 'dispatch commit add', 'dispatch finish'])
+  for (const dropped of ['Protocol:', 'dispatch commit add', 'dispatch finish', 'AGENTS.md', 'CLAUDE.md'])
     assert.ok(!brief.includes(dropped), `the brief drops: ${dropped}`)
+})
+
+test("run: a board with its own AGENTS.md and CLAUDE.md gets both named in the brief, and nothing else changes (AG-14)", async () => {
+  const t = await setup()
+  await writeFile(path.join(t.dir, 'AGENTS.md'), '# Board notes\n')
+  await writeFile(path.join(t.dir, 'CLAUDE.md'), '# Board notes\n')
+  const { answer, dispatch, orca } = await run(t, { skills: true })
+  assert.equal(answer.ok, true, JSON.stringify(answer).slice(0, 400))
+  const brief = sendOf(orca)
+  assert.ok(
+    brief.includes(`The board's own notes for agents are in ${t.dir}/AGENTS.md and ${t.dir}/CLAUDE.md. Read them before planning or creating tasks or groups.`),
+    brief.slice(-400)
+  )
+  assert.ok(brief.includes("The dispatch-work and dispatch-plan skills hold Dispatch's full rules"))
+  // Reading the board's files changes no task state: the same dispatch calls as any run.
+  assert.deepEqual(dispatch, [
+    'show DE-01 --json',
+    'workspace --help',
+    `workspace adopt DE-01 --actor claude --path ${t.wtPath} --external orca:${t.wtId} --json`,
+    'start DE-01 --actor claude --json',
+    'list all --json',
+    'status --json'
+  ])
 })
 
 test('run: --sequence with skills keeps the chain and review gate and points to dispatch-work', async () => {
@@ -232,7 +256,7 @@ test('run: --sequence with skills keeps the chain and review gate and points to 
     'Use the dispatch-plan skill before planning or creating tasks.',
     'Do not push, and do not open a pull request.',
     'Never read or edit dispatch.json',
-    `The board's full rules are in ${t.dir}/AGENTS.md.`
+    "The dispatch-work and dispatch-plan skills hold Dispatch's full rules"
   ])
     assert.ok(brief.includes(part), `the brief has: ${part}`)
   for (const dropped of ['After finishing a task, start the next one:', 'dispatch start <id>', 'Protocol'])

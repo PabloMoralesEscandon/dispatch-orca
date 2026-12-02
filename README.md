@@ -178,10 +178,11 @@ repo's name:
     and its output has been quiet for 1.5 s (AG-13);
   - only then types the brief into the agent (`orca terminal send --enter --wait-submit`): the
     task, the issue, the worktree and board paths, not pushing or opening a pull request,
-    Dispatch's critical rules and the path of the board's AGENTS.md. When the Dispatch skills are
-    installed (`skills: true`), the brief points the agent to `dispatch-work` and `dispatch-plan`
-    instead of repeating the protocol steps they cover; otherwise it includes the full Dispatch
-    protocol (`dispatch commit add`, `dispatch finish`, review stop).
+    Dispatch's critical rules, and the path of the board's AGENTS.md or CLAUDE.md only when the
+    board has one. When the Dispatch skills are installed (`skills: true`), the brief points the
+    agent to `dispatch-work` and `dispatch-plan` for Dispatch's full rules instead of repeating the
+    protocol steps they cover; otherwise it includes the full Dispatch protocol (`dispatch commit
+    add`, `dispatch finish`, review stop) and the critical rules inline.
 
   The panel shows each step. If a step fails, the run is undone: the agent's terminal closed, the
   task unassigned, the workspace record removed, and the worktree removed if it is still clean. The

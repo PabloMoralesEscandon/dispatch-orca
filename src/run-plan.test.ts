@@ -4,7 +4,8 @@ import { assert, test } from 'orca/testing'
 import { RUN_ORCA } from './fixtures-run.ts'
 import {
   agentBrief,
-  boardAgentsPath,
+  BOARD_NOTE_FILES,
+  boardFilePath,
   BRIEF_DESCRIPTION_LIMIT,
   externalIdFor,
   BRIEF_TURN_STARTED,
@@ -72,9 +73,10 @@ test('the brief is self-contained: task, place, and the protocol with the agent 
     'Change workflow state only with dispatch commands.',
     'Never read or edit dispatch.json',
     'Pass --actor codex on every dispatch command that changes something.',
-    "The board's full rules are in /Users/Jo Smith/board/AGENTS.md. Read it before planning or creating tasks"
+    'Leave any task you create proposed, and never ready or review (accept) a task yourself: that is for the user.'
   ])
     assert.ok(b.includes(part), `has: ${part}`)
+  assert.ok(!b.includes('AGENTS.md') && !b.includes('CLAUDE.md'), 'a board without notes: neither file is named')
   assert.ok(!b.includes('GitHub issue'), 'no issue, no issue line')
   assert.ok(!b.includes('Sequence'), 'one task, no sequence')
   assert.ok(!b.includes('Dispatch skills:'), 'without skills, no skills section')
@@ -92,25 +94,43 @@ test('the brief links the issue, cuts a long description, and says when there is
   assert.ok(agentBrief({ ...BASE, task: { ...BASE.task, description: '  ' } }).includes('Description:\n(none)'))
 })
 
-test('the rules and the AGENTS.md path are in every brief: with or without skills, cut description and sequence too', () => {
-  const rules = "The board's full rules are in /Users/Jo Smith/board/AGENTS.md."
+test('the critical rules are in every brief: with or without skills, cut description and sequence too', () => {
   const long = agentBrief({ ...BASE, task: { ...BASE.task, description: 'x'.repeat(BRIEF_DESCRIPTION_LIMIT + 50) } })
   const longSkills = agentBrief({ ...BASE, skills: true, task: { ...BASE.task, description: 'x'.repeat(BRIEF_DESCRIPTION_LIMIT + 50) } })
   const seq = agentBrief({ ...BASE, next: [{ id: 'DE-03', title: 'Seq B' }], reviewGate: null })
   const seqSkills = agentBrief({ ...BASE, skills: true, next: [{ id: 'DE-03', title: 'Seq B' }], reviewGate: null })
   for (const b of [long, longSkills, seq, seqSkills]) {
-    assert.ok(b.includes(rules), 'AGENTS.md path')
     assert.ok(b.includes('Change workflow state only with dispatch commands.'), 'CLI-only rule')
     assert.ok(b.includes('Never read or edit dispatch.json'), 'dispatch.json rule')
     assert.ok(b.includes('Pass --actor codex'), 'actor rule')
+    assert.ok(!b.includes('AGENTS.md'), 'no AGENTS.md when the board has none')
   }
+  for (const b of [long, seq]) assert.ok(b.includes('Leave any task you create proposed'), 'rules-only: the task-creation rule is inline')
+  for (const b of [longSkills, seqSkills])
+    assert.ok(b.includes("The dispatch-work and dispatch-plan skills hold Dispatch's full rules"), 'skills: the full rules are in the skills')
   assert.ok(longSkills.includes(`${'x'.repeat(BRIEF_DESCRIPTION_LIMIT)}… (cut: dispatch show DE-02 prints all of it)`), 'skills brief still cuts long description first')
   assert.ok(!longSkills.includes('x'.repeat(BRIEF_DESCRIPTION_LIMIT + 1)))
   assert.ok(longSkills.includes('dispatch-work'), 'skills brief keeps dispatch-work after a cut description')
   assert.ok(longSkills.includes('dispatch-plan'), 'skills brief keeps dispatch-plan after a cut description')
-  assert.ok(agentBrief({ ...BASE, boardDir: '/b/' }).includes('rules are in /b/AGENTS.md.'), 'no doubled slash')
-  assert.ok(agentBrief({ ...BASE, boardDir: '/b/', skills: true }).includes('rules are in /b/AGENTS.md.'), 'no doubled slash with skills')
-  assert.equal(boardAgentsPath('/Users/Jo Smith/board'), '/Users/Jo Smith/board/AGENTS.md')
+})
+
+test("the board's AGENTS.md or CLAUDE.md is named only when the board has it (AG-14)", () => {
+  const note = (files: string) => `The board's own notes for agents are in ${files}.`
+  for (const skills of [false, true]) {
+    const agents = agentBrief({ ...BASE, skills, boardFiles: ['AGENTS.md'] })
+    assert.ok(agents.includes(`${note('/Users/Jo Smith/board/AGENTS.md')} Read it before planning or creating tasks or groups.`), `AGENTS.md (skills ${skills})`)
+    assert.ok(!agents.includes('CLAUDE.md'))
+    const claude = agentBrief({ ...BASE, skills, boardFiles: ['CLAUDE.md'] })
+    assert.ok(claude.includes(note('/Users/Jo Smith/board/CLAUDE.md')), `CLAUDE.md (skills ${skills})`)
+    assert.ok(!claude.includes('AGENTS.md'))
+    const both = agentBrief({ ...BASE, skills, boardFiles: ['CLAUDE.md', 'AGENTS.md'] })
+    assert.ok(both.includes(`${note('/Users/Jo Smith/board/AGENTS.md and /Users/Jo Smith/board/CLAUDE.md')} Read them before`), `both, in order (skills ${skills})`)
+    assert.equal(agentBrief({ ...BASE, skills, boardFiles: [] }), agentBrief({ ...BASE, skills }), 'no files matches omitted boardFiles')
+    assert.equal(agentBrief({ ...BASE, skills, boardFiles: ['README.md'] }), agentBrief({ ...BASE, skills }), 'other files are not named')
+  }
+  assert.ok(agentBrief({ ...BASE, boardDir: '/b/', boardFiles: ['AGENTS.md'] }).includes('notes for agents are in /b/AGENTS.md.'), 'no doubled slash')
+  assert.equal(boardFilePath('/Users/Jo Smith/board', 'CLAUDE.md'), '/Users/Jo Smith/board/CLAUDE.md')
+  assert.deepEqual([...BOARD_NOTE_FILES], ['AGENTS.md', 'CLAUDE.md'])
 })
 
 test('with skills installed, the brief points to dispatch-work and dispatch-plan and drops the protocol they cover', () => {
@@ -131,12 +151,13 @@ test('with skills installed, the brief points to dispatch-work and dispatch-plan
     'Change workflow state only with dispatch commands.',
     'Never read or edit dispatch.json',
     'Pass --actor codex on every dispatch command that changes something.',
-    "The board's full rules are in /Users/Jo Smith/board/AGENTS.md. Read it before planning or creating tasks"
+    "The dispatch-work and dispatch-plan skills hold Dispatch's full rules: follow them."
   ])
     assert.ok(b.includes(part), `has: ${part}`)
   for (const dropped of [
     'Protocol:',
     '1. Read the task:',
+    'Leave any task you create proposed',
     'dispatch commit add',
     'dispatch finish',
     'If finish says the task needs review'
@@ -158,7 +179,7 @@ test('a sequence brief with skills keeps the chain and review gate, points to di
     'Use the dispatch-work skill to work through this sequence.',
     'Use the dispatch-plan skill before planning or creating tasks.',
     'Do not push, and do not open a pull request.',
-    "The board's full rules are in /Users/Jo Smith/board/AGENTS.md."
+    "The dispatch-work and dispatch-plan skills hold Dispatch's full rules"
   ])
     assert.ok(b.includes(part), `has: ${part}`)
   for (const dropped of [
