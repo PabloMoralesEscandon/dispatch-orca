@@ -677,6 +677,11 @@ test('Send brief again types the run\'s own brief once more after a read-only sh
   const stored = (storage.runs as Record<string, { brief: string; prompt: { confirmed: boolean } }>)[`${t.dir}\nDE-01`]
   assert.equal(orca[3], `terminal send --terminal ${TERMINAL} --text ${stored.brief} --enter --wait-submit 25 --json`, 'the same brief the run sent')
   assert.equal(stored.prompt.confirmed, true, 'the stored run now has its brief confirmed')
+  // A stale or second panel pressing it again does not type the brief twice.
+  const calls = (await t.box.orcaCalls()).length
+  const again = (await t.worker.request('run.sendBrief', { dir: t.dir, id: 'DE-01' })) as SendBriefAnswer
+  assert.equal(!again.ok && again.error.code, 'brief_confirmed')
+  assert.equal((await t.box.orcaCalls()).length, calls, 'nothing more was typed')
   await t.worker.deactivate()
 })
 

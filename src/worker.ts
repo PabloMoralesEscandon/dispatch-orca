@@ -1785,7 +1785,8 @@ export default function activate(orca: OrcaWorkerApi): void {
    * once more, for a run whose brief Orca did not confirm. Like `sendBack`, it reads the task first
    * (`dispatch show`, read-only) and refuses unless it is still `doing` as the run's agent; then it
    * waits for the agent to be ready and sends once, with no automatic second send: the person
-   * chose to send it. Never changes task state.
+   * chose to send it. A run whose brief is already confirmed is refused, so a stale or second panel
+   * cannot deliver it twice. Never changes task state.
    */
   async function sendBriefAgain(input: unknown, signal?: AbortSignal): Promise<SendBriefAnswer> {
     const raw = typeof input === 'object' && input !== null ? (input as { dir?: unknown; id?: unknown }) : {}
@@ -1798,6 +1799,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     const record = run && stored && typeof stored === 'object' ? (stored as Record<string, unknown>)[runStorageKey(run.dir, run.taskId)] : null
     const brief = record && typeof record === 'object' ? (record as { brief?: unknown }).brief : null
     if (!run) return { ok: false, error: { code: 'no_run', message: `No agent was started on ${id} from this panel, so there is no brief to send.` } }
+    const stillOpen = record && typeof record === 'object' ? (record as { prompt?: { confirmed?: unknown } }).prompt?.confirmed !== true : false
+    if (!stillOpen)
+      return { ok: false, error: { code: 'brief_confirmed', message: `${run.agent || 'The agent'} already took the brief for ${id}, so it is not sent again.` } }
     if (typeof brief !== 'string' || brief === '')
       return { ok: false, error: { code: 'no_brief', message: `The run of ${id} was started before the panel kept briefs. Open its terminal to see what ${run.agent || 'the agent'} has.` } }
     const shown = await show(dir, id, signal)

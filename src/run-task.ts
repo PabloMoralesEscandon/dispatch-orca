@@ -258,7 +258,6 @@ async function terminalLive(handle: string, orca: OrcaRunner): Promise<boolean> 
   return t?.connected === true
 }
 
-
 type Done = { worktree: CreatedWorktree | null; workspace: string | null; started: boolean; terminal: string | null }
 
 /**
