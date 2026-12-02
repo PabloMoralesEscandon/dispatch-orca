@@ -55,6 +55,22 @@ const RUN: AgentRun = {
 const tree = () => JSON.stringify(view?.tree())
 const shows = (part: string) => tree().includes(part)
 
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/**
+ * Polls until `check` holds, letting the panel render between looks, for at most `ms`: a slow runner
+ * waits for the render instead of failing on a single tick. `settled()` does not resolve while a press
+ * is still waiting on its request, which is when these tests look, so each wait for it is bounded too.
+ */
+async function until(check: () => boolean, ms = 1500): Promise<boolean> {
+  const end = Date.now() + ms
+  while (Date.now() < end && !check()) {
+    await wait(20)
+    await Promise.race([view?.settled(), wait(20)])
+  }
+  return check()
+}
+
 type OpenOptions = {
   /** What `agents.installed` answers (or throws); the recorded five-agent list by default. */
   harnesses?: (req: { repoId: string; force?: boolean }) => HarnessList
@@ -253,7 +269,7 @@ test('while the worker runs, the panel says which step it is on', async () => {
   let button: unknown = 'not looked at'
   await open(READY, async () => {
     void view?.post('run.progress', { dir: DIR, id: 'DE-01', step: 'brief' })
-    await new Promise((r) => setTimeout(r, 50))
+    await until(() => shows('Handing the agent its brief…'))
     during = tree()
     button = view?.find({ type: 'Button', text: 'Run with Claude' })
     return { ok: true, run: RUN, board: null }
@@ -346,8 +362,7 @@ test('Send brief again on an unconfirmed brief asks the worker, and a confirmed 
   await view?.press({ text: 'Run with Claude' })
   assert.ok(shows('prompt outcome: input_accepted, sent twice). claude was still signing in.'), tree())
   const pressed = view?.press({ text: 'Send brief again' })
-  await new Promise((r) => setTimeout(r, 0))
-  assert.ok(shows('Sending brief…'), 'busy while the worker waits for the agent')
+  assert.ok(await until(() => shows('Sending brief…')), 'busy while the worker waits for the agent')
   finish({ ok: true, taskId: 'DE-01', agent: 'claude', terminal: RUN.terminal, prompt: { delivery: 'supported', outcome: 'turn_started', confirmed: true, readiness: 'ready', resent: false } })
   await pressed
   assert.deepEqual(briefs, [{ dir: DIR, id: 'DE-01' }])
