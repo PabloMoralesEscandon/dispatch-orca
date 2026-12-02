@@ -1,7 +1,8 @@
 // Output recorded for the Setup check of board health (ST-02, issue #21; ST-07, issue #73), with the
 // temporary root rewritten to /work. Each run used a fresh board (`dispatch init repo` in
 // /work/<scenario>, repo a git repository), in the order listed, sharing one HOME (/work/home) that
-// starts empty: completions are missing until `clean` installs them.
+// starts empty: completions are missing until `clean` installs them, so later runs see them
+// installed (the 2026-11-25 runs below shared their own HOME the same way, so pre_json_text does).
 // Tests use these; Orca never loads this file.
 // master (PabloMoralesEscandon/Dispatch d3e7526, recorded 2026-12-02), skills-only (Dispatch ADR 0014):
 // init writes no AGENTS.md or CLAUDE.md and doctor no longer checks for them.

@@ -67,8 +67,8 @@ export const DISPATCH_MISSING: DispatchBinaryCheck = {
 export function recordedDoctor(scenario: DoctorScenario): BoardDoctorCheck {
   const parsed = parseDoctorJson(DOCTOR[scenario])
   if (parsed.kind !== 'report') throw new Error(`${scenario} is not a doctor report`)
-  const warnings = parsed.warnings
-  return { status: 'checked', format: 'json', boardLoaded: parsed.boardLoaded, warnings, ok: warnings.every((w) => w.shellOnly) }
+  const { boardLoaded, warnings } = parsed
+  return { status: 'checked', format: 'json', boardLoaded, warnings, ok: warnings.every((w) => w.shellOnly) }
 }
 
 /** What checkSkills finds for a recorded `skills list --json` (or the pre-skills build's answer). */

@@ -86,11 +86,11 @@ export async function checkBoardDoctor(options: DoctorOptions): Promise<BoardDoc
   if (parsed.kind === 'error')
     return { status: 'error', error: { ...parsed.error, command: format === 'json' ? command : 'dispatch doctor' } }
 
-  const warnings = parsed.warnings
+  const { boardLoaded, warnings } = parsed
   return {
     status: 'checked',
     format,
-    boardLoaded: parsed.boardLoaded,
+    boardLoaded,
     warnings,
     ok: warnings.every((w) => w.shellOnly)
   }
