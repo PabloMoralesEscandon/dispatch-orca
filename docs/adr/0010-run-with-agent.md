@@ -248,17 +248,21 @@ cannot be rolled back.
 - that the task is already started (and, with skills, that the worktree is already adopted so the
   agent does not create or adopt another workspace);
 - Dispatch's critical rules (state only through the CLI; never read or edit `dispatch.json`;
-  `--actor <agent>` on every change) and the absolute path of the board's AGENTS.md, to read
-  before planning or creating tasks. The worktree is outside the board directory, so the agent
-  never loads that file on its own (AG-05);
+  `--actor <agent>` on every change);
+- the absolute path of the board's AGENTS.md and CLAUDE.md, only for those the board directory has
+  (checked when the brief is written, read-only), to read before planning or creating tasks. The
+  worktree is outside the board directory, so the agent never loads them on its own (AG-05).
+  Dispatch is skills-only (its ADR 0014): a board need not have either, and the full rules live in
+  the Dispatch skills (AG-14);
 - for a sequence, the chain with titles and where it stops for review.
 
 When `skills` is true (the Dispatch skills are installed for the agent, AG-06), the brief points
 the agent to `dispatch-work` for the task or sequence and `dispatch-plan` before planning or
-creating tasks, and drops the step-by-step protocol and sequence instructions those skills cover.
-Otherwise (rules-only brief) it stays self-contained: read the task, do the work, commit on the
-branch, `dispatch commit add`, `dispatch finish --actor <agent>`, stop if review is needed, and
-for a sequence how to start each next task.
+creating tasks, says those skills hold Dispatch's full rules, and drops the step-by-step protocol
+and sequence instructions they cover. Otherwise (rules-only brief) it stays self-contained: read
+the task, do the work, commit on the branch, `dispatch commit add`, `dispatch finish --actor
+<agent>`, stop if review is needed, for a sequence how to start each next task, and, with the
+critical rules, to leave any task it creates proposed and never ready or review a task itself.
 
 **Sequence.** On a no-review task with dependents, the panel offers "Whole sequence". It passes
 `--sequence` to adopt, and Dispatch decides the chain. The plugin starts only the first task; the
