@@ -13,7 +13,8 @@
 // plugin-side progress hints that never write dispatch.json (src/agent-events.ts, ADR 0003).
 // A launched agent that starts needing attention, or that the health check flags, raises a desktop
 // notification; `agent.sendBack` types a nudge into a did-not-finish agent's terminal (AG-04,
-// src/agent-attention.ts).
+// src/agent-attention.ts). `run.sendBrief` types a run's brief into its agent once more when it
+// was not confirmed (AG-13, src/brief-delivery.ts).
 // `setup.check` runs the Setup checks and caches them until a setting changes (src/setup.ts);
 // `setup.skills` runs Install skills / Update skills (src/setup-skills.ts).
 // `agents.installed` lists the harnesses Orca can launch for a repo, falling back to claude and
@@ -25,6 +26,7 @@ import type { Disposable, OrcaWorkerApi } from 'orca/worker'
 import { appendFile, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { actionArgs } from './actions.ts'
+import { deliverBrief, realClock, sendBriefError } from './brief-delivery.ts'
 import { flagNotice, SEND_BACK_TIMEOUT_MS, SEND_BACK_WAIT_S, sendBackError, sendBackRun, sendBackText, statusNotice, type AttentionNotice } from './agent-attention.ts'
 import {
   AgentEventTracker,
@@ -89,6 +91,7 @@ import type {
   RunnerSkillsCheck,
   RunRequest,
   SendBackAnswer,
+  SendBriefAnswer,
   SkillsAnswer,
   StateCounts,
   TaskAction,
@@ -210,6 +213,8 @@ export const RUNS_KEY = 'runs'
 const RUNS_LIMIT = 100
 /** An Orca terminal handle, as `orca worktree create --agent` gives it; never read as an option. */
 const TERMINAL_HANDLE = /^term_[A-Za-z0-9-]{1,100}$/
+/** "Send brief again" finishes inside the panel's 120 s request, readiness wait included. */
+const SEND_BRIEF_DEADLINE_MS = 100_000
 /** An Orca repo id passed to `--repo id:<id>`; never starts with `-` or holds spaces. */
 const REPO_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/
 /** A Dispatch task id such as `DE-01`: never starts with `-`, so dispatch cannot read it as an option. */
@@ -1643,7 +1648,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         progress: (step) => orca.panels.post('run.progress', { dir, id, step })
       }
     )
-    if (out.ok) await remember(out.run)
+    if (out.ok) await remember(out.run, out.brief)
     const changed = out.ok || out.rollback.length > 0
     const read = changed ? await readBoard(dir, cfg) : null
     const board = read?.ok ? read.value : null
@@ -1654,15 +1659,18 @@ export default function activate(orca: OrcaWorkerApi): void {
     return out.ok ? { ok: true, run: out.run, board } : { ok: false, error: out.error, rollback: out.rollback, board }
   }
 
-  /** Keeps the run with its task in plugin storage: DO-08 follows its terminal from there. */
-  async function remember(run: AgentRun): Promise<void> {
+  /**
+   * Keeps the run with its task in plugin storage: DO-08 follows its terminal from there. Its brief
+   * is kept beside it (`brief`, never sent to the panel) for "Send brief again" (AG-13).
+   */
+  async function remember(run: AgentRun, brief: string): Promise<void> {
     await enqueueEvent(async () => {
       try {
         const stored = await orca.storage.get(RUNS_KEY)
         const runs = stored && typeof stored === 'object' && !Array.isArray(stored) ? { ...(stored as Record<string, unknown>) } : {}
         const key = runStorageKey(run.dir, run.taskId)
         delete runs[key]
-        runs[key] = json(run)
+        runs[key] = { ...json(run), brief }
         const keys = Object.keys(runs)
         for (const old of keys.slice(0, Math.max(0, keys.length - RUNS_LIMIT))) delete runs[old]
         await orca.storage.set(RUNS_KEY, runs as never)
@@ -1770,6 +1778,72 @@ export default function activate(orca: OrcaWorkerApi): void {
     const sent = parseBriefSend(out.value)
     orca.log(`sent ${run.agent} back to ${id} (${sent.stage ?? 'no stage'})`)
     return { ok: true, taskId: id, agent: run.agent, terminal: run.terminal, confirmed: sent.confirmed, stage: sent.stage }
+  }
+
+  /**
+   * "Send brief again" (AG-13): types the brief a run was started with into its agent's terminal
+   * once more, for a run whose brief Orca did not confirm. Like `sendBack`, it reads the task first
+   * (`dispatch show`, read-only) and refuses unless it is still `doing` as the run's agent; then it
+   * waits for the agent to be ready and sends once, with no automatic second send: the person
+   * chose to send it. Never changes task state.
+   */
+  async function sendBriefAgain(input: unknown, signal?: AbortSignal): Promise<SendBriefAnswer> {
+    const raw = typeof input === 'object' && input !== null ? (input as { dir?: unknown; id?: unknown }) : {}
+    const dir = boardDir(raw.dir)
+    const id = typeof raw.id === 'string' ? raw.id.trim() : ''
+    if (!dir) return { ok: false, error: { code: 'invalid_action', message: `Not a board directory: ${String(raw.dir)}` } }
+    if (!TASK_ID.test(id)) return { ok: false, error: { code: 'invalid_action', message: `Not a task id: ${String(raw.id)}` } }
+    const stored = await orca.storage.get(RUNS_KEY)
+    const run = parseStoredRuns(stored).find((r) => r.taskId === id && boardDir(r.dir) === dir) ?? null
+    const record = run && stored && typeof stored === 'object' ? (stored as Record<string, unknown>)[runStorageKey(run.dir, run.taskId)] : null
+    const brief = record && typeof record === 'object' ? (record as { brief?: unknown }).brief : null
+    if (!run) return { ok: false, error: { code: 'no_run', message: `No agent was started on ${id} from this panel, so there is no brief to send.` } }
+    if (typeof brief !== 'string' || brief === '')
+      return { ok: false, error: { code: 'no_brief', message: `The run of ${id} was started before the panel kept briefs. Open its terminal to see what ${run.agent || 'the agent'} has.` } }
+    const shown = await show(dir, id, signal)
+    if (!shown.ok) return { ok: false, error: shown.error }
+    const task = shown.task
+    if (task.state !== 'doing' || (run.agent && task.assignedTo !== run.agent))
+      return {
+        ok: false,
+        error: { code: 'invalid_state', message: `${id} is ${task.state}${task.assignedTo ? `, assigned to ${task.assignedTo}` : ''} now: the brief is only sent to ${run.agent || 'the agent'} while it holds the task.` }
+      }
+    if (!TERMINAL_HANDLE.test(run.terminal)) return { ok: false, error: { code: 'invalid_action', message: `Not a terminal handle: ${run.terminal}` } }
+    const cfg = await config()
+    const bin = resolveOrcaBin(cfg.orcaPath)
+    const out = await deliverBrief({
+      handle: run.terminal,
+      agent: run.agent,
+      text: brief,
+      orca: (args, timeoutMs = 30_000) => runOrca<unknown>(args, { bin, timeoutMs, signal }),
+      clock: realClock,
+      deadline: Date.now() + SEND_BRIEF_DEADLINE_MS,
+      resend: false,
+      log: (m) => orca.log(`send brief ${id}: ${m}`)
+    })
+    if (!out.ok) {
+      orca.log(`send brief ${id} (${run.agent}): ${out.error.orcaCode ?? out.error.code}`)
+      return { ok: false, error: sendBriefError(out.error, run.agent) }
+    }
+    orca.log(`sent ${run.agent} its brief for ${id} again (${out.prompt.outcome ?? 'no stage'})`)
+    await keepPrompt(run.dir, run.taskId, run.terminal, out.prompt)
+    return { ok: true, taskId: id, agent: run.agent, terminal: run.terminal, prompt: out.prompt }
+  }
+
+  /** Updates the stored run's `prompt` after "Send brief again", if it is still that run. */
+  async function keepPrompt(dir: string, taskId: string, terminal: string, prompt: AgentRun['prompt']): Promise<void> {
+    await enqueueEvent(async () => {
+      try {
+        const stored = await orca.storage.get(RUNS_KEY)
+        if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return
+        const key = runStorageKey(dir, taskId)
+        const record = (stored as Record<string, unknown>)[key]
+        if (!record || typeof record !== 'object' || (record as { terminal?: unknown }).terminal !== terminal) return
+        await orca.storage.set(RUNS_KEY, { ...(stored as Record<string, unknown>), [key]: { ...(record as Record<string, unknown>), prompt: json(prompt) } } as never)
+      } catch (e) {
+        orca.log(`could not store the brief outcome of ${taskId}: ${(e as Error).message}`)
+      }
+    })
   }
 
   /**
@@ -2186,6 +2260,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('terminal.switch', async (input, { signal }) => json(await switchTerminal(input, signal)))
   orca.panels.handle('agent.progress', async (input) => json(await readProgress(input?.dir)))
   orca.panels.handle('agent.sendBack', async (input, { signal }) => json(await sendBack(input, signal)))
+  orca.panels.handle('run.sendBrief', async (input, { signal }) => json(await sendBriefAgain(input, signal)))
   orca.panels.handle('agent.check', async (input, { signal }) => json(await handleAgentCheck(input, signal)))
   orca.panels.handle('setup.check', async (input) => {
     const cfg = await config()

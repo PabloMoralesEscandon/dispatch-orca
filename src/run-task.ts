@@ -3,7 +3,9 @@
 // issue), so the agent is the worktree's first and only tab (AG-12); `orca reference add`;
 // `dispatch workspace adopt --external orca:<id>`; `dispatch start --actor <agent>`; and only then
 // `orca terminal send --enter --wait-submit` with the brief, so the agent acts on a started task
-// (ADR 0002: never the host's agent.launch, which drops the prompt). The agent is any harness id in
+// (ADR 0002: never the host's agent.launch, which drops the prompt). The brief waits until the agent
+// is ready for input, and one lost to an agent still signing in is sent once more (AG-13,
+// src/brief-delivery.ts). The agent is any harness id in
 // the worker's current `orca agent installed` list (AG-09); anything else is refused before Orca or
 // Dispatch is changed. Once the brief is typed into a live agent the run is kept, even when Orca
 // does not confirm a turn started (AG-10). When a step
@@ -24,15 +26,15 @@ import {
   type DispatchError,
   type DispatchOptions
 } from './dispatch.ts'
-import { runOrca, type OrcaError, type OrcaResult } from './orca-cli.ts'
+import { runOrca, type OrcaError } from './orca-cli.ts'
 import { harnessRefusal, isHarnessId } from './harnesses.ts'
 import type { AgentRun, HarnessList, RollbackStep, RunError, RunRequest, RunStep } from './protocol.ts'
+import { BRIEF_WAIT_S, deliverBrief, LIVE_CHECK_TIMEOUT_MS, realClock, type Clock, type OrcaRunner } from './brief-delivery.ts'
 import type { RepoRow } from './resolve.ts'
 import { expandHome, runProcess } from './run.ts'
 import {
   agentBrief,
   externalIdFor,
-  parseBriefSend,
   parseCreatedAgent,
   parseCreatedWorktree,
   runWorktreeName,
@@ -54,25 +56,30 @@ export type RunDeps = {
    */
   harnesses: (repo: RepoRow) => Promise<HarnessList>
   now?: () => number
+  /** Waits between readiness checks of the agent (tests pass a fake). */
+  clock?: Clock
 }
 
-export type RunOutcome = { ok: true; run: AgentRun } | { ok: false; error: RunError; rollback: RollbackStep[] }
+/** `brief`: the text the agent was sent, kept with the run for "Send brief again". */
+export type RunOutcome = { ok: true; run: AgentRun; brief: string } | { ok: false; error: RunError; rollback: RollbackStep[] }
 
 /** Task ids as `actionArgs` accepts them: never read as an option. */
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 /**
  * The panel waits at most 120 s for `task.run` (Orca's cap on `plugin.request`), and an idle worker
  * can be stopped, so a run is not left running in the background: it finishes or rolls back inside
- * that time. Creating the worktree with its agent (which can run the repo's setup) gets most of it;
- * the brief waits for the agent to take it and start a turn (`--wait-submit`, plus a margin for
- * the CLI). The other calls take well under a second.
+ * that time. Creating the worktree with its agent (which can run the repo's setup) gets up to
+ * CREATE_TIMEOUT_MS, usually 1–2 s; the brief then gets what is left of RUN_DEADLINE_MS: waiting
+ * for the agent to be ready, `--wait-submit`, and a recheck and resend when it was lost, each cut
+ * to the time left (src/brief-delivery.ts). The other calls take well under a second.
  */
 export const CREATE_TIMEOUT_MS = 75_000
-export const BRIEF_WAIT_S = 25
-export const BRIEF_TIMEOUT_MS = 35_000
+export const RUN_DEADLINE_MS = 110_000
 
 export async function runTask(req: RunRequest, deps: RunDeps): Promise<RunOutcome> {
   const { dir, id, agent, repoId } = req
+  const clock = deps.clock ?? realClock
+  const deadline = clock.now() + RUN_DEADLINE_MS
   const sequence = req.sequence === true
   const opts: DispatchOptions = { bin: deps.dispatchBin, cwd: dir }
   const orca: OrcaRunner = (args, timeoutMs = 30_000) => runOrca<unknown>(args, { bin: deps.orcaBin, timeoutMs })
@@ -198,25 +205,27 @@ export async function runTask(req: RunRequest, deps: RunDeps): Promise<RunOutcom
     skills: req.skills === true
   })
 
-  // The brief goes in only now, so the agent's first act is on a task that is already `doing` as it.
+  // The brief goes in only now, so the agent's first act is on a task that is already `doing` as it,
+  // and only once the agent is ready for it (AG-13).
   deps.progress('brief')
-  const sendArgs = ['terminal', 'send', '--terminal', terminal, '--text', brief, '--enter', '--wait-submit', String(BRIEF_WAIT_S)]
-  const sent = await orca(sendArgs, BRIEF_TIMEOUT_MS)
+  const delivered = await deliverBrief({ handle: terminal, agent, text: brief, orca, clock, deadline, resend: true, log: (m) => deps.log(`run ${id}: ${m}`) })
   let prompt: AgentRun['prompt']
-  if (sent.ok) {
-    const b = parseBriefSend(sent.value)
-    prompt = { delivery: b.observation, outcome: b.stage, confirmed: b.confirmed }
+  if (delivered.ok) {
+    prompt = delivered.prompt
   } else {
     // Refused or lost (`agent_prompt_blocked` by a trust or update dialog, a timeout, …). While the
     // agent's terminal is still live the brief may be in its input, and the person can see to it:
     // the run is kept. A terminal that is gone means no agent works on the task: undo the run.
     const live = await terminalLive(terminal, orca)
-    if (!live) return fail('brief', fromOrca({ ...sent.error, command: BRIEF_COMMAND(terminal) }, `Orca could not hand ${agent} its brief`), await undo())
-    prompt = { delivery: null, outcome: sent.error.orcaCode ?? sent.error.code, confirmed: false }
+    if (!live) return fail('brief', fromOrca({ ...delivered.error, command: BRIEF_COMMAND(terminal) }, `Orca could not hand ${agent} its brief`), await undo())
+    prompt = { delivery: null, outcome: delivered.error.orcaCode ?? delivered.error.code, confirmed: false, readiness: delivered.readiness, resent: false }
   }
   // Only a started turn confirms the brief reached the agent (AG-10). Anything less is logged and
-  // shown as "brief not confirmed" with a link to the terminal; nothing is rolled back.
-  if (!prompt.confirmed) deps.log(`run ${id}: ${agent} is running in ${terminal}, but the brief is not confirmed (prompt outcome: ${prompt.outcome ?? 'none'}, delivery: ${prompt.delivery ?? 'none'})`)
+  // shown as "brief not confirmed" with a link to the terminal and Send brief again; nothing is rolled back.
+  if (!prompt.confirmed)
+    deps.log(
+      `run ${id}: ${agent} is running in ${terminal}, but the brief is not confirmed (prompt outcome: ${prompt.outcome ?? 'none'}, delivery: ${prompt.delivery ?? 'none'}, readiness: ${prompt.readiness ?? 'none'}${prompt.resent ? ', sent twice' : ''})`
+    )
 
   const run: AgentRun = {
     dir,
@@ -233,7 +242,7 @@ export async function runTask(req: RunRequest, deps: RunDeps): Promise<RunOutcom
     startedAt: (deps.now ?? Date.now)()
   }
   deps.log(`run ${id}: ${agent} in ${terminal}, worktree ${worktree.path}${record.tasks.length > 1 ? `, sequence ${record.tasks.join(' ')}` : ''}`)
-  return { ok: true, run }
+  return { ok: true, run, brief }
 }
 
 /** `orca terminal send …` without the brief, which is long. */
@@ -241,16 +250,14 @@ const BRIEF_COMMAND = (terminal: string) => `orca terminal send --terminal ${ter
 
 /**
  * True only when `orca terminal show` says the terminal is still connected. It runs after the brief
- * has used its 35 s, so it gets a short timeout to keep the run inside the 120 s request.
+ * has used its time, so it gets a short timeout to keep the run inside the 120 s request.
  */
-export const LIVE_CHECK_TIMEOUT_MS = 5_000
 async function terminalLive(handle: string, orca: OrcaRunner): Promise<boolean> {
   const shown = await orca(['terminal', 'show', '--terminal', handle], LIVE_CHECK_TIMEOUT_MS)
   const t = shown.ok ? (shown.value as { terminal?: { connected?: unknown } } | null)?.terminal : undefined
   return t?.connected === true
 }
 
-type OrcaRunner = (args: string[], timeoutMs?: number) => Promise<OrcaResult<unknown>>
 
 type Done = { worktree: CreatedWorktree | null; workspace: string | null; started: boolean; terminal: string | null }
 

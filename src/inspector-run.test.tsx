@@ -15,6 +15,7 @@ import type {
   RunAnswer,
   RunnerSkillsCheck,
   RunRequest,
+  SendBriefAnswer,
   SetupReport,
   SkillsAnswer,
   TaskDetail,
@@ -62,6 +63,8 @@ type OpenOptions = {
   skills?: (req: { dir: string; agent: string }) => RunnerSkillsCheck | Promise<RunnerSkillsCheck>
   setupSkills?: (req: { dir: string | null; action: 'install' | 'update'; runners: string[] }) => SkillsAnswer | Promise<SkillsAnswer>
   setupReport?: () => SetupReport
+  /** What `run.sendBrief` answers (AG-13). */
+  sendBrief?: (req: { dir: string; id: string }) => SendBriefAnswer | Promise<SendBriefAnswer>
 }
 
 async function open(
@@ -76,8 +79,13 @@ async function open(
   const skillsChecks: { dir: string; agent: string }[] = []
   const skillActions: { dir: string | null; action: 'install' | 'update'; runners: string[] }[] = []
   const setupChecks: { dir: string | null; repoId?: string | null; force?: boolean }[] = []
+  const briefs: { dir: string; id: string }[] = []
   const host = mockHost({
     requests: {
+      'run.sendBrief': async (req: { dir: string; id: string }) => {
+        briefs.push(req)
+        return o.sendBrief ? o.sendBrief(req) : { ok: false, error: { code: 'no_run', message: 'not scripted' } }
+      },
       'agents.installed': (req: { repoId: string; force?: boolean }) => {
         listed.push(req)
         return (o.harnesses ?? (() => recordedHarnessList('installed')))(req)
@@ -122,7 +130,7 @@ async function open(
   })
   view = await mount(panel, { host, persisted: { plugin: { screens: { [DIR]: { kind: 'task', id: task.id } }, ...o.persisted } } })
   await view.emit('workspace.changed', { context: { displayName: 'main', branch: 'main', terminals: [] } })
-  return { runs, switches, listed, skillsChecks, skillActions, setupChecks }
+  return { runs, switches, listed, skillsChecks, skillActions, setupChecks, briefs }
 }
 
 test('a ready task offers Run with Orca\'s default; it checks skills, sends task.run with skills: true and says where the agent works', async () => {
@@ -320,12 +328,59 @@ test('a run whose brief Orca did not confirm is shown as kept, with a link to th
   await view?.press({ text: 'Run with Claude' })
   assert.ok(shows("Brief not confirmed: check the agent's terminal"))
   assert.ok(shows('prompt outcome: input_accepted'))
-  assert.ok(shows('The run is kept: open the terminal to see whether claude has the brief.'))
+  assert.ok(shows('The run is kept: open the terminal to see whether claude has the brief, and send it again if it does not.'))
+  assert.ok(shows('Send brief again'))
   assert.ok(!shows('claude is working on DE-01'), 'not shown as a confirmed run')
   assert.ok(!shows('Rolled back'))
   await view?.press({ text: 'Open terminal' })
   assert.deepEqual(switches, [{ handle: 'term_567f4a07-6976-4bb0-9e94-18eb922c8adb' }])
   assert.deepEqual(view?.errors, [])
+})
+
+test('Send brief again on an unconfirmed brief asks the worker, and a confirmed send shows the agent working (AG-13)', async () => {
+  const unconfirmed: AgentRun = { ...RUN, prompt: { delivery: 'supported', outcome: 'input_accepted', confirmed: false, readiness: 'signing-in', resent: true } }
+  let finish: (a: SendBriefAnswer) => void = () => {}
+  const { briefs } = await open(READY, () => ({ ok: true, run: unconfirmed, board: null }), undefined, {
+    sendBrief: () => new Promise<SendBriefAnswer>((resolve) => (finish = resolve))
+  })
+  await view?.press({ text: 'Run with Claude' })
+  assert.ok(shows('prompt outcome: input_accepted, sent twice). claude was still signing in.'), tree())
+  const pressed = view?.press({ text: 'Send brief again' })
+  await new Promise((r) => setTimeout(r, 0))
+  assert.ok(shows('Sending brief…'), 'busy while the worker waits for the agent')
+  finish({ ok: true, taskId: 'DE-01', agent: 'claude', terminal: RUN.terminal, prompt: { delivery: 'supported', outcome: 'turn_started', confirmed: true, readiness: 'ready', resent: false } })
+  await pressed
+  assert.deepEqual(briefs, [{ dir: DIR, id: 'DE-01' }])
+  assert.ok(shows('claude is working on DE-01'), tree())
+  assert.ok(!shows('Send brief again'), 'nothing left to send')
+  assert.deepEqual(view?.errors, [])
+})
+
+test('Send brief again that fails, or is still not confirmed, says so and stays unconfirmed (AG-13)', async () => {
+  const unconfirmed: AgentRun = { ...RUN, prompt: { delivery: null, outcome: 'agent_prompt_blocked', confirmed: false, readiness: 'dialog', resent: false } }
+  const answers: SendBriefAnswer[] = [
+    { ok: false, error: { code: 'agent_prompt_blocked', message: 'claude is showing a permission or trust prompt. Open its terminal and answer it, then send the brief again.' } },
+    { ok: true, taskId: 'DE-01', agent: 'claude', terminal: RUN.terminal, prompt: { delivery: 'supported', outcome: 'input_accepted', confirmed: false, readiness: 'ready', resent: false } }
+  ]
+  await open(READY, () => ({ ok: true, run: unconfirmed, board: null }), undefined, { sendBrief: () => answers.shift() as SendBriefAnswer })
+  await view?.press({ text: 'Run with Claude' })
+  assert.ok(shows('claude was showing a dialog.'))
+  await view?.press({ text: 'Send brief again' })
+  assert.ok(shows('Open its terminal and answer it, then send the brief again.'))
+  assert.ok(shows("Brief not confirmed: check the agent's terminal"))
+  await view?.press({ text: 'Send brief again' })
+  assert.ok(shows('Sent again, but Orca still did not confirm a turn started (prompt outcome: input_accepted).'), tree())
+  assert.ok(shows("Brief not confirmed: check the agent's terminal"))
+  await view?.press({ text: 'Dismiss' })
+  assert.ok(!shows('Sent again'), 'the note goes with its outcome')
+})
+
+test('a brief confirmed on the second send says so', async () => {
+  const resent: AgentRun = { ...RUN, prompt: { delivery: 'supported', outcome: 'turn_started', confirmed: true, readiness: 'ready', resent: true } }
+  await open(READY, () => ({ ok: true, run: resent, board: null }))
+  await view?.press({ text: 'Run with Claude' })
+  assert.ok(shows('claude took the brief in terminal term_567f4a07-6976-4bb0-9e94-18eb922c8adb when it was sent a second time: the first was lost while it started.'))
+  assert.ok(!shows('Send brief again'))
 })
 
 test('when the terminal cannot be opened, the run says why', async () => {

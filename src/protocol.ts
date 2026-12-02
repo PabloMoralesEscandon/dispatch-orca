@@ -239,9 +239,11 @@ export type AgentRun = {
    * observation (`supported`), `outcome` the furthest stage (`turn_started`, `input_accepted`) or
    * Orca's refusal (`agent_prompt_blocked`). `confirmed` only for `turn_started`; otherwise the
    * agent runs but may not have the brief (AG-10). Runs kept before AG-12 have `orca agent launch`'s
-   * `submit` / `handed-to-terminal`.
+   * `submit` / `handed-to-terminal`. Since AG-13: `readiness`, what the check before the (last) send
+   * saw (`ready`, or `signing-in`, `dialog`, `busy`, `launching`, `gone`, `unknown` when it stopped
+   * waiting), and `resent` when a first brief lost at `input_accepted` was sent once more.
    */
-  prompt: { delivery: string | null; outcome: string | null; confirmed: boolean }
+  prompt: { delivery: string | null; outcome: string | null; confirmed: boolean; readiness?: string | null; resent?: boolean }
   /** Unix milliseconds. */
   startedAt: number
 }
@@ -346,6 +348,15 @@ export type AgentProgress = {
  */
 export type SendBackAnswer =
   | { ok: true; taskId: string; agent: string; terminal: string; confirmed: boolean; stage: string | null }
+  | { ok: false; error: ViewError }
+
+/**
+ * `run.sendBrief` (AG-13): "Send brief again" on a run whose brief is not confirmed. The run's own
+ * brief was typed once more into its terminal, after waiting for the agent to be ready; `prompt` is
+ * how Orca reported it. Task state is untouched.
+ */
+export type SendBriefAnswer =
+  | { ok: true; taskId: string; agent: string; terminal: string; prompt: AgentRun['prompt'] }
   | { ok: false; error: ViewError }
 
 export type AgentProgressEvent = { kind: 'status' | 'workspace-removed' | 'check'; progress: AgentProgress }
@@ -804,6 +815,12 @@ declare module 'orca' {
      * changes task state; Finish stays `board.act`.
      */
     'agent.sendBack': { input: { dir: string; id: string }; output: SendBackAnswer }
+    /**
+     * "Send brief again" (AG-13): types the brief the run of `id` was started with into its agent's
+     * terminal once more, after `dispatch show` (read-only) finds the task still `doing` as that
+     * agent and the agent is ready for input. Never changes task state.
+     */
+    'run.sendBrief': { input: { dir: string; id: string }; output: SendBriefAnswer }
     /**
      * The Setup checks (ST-04): the dispatch binary and its features, `dispatch doctor` on the
      * board in `dir` (none when null), the Dispatch skills (ST-05), the orca CLI, the available

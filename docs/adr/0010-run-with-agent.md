@@ -6,7 +6,8 @@
 - **Amended:** 2026-11-25 by AG-10 (a brief Orca does not confirm keeps the run); 2026-11-26 by
   AG-12, issue #36 (the agent is the worktree's first tab; the brief is sent after `start`);
   2026-11-27 by AG-08, AG-09 and AG-11, issue #23 (harnesses come from `orca agent installed`;
-  verified live end-to-end with `antigravity` on Orca 1.4.278)
+  verified live end-to-end with `antigravity` on Orca 1.4.278); 2026-12-02 by AG-13, issue #61
+  (the brief waits until the agent is ready, and one lost at `input_accepted` is sent once more)
 
 ## Context
 
@@ -127,6 +128,28 @@ this repo on a scratch board, all worktrees and branches removed afterwards; the
   `ready`.
 - No separate harness-specific handling or new ADR is needed for Antigravity.
 
+**Orca and Antigravity, checked for AG-13 on 2026-12-02** (Orca 1.4.278, Antigravity CLI 1.5.19
+and 1.5.22, throwaway worktrees of this repo, all removed; `src/fixtures-brief.ts`). Three runs
+(AG-03, CI-03, LG-01) had lost their brief: `terminal send` stopped at `input_accepted` and no turn
+started, while resending after Antigravity had signed in worked.
+- `worktree create --agent antigravity` answers in about 1.2 s. The screen then shows only the
+  shell line; at 1.5 s Antigravity draws its input box and "? for shortcuts" before it has signed
+  in; at 2.4 s it adds its model to the header and to that footer (`Gemini 4 Neon · xhigh`); later
+  a dismissable notice and an "Auto mode" placeholder. On a quick sign-in, a send right after
+  create still reached `turn_started`.
+- With sign-in stalled (agy started by hand behind an unreachable proxy), the input box stays
+  without the model, output stops, and `terminal wait --for tui-idle` is satisfied anyway. A
+  prompt submitted then is lost: Antigravity prints "failed to construct executor: plan model not
+  specified", empties its input and starts no turn. That is the failure the three runs hit.
+- `terminal show`'s `preview` and `terminal read` (the accumulated stream) end in "Signing in..."
+  long after sign-in finished; only `terminal read --screen` shows the current state.
+- `terminal send … --retry-request <id>` with the same text replays or observes the earlier request
+  (`mutation.replayed: true`) and never types it again; with a later `--wait-submit` it reported
+  `turn_started` for a send that had answered only `input_accepted`. Other text with that id is
+  refused (`request_mismatch`).
+- `terminal wait --for tui-idle --timeout-ms <ms>` answers `satisfied: true`, or the error
+  `timeout` while the agent works.
+
 ## Decision
 
 **One request, `task.run { dir, repoId, id, agent, sequence?, skills? }`, runs the whole flow in the
@@ -160,6 +183,20 @@ can never leave a half-done run.
 5. `orca terminal send --terminal <handle> --text <brief> --enter --wait-submit 25` (AG-12). The
    brief goes in only after `start`, so the agent's first act is on a task that is already `doing`
    as it.
+   - *AG-13:* first the worker waits, up to 30 s, until the agent is ready for input
+     (`src/brief-delivery.ts`): `terminal wait --for tui-idle`, then `terminal show` (still
+     `connected`, `lastOutputAt`) and `terminal read --screen` every 0.5 s until the screen shows
+     no sign-in text, no trust or choice dialog and no agent at work ("Generating...", "esc to
+     cancel/interrupt"), and output has been quiet for 1.5 s. Antigravity also needs its model on
+     the "? for shortcuts" footer, its sign that it has signed in. A host without a rendered screen
+     is judged by quiet output alone. When the wait runs out, the brief is sent anyway, and what
+     the check saw is kept as `prompt.readiness`.
+   - *AG-13:* a send that stops at `input_accepted` is rechecked with the same command and
+     `--retry-request <its id> --wait-submit 5`, which never types it again. If that sees no turn
+     either, the worker waits until the agent is ready again (up to 20 s) and sends the brief once
+     more, only when the screen does not show the brief's first line or a folded paste, or shows
+     it followed by a known refusal ("plan model not specified"). Never more than one resend;
+     `prompt.resent` says it happened. Anything still unconfirmed falls to AG-10 below.
    - The brief counts as confirmed only when the send is accepted and its stages include
      `turn_started`. `AgentRun.prompt` keeps Orca's observation as `delivery` and the furthest
      stage, or Orca's refusal code, as `outcome`.
@@ -167,6 +204,11 @@ can never leave a half-done run.
      run is kept with `prompt.confirmed: false`, the worker logs the outcome, and the panel shows
      "Brief not confirmed: check the agent's terminal" with an Open terminal button. That button
      calls `terminal.switch { handle }`, which runs `orca terminal switch --terminal <handle>`.
+     Since AG-13 it also offers **Send brief again** (`run.sendBrief { dir, id }`): the worker
+     keeps each run's brief beside it in plugin storage (never sent to the panel), checks with
+     `dispatch show` that the task is still `doing` as the run's agent, waits for the agent to be
+     ready and sends that brief once, with the recheck but no automatic second send: the person
+     chose to send it. It never changes task state.
    - When the send fails outright (`agent_prompt_blocked`, a timeout, …), `terminal show` decides:
      a terminal still `connected` keeps the run as not confirmed (the brief may be in the agent's
      input, as with codex's update dialog). Otherwise no agent works on the task, and the run is
@@ -189,9 +231,12 @@ step runs and reports itself, so the answer lists what was undone and what was l
   `git status --porcelain` there prints nothing. Then `orca worktree rm --worktree id:<id>
   --delete-branch`. A worktree with changes is left in place, and the answer says so.
 
-**Timeouts fit the 120 s request:** worktree create (with the agent) gets 75 s, the brief 35 s
-(`--wait-submit 25` plus a margin), the `terminal show` after a refused brief 5 s, and every other
-call is far below that. If create times out,
+**Timeouts fit the 120 s request:** worktree create (with the agent) gets 75 s. The whole run has
+a 110 s deadline, and the brief gets what is left of it: the readiness wait (up to 30 s, only when
+the first send and the live check still fit after it), the send (`--wait-submit 25` plus a 10 s
+margin), the recheck (5 s), a second readiness wait (20 s) and the resend (20 s), each cut to the
+time left or skipped. The `terminal show` after a refused brief gets 5 s, and every other call is
+far below that. Send brief again has its own 100 s deadline. If create times out,
 the error says the worktree may still appear, with the agent idle in it. Its id is unknown, so it
 cannot be rolled back.
 
@@ -265,6 +310,15 @@ agent starts each next one, as Dispatch's own protocol says.
 - An agent whose first screen is a dialog (codex's update prompt) holds the brief unsubmitted. The
   run is kept as not confirmed and the panel sends the person to the terminal. The run cannot
   answer the dialog itself: that is the person's choice.
+- A run now takes a few seconds longer: the readiness check needs 1.5 s of quiet output after the
+  agent has drawn (about 4–5 s after create for Antigravity). Readiness is judged from the screen,
+  so it rests on what each agent draws: only Antigravity has a sign of its own (the model on its
+  footer); other agents are judged by tui-idle, quiet output and the generic markers. A new agent
+  that draws its input before it can take a prompt may need its own sign; until then the recheck
+  and resend, and Send brief again, cover it.
+- The automatic resend can type the brief twice only if the first was submitted, Orca saw no turn
+  start, and the agent then cleared it from its screen without a known refusal. Every other case
+  leaves the brief unconfirmed for the person.
 - A run never leaves Dispatch half-changed without saying so. The one case it cannot clean up is
   an Orca create that times out.
 - Once the agent has its brief, the plugin changes nothing more: the agent moves the task on with
@@ -275,6 +329,8 @@ agent starts each next one, as Dispatch's own protocol says.
 - Harnesses are discovered per repo via `orca agent installed` (AG-08 / AG-09, falling back to
   `claude` and `codex` on Orca older than 1.4.263 or when listing fails), and verified end-to-end
   with `antigravity` without harness-specific workarounds (AG-11).
+- Recorded output in `src/fixtures-brief.ts` pins Antigravity's startup, sign-in, a stalled
+  sign-in and a lost prompt as Orca shows them (AG-13).
 - Recorded output in `src/fixtures-run.ts` pins Dispatch's and Orca's shapes, including real
   `worktree create --agent`, `terminal send`, `terminal show`, `terminal close` and finished
   `dispatch show` answers for both `claude` (Orca 1.4.256) and `antigravity` (Orca 1.4.278). The
