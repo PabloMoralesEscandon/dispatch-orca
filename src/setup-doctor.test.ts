@@ -1,5 +1,5 @@
-// ST-02: the Setup check of board health, over `dispatch doctor` output recorded from two Dispatch
-// builds (src/fixtures-doctor.ts) and against the stub dispatch from src/test-stubs.ts.
+// ST-02, ST-07: the Setup check of board health, over `dispatch doctor` output recorded from three
+// Dispatch builds (src/fixtures-doctor.ts) and against the stub dispatch from src/test-stubs.ts.
 import { assert, test } from 'orca/testing'
 import { chmod, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -13,10 +13,11 @@ const SHELL = ['workflow_entry_missing', 'completion_missing', 'completion_missi
 const KINDS: Partial<Record<DoctorScenario, { boardLoaded: boolean; kinds: string[] }>> = {
   fresh: { boardLoaded: true, kinds: SHELL },
   clean: { boardLoaded: true, kinds: [] },
-  no_instructions: { boardLoaded: true, kinds: ['agents_md_missing', ...SHELL] },
-  no_claude_md: { boardLoaded: true, kinds: SHELL },
-  old_instructions: { boardLoaded: true, kinds: ['instructions_outdated', 'instructions_outdated', ...SHELL] },
-  no_board: { boardLoaded: false, kinds: ['board_load_failed'] }
+  template_instructions: { boardLoaded: true, kinds: ['workflow_entry_missing'] },
+  outside_workspace: { boardLoaded: true, kinds: ['workflow_entry_missing', 'skills_project_only'] },
+  no_board: { boardLoaded: false, kinds: ['board_load_failed'] },
+  old_no_agents_md: { boardLoaded: true, kinds: ['agents_md_missing', ...SHELL] },
+  old_instructions: { boardLoaded: true, kinds: ['instructions_outdated', 'instructions_outdated', ...SHELL] }
 }
 
 for (const [scenario, want] of Object.entries(KINDS) as [DoctorScenario, { boardLoaded: boolean; kinds: string[] }][]) {
@@ -130,7 +131,7 @@ test('a doctor that does not answer in time is a timeout naming the command', as
 })
 
 /** A sandbox with a board in `<root>/board` whose stub dispatch answers doctor as recorded. */
-async function board(answers: { json: DoctorScenario; text?: DoctorScenario }, files: string[] = ['AGENTS.md', 'CLAUDE.md']) {
+async function board(answers: { json: DoctorScenario; text?: DoctorScenario }, files: string[] = []) {
   const box = await sandbox()
   const dir = await box.dir('board')
   await writeBoard(dir, await box.dir('board', 'repo'))
@@ -151,39 +152,46 @@ test('a board with only shell warnings is ok; doctor runs once, in the board dir
   assert.deepEqual(await box.dispatchCalls(), [`${dir} | doctor --json`])
 })
 
-test('missing AGENTS.md and CLAUDE.md are both warnings, CLAUDE.md from the check itself', async () => {
-  const { box, dir } = await board({ json: 'no_instructions' }, [])
+test('a skills-only board with no AGENTS.md or CLAUDE.md gets no warning about them', async () => {
+  const { box, dir } = await board({ json: 'clean' })
+  const check = await checkBoardDoctor({ bin: box.dispatch, cwd: dir })
+  assert.ok(check.status === 'checked')
+  if (check.status !== 'checked') return
+  assert.equal(check.ok, true)
+  assert.deepEqual(check.warnings, [])
+})
+
+test('doctor’s info notes on template AGENTS.md / CLAUDE.md are not warnings', async () => {
+  const { box, dir } = await board({ json: 'template_instructions' }, ['AGENTS.md', 'CLAUDE.md'])
+  const check = await checkBoardDoctor({ bin: box.dispatch, cwd: dir })
+  assert.ok(check.status === 'checked' && check.ok)
+  if (check.status !== 'checked') return
+  assert.deepEqual(check.warnings.map((w) => w.kind), ['workflow_entry_missing'])
+})
+
+test('an older board whose doctor reports a missing AGENTS.md still warns about it', async () => {
+  const { box, dir } = await board({ json: 'old_no_agents_md' })
   const check = await checkBoardDoctor({ bin: box.dispatch, cwd: dir })
   assert.ok(check.status === 'checked')
   if (check.status !== 'checked') return
   assert.equal(check.ok, false)
-  const instructions = check.warnings.filter((w) => !w.shellOnly)
-  assert.deepEqual(instructions.map((w) => [w.kind, w.message]), [
-    ['agents_md_missing', 'AGENTS.md missing in workflow directory'],
-    ['claude_md_missing', 'CLAUDE.md missing in workflow directory']
+  assert.deepEqual(check.warnings.filter((w) => !w.shellOnly).map((w) => [w.kind, w.message]), [
+    ['agents_md_missing', 'AGENTS.md missing in workflow directory']
   ])
 })
 
-test('CLAUDE.md alone missing is a warning doctor does not give', async () => {
-  const { box, dir } = await board({ json: 'no_claude_md' }, ['AGENTS.md'])
-  const check = await checkBoardDoctor({ bin: box.dispatch, cwd: dir })
-  assert.ok(check.status === 'checked' && !check.ok)
-  if (check.status !== 'checked') return
-  assert.deepEqual(check.warnings.filter((w) => !w.shellOnly).map((w) => w.kind), ['claude_md_missing'])
-})
-
 test('a build before doctor --json is checked through its text report', async () => {
-  const { box, dir } = await board({ json: 'pre_json', text: 'pre_json_text' }, ['AGENTS.md'])
+  const { box, dir } = await board({ json: 'pre_json', text: 'pre_json_text' })
   const check = await checkBoardDoctor({ bin: box.dispatch, cwd: dir })
   assert.ok(check.status === 'checked')
   if (check.status !== 'checked') return
   assert.equal(check.format, 'text')
-  assert.deepEqual(check.warnings.map((w) => w.kind), ['workflow_entry_missing', 'claude_md_missing'])
+  assert.deepEqual(check.warnings.map((w) => w.kind), ['workflow_entry_missing'])
   assert.deepEqual(await box.dispatchCalls(), [`${dir} | doctor --json`, `${dir} | doctor`])
 })
 
-test('a board doctor cannot load is reported, with no file warnings on top', async () => {
-  const { box, dir } = await board({ json: 'no_board' }, [])
+test('a board doctor cannot load is reported', async () => {
+  const { box, dir } = await board({ json: 'no_board' })
   const check = await checkBoardDoctor({ bin: box.dispatch, cwd: dir })
   assert.ok(check.status === 'checked')
   if (check.status !== 'checked') return

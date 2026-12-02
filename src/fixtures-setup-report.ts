@@ -22,7 +22,7 @@ import {
   type DispatchFeature,
   type FeatureResult
 } from './setup-dispatch.ts'
-import { CLAUDE_MD_MISSING, parseDoctorJson, type BoardDoctorCheck } from './setup-doctor.ts'
+import { parseDoctorJson, type BoardDoctorCheck } from './setup-doctor.ts'
 import { SKILLS, type SkillsScenario } from './fixtures-skills.ts'
 import { parseSkillsList, type SkillsCheck } from './setup-skills.ts'
 
@@ -63,13 +63,12 @@ export const DISPATCH_MISSING: DispatchBinaryCheck = {
   }
 }
 
-/** What checkBoardDoctor finds for a recorded `doctor --json` report; `claudeMd: false` adds the plugin's own warning. */
-export function recordedDoctor(scenario: DoctorScenario, { claudeMd = scenario !== 'no_instructions' && scenario !== 'no_claude_md' } = {}): BoardDoctorCheck {
+/** What checkBoardDoctor finds for a recorded `doctor --json` report. */
+export function recordedDoctor(scenario: DoctorScenario): BoardDoctorCheck {
   const parsed = parseDoctorJson(DOCTOR[scenario])
   if (parsed.kind !== 'report') throw new Error(`${scenario} is not a doctor report`)
-  const warnings = [...parsed.warnings]
-  if (parsed.boardLoaded && !claudeMd) warnings.push(CLAUDE_MD_MISSING)
-  return { status: 'checked', format: 'json', boardLoaded: parsed.boardLoaded, warnings, ok: warnings.every((w) => w.shellOnly) }
+  const { boardLoaded, warnings } = parsed
+  return { status: 'checked', format: 'json', boardLoaded, warnings, ok: warnings.every((w) => w.shellOnly) }
 }
 
 /** What checkSkills finds for a recorded `skills list --json` (or the pre-skills build's answer). */

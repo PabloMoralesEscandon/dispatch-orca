@@ -427,7 +427,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       return fail({
         code: 'inside_repo',
         message:
-          'Choose a directory outside the repository: dispatch init writes dispatch.json, dispatch.log, AGENTS.md and CLAUDE.md there.'
+          'Choose a directory outside the repository: dispatch init writes dispatch.json, dispatch.log and the agent skills there.'
       })
     try {
       await mkdir(dir, { recursive: true })

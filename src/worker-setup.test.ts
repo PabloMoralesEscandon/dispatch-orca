@@ -3,7 +3,7 @@
 // results are cached until a setting changes or the panel forces a run.
 import { settings } from 'orca'
 import { afterEach, assert, mockHost, mount, mountWorker, test } from 'orca/testing'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import * as main from './worker.ts'
 import { DOCTOR } from './fixtures-doctor.ts'
@@ -40,8 +40,7 @@ async function world(
   const board = path.join(box.root, 'board')
   const repo = path.join(box.root, 'repo')
   await writeBoard(board, repo)
-  await writeFile(path.join(board, 'CLAUDE.md'), '')
-  await answerWith(board, 'doctor_--json', DOCTOR.no_instructions)
+  await answerWith(board, 'doctor_--json', DOCTOR.old_no_agents_md)
   await answerWith(board, 'skills_list', SKILLS.list_global)
   await box.orcaAnswers({ repos: [repoRow(REPO_ID, repo, 'PabloMoralesEscandon/dispatch-orca')] })
   await orcaAnswerWith(box, 'agent_installed', HARNESS_ORCA[harnesses])
@@ -67,7 +66,7 @@ test('setup.check reports every check from the stubs, and an old build turns act
   assert.equal(r.ok, false)
   assert.equal(r.dir, board)
   assert.ok(r.blocked.actions && r.blocked.run && r.blocked.issues)
-  assert.deepEqual(r.checks[1].problems.map((p) => p.cause), ['AGENTS.md missing in workflow directory'], 'CLAUDE.md is there')
+  assert.deepEqual(r.checks[1].problems.map((p) => p.cause), ['AGENTS.md missing in workflow directory'], 'an older doctor’s warning, and no CLAUDE.md one')
   assert.equal(r.checks[3].summary, 'orca 1.4.256')
   assert.equal(check(r, 'harnesses').summary, 'Claude (default), Claude Agent Teams, Codex, Antigravity, Cursor')
   // Probes run in a fresh directory, never the board; doctor and the skills list run in the board.
