@@ -1973,7 +1973,14 @@ export default function activate(orca: OrcaWorkerApi): void {
     const bin = resolveOrcaBin(cfg.orcaPath)
     const wt = (record as { worktree?: { branch?: unknown; name?: unknown } }).worktree
     const branch = typeof wt?.branch === 'string' && wt.branch !== '' ? wt.branch : typeof wt?.name === 'string' ? wt.name : ''
-    const section = briefCallbackSection({ terminal: run.terminal, branch, tasks: run.tasks, callbacks: await callbacksOf(dir, run.tasks) })
+    let callbacks: Record<string, ReviewCallback>
+    try {
+      callbacks = await callbacksOf(dir, run.tasks)
+    } catch (e) {
+      // Nothing is typed yet: refuse rather than send a brief that may have lost its callback step.
+      return { ok: false, error: { code: 'storage_failed', message: `Could not read the review callbacks of ${id}, so the brief was not sent again: ${(e as Error).message}` } }
+    }
+    const section = briefCallbackSection({ terminal: run.terminal, branch, tasks: run.tasks, callbacks })
     const out = await deliverBrief({
       handle: run.terminal,
       agent: run.agent,

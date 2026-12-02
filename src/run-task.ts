@@ -280,7 +280,7 @@ export function briefCallbackSection(r: { terminal: string; branch: string; task
     const c = Object.hasOwn(r.callbacks, taskId) ? r.callbacks[taskId] : undefined
     return c ? [{ taskId, to: c.to, label: c.label }] : []
   })
-  return reviewCallbackSection({ terminal: r.terminal, branch: r.branch, callbacks: list })
+  return reviewCallbackSection({ terminal: r.terminal, branch: r.branch, callbacks: list, sequence: r.tasks.length > 1 })
 }
 
 /** `orca terminal send …` without the brief, which is long. */

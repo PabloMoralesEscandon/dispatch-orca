@@ -95,6 +95,11 @@ test('a sequence gets one send per task with a callback, in the run\'s order; a 
   )
   assert.ok(!section.includes('DE-04'), 'a task without a callback gets no step')
   assert.ok(section.includes("wait for Reviewer's reply") && section.includes("wait for Orchestrator's reply"))
+  assert.equal(section.split('\n').filter((l) => l === '  Act on what the reply asks before you go on to the next task in the sequence.').length, 2, 'a sequence acts on each reply before going on')
+  assert.ok(
+    !briefCallbackSection({ terminal: ME, branch: 'b', tasks: ['DE-01'], callbacks: { 'DE-01': { to: REVIEWER, label: 'R' } } }).includes('next task'),
+    'a single task has no next one'
+  )
   assert.ok(reviewSendCommand({ to: REVIEWER, from: ME, taskId: 'DE-01', branch: 'me/$(x)' }).includes('branch <branch>;'))
   assert.ok(reviewSendCommand({ to: REVIEWER, from: ME, taskId: 'DE-01', branch: 'PabloMoralesEscandon/claude-DE-01' }).includes('branch PabloMoralesEscandon/claude-DE-01;'))
 })

@@ -168,10 +168,12 @@ export type BriefCallback = { taskId: string; to: string; label: string }
  * terminal as `--from`, then stop and wait for the reply; a refused send is said in the terminal
  * and left to the user. The same text goes after the rules-only and the skills brief, and replaces
  * their "wait for the user" for those tasks. Empty when no task has a callback: the brief is then
- * unchanged. `callbacks` is in the run's task order; addresses and task ids are already checked
- * (src/review-callback.ts, `ID` in src/run-task.ts), so none needs quoting.
+ * unchanged. `callbacks` is in the run's task order. Addresses and task ids need no quoting: a
+ * callback is stored only for a valid task id and an Orca recipient (src/review-callback.ts, the
+ * worker's `reviewCallback.set`). `sequence`: the run covers more than one task, so the agent is told
+ * to act on the reply before going on to the next one.
  */
-export function reviewCallbackSection(b: { terminal: string; branch: string; callbacks: readonly BriefCallback[] }): string {
+export function reviewCallbackSection(b: { terminal: string; branch: string; callbacks: readonly BriefCallback[]; sequence?: boolean }): string {
   if (b.callbacks.length === 0) return ''
   const lines = ['', 'Review callback (instead of waiting for the user):']
   for (const c of b.callbacks) {
@@ -179,7 +181,8 @@ export function reviewCallbackSection(b: { terminal: string; branch: string; cal
       `- After dispatch finish ${c.taskId} (whether it goes to review or done), tell ${c.label} by running exactly:`,
       `  ${reviewSendCommand({ to: c.to, from: b.terminal, taskId: c.taskId, branch: b.branch })}`,
       '  In the body, on one line, replace each <…>: <summary> with what you changed, <sha> with the commit (git rev-parse HEAD), <checks run> with the checks you ran and their results.',
-      `  Then stop and wait for ${c.label}'s reply: orca orchestration check --terminal ${b.terminal} --wait`
+      `  Then stop and wait for ${c.label}'s reply: orca orchestration check --terminal ${b.terminal} --wait`,
+      ...(b.sequence ? [`  Act on what the reply asks before you go on to the next task in the sequence.`] : [])
     )
   }
   lines.push(

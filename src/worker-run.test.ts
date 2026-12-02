@@ -914,6 +914,7 @@ test('run --sequence: each task with a callback gets its own send, in the chain\
   assert.ok(sends[0].includes(`--to ${REVIEWER} --from ${TERMINAL} --subject "DE-03 ready for review" --task-id DE-03`), sends[0])
   assert.ok(sends[1].includes(`--to run:run_42 --from ${TERMINAL} --subject "DE-05 ready for review" --task-id DE-05`), sends[1])
   assert.ok(!brief.includes('Not in the chain'))
+  assert.ok(brief.includes('Act on what the reply asks before you go on to the next task in the sequence.'))
 })
 
 test('Send brief again writes the review callback step from the callbacks set now, and only reads Dispatch (AG-16)', async () => {
