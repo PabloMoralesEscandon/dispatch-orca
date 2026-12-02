@@ -285,6 +285,7 @@ test('preRunSkillsDecision: present launches with skills; missing and outdated p
     assert.equal(missingAll.title, 'Dispatch skills are missing for claude')
     assert.equal(missingAll.message, 'The Dispatch skills are not installed globally for claude.')
     assert.match(missingAll.consequence, /rules-only brief/)
+    assert.ok(missingAll.consequence.includes("Dispatch's critical rules") && !missingAll.consequence.includes('AGENTS.md'), 'the rules-only brief is not described as AGENTS.md (AG-14)')
     assert.equal(missingAll.fixLabel, 'Install skills and run')
     assert.equal(missingAll.anywayLabel, 'Run without skills')
     assert.equal(missingAll.anywaySkills, false)
