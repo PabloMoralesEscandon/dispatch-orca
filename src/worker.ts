@@ -89,6 +89,7 @@ import type {
   RepoSummary,
   ReviewCallback,
   ReviewCallbackAnswer,
+  ReviewCallbackListAnswer,
   RunAnswer,
   RunnerSkillsCheck,
   RunRequest,
@@ -121,7 +122,7 @@ import {
   reviewCallbackKey,
   withCallback
 } from './review-callback.ts'
-import { runTask } from './run-task.ts'
+import { briefCallbackSection, runTask } from './run-task.ts'
 import { readTaskDiff } from './task-diff.ts'
 import {
   findPluginKey,
@@ -138,7 +139,7 @@ import {
 import { BoardWatchers, boardStamp } from './watch.ts'
 import { defaultRunners, SetupChecker } from './setup.ts'
 import { checkSkills, isSkillRunner, runnerSkillsCheck, runSkillsAction } from './setup-skills.ts'
-import { parseBriefSend } from './run-plan.ts'
+import { parseBriefSend, withReviewCallbacks } from './run-plan.ts'
 import {
   boardTaskIndex,
   classifyPruneEntry,
@@ -1202,6 +1203,31 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ok: true, dir, id }
   }
 
+  /** The stored callbacks of `ids` on the board in `dir`, by task id; tasks without one are left out. Read-only. */
+  async function callbacksOf(dir: string, ids: readonly string[] | null): Promise<Record<string, ReviewCallback>> {
+    const stored = parseStoredCallbacks(await orca.storage.get(REVIEW_CALLBACKS_KEY))
+    const prefix = reviewCallbackKey(dir, '')
+    const out: Record<string, ReviewCallback> = {}
+    for (const [key, callback] of Object.entries(stored)) {
+      if (!key.startsWith(prefix)) continue
+      const id = key.slice(prefix.length)
+      if (ids === null || ids.includes(id)) out[id] = callback
+    }
+    return out
+  }
+
+  /** `reviewCallback.list`: every task's callback on one board, for Run with agent (AG-16). */
+  async function listCallbacks(input: unknown): Promise<ReviewCallbackListAnswer> {
+    const rawDir = typeof input === 'object' && input !== null ? (input as { dir?: unknown }).dir : undefined
+    const dir = boardDir(rawDir)
+    if (!dir) return { ok: false, error: { code: 'invalid_action', message: `Not a board directory: ${String(rawDir)}` } }
+    try {
+      return { ok: true, dir, callbacks: await callbacksOf(dir, null) }
+    } catch (e) {
+      return { ok: false, error: { code: 'storage_failed', message: `Could not read the review callbacks: ${(e as Error).message}` } }
+    }
+  }
+
   async function getCallback(input: unknown): Promise<ReviewCallbackAnswer> {
     const target = callbackTarget(input)
     if (!target.ok) return target
@@ -1767,7 +1793,13 @@ export default function activate(orca: OrcaWorkerApi): void {
         orcaBin,
         harnesses: (repo) => listHarnesses(orcaBin, repo.id, repo),
         log: (m) => orca.log(m),
-        progress: (step) => orca.panels.post('run.progress', { dir, id, step })
+        progress: (step) => orca.panels.post('run.progress', { dir, id, step }),
+        // The task is started by then: a storage error leaves the callback out (logged) rather than stopping the run.
+        reviewCallbacks: (ids) =>
+          callbacksOf(dir, ids).catch((e: Error) => {
+            orca.log(`run ${id}: could not read the review callbacks, so the brief names none: ${e.message}`)
+            return {}
+          })
       }
     )
     if (out.ok) await remember(out.run, out.brief)
@@ -1908,7 +1940,9 @@ export default function activate(orca: OrcaWorkerApi): void {
    * (`dispatch show`, read-only) and refuses unless it is still `doing` as the run's agent; then it
    * waits for the agent to be ready and sends once, with no automatic second send: the person
    * chose to send it. A run whose brief is already confirmed is refused, so a stale or second panel
-   * cannot deliver it twice. Never changes task state.
+   * cannot deliver it twice. The review callback step (AG-16) is written again from the callbacks
+   * of the run's tasks as they are now, so one set, changed or cleared since the run goes in as it
+   * is. Never changes task state.
    */
   async function sendBriefAgain(input: unknown, signal?: AbortSignal): Promise<SendBriefAnswer> {
     const raw = typeof input === 'object' && input !== null ? (input as { dir?: unknown; id?: unknown }) : {}
@@ -1937,10 +1971,20 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!TERMINAL_HANDLE.test(run.terminal)) return { ok: false, error: { code: 'invalid_action', message: `Not a terminal handle: ${run.terminal}` } }
     const cfg = await config()
     const bin = resolveOrcaBin(cfg.orcaPath)
+    const wt = (record as { worktree?: { branch?: unknown; name?: unknown } }).worktree
+    const branch = typeof wt?.branch === 'string' && wt.branch !== '' ? wt.branch : typeof wt?.name === 'string' ? wt.name : ''
+    let callbacks: Record<string, ReviewCallback>
+    try {
+      callbacks = await callbacksOf(dir, run.tasks)
+    } catch (e) {
+      // Nothing is typed yet: refuse rather than send a brief that may have lost its callback step.
+      return { ok: false, error: { code: 'storage_failed', message: `Could not read the review callbacks of ${id}, so the brief was not sent again: ${(e as Error).message}` } }
+    }
+    const section = briefCallbackSection({ terminal: run.terminal, branch, tasks: run.tasks, callbacks })
     const out = await deliverBrief({
       handle: run.terminal,
       agent: run.agent,
-      text: brief,
+      text: withReviewCallbacks(brief, section),
       orca: (args, timeoutMs = 30_000) => runOrca<unknown>(args, { bin, timeoutMs, signal }),
       clock: realClock,
       deadline: Date.now() + SEND_BRIEF_DEADLINE_MS,
@@ -2384,6 +2428,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('task.run', async (input) => json(await runWithAgent(input)))
   orca.panels.handle('task.skills', async (input, { signal }) => json(await checkRunSkills(input, signal)))
   orca.panels.handle('reviewCallback.get', async (input) => json(await getCallback(input)))
+  orca.panels.handle('reviewCallback.list', async (input) => json(await listCallbacks(input)))
   orca.panels.handle('reviewCallback.set', async (input) => json(await setCallback(input)))
   orca.panels.handle('reviewCallback.clear', async (input) => json(await clearCallbackRequest(input)))
   orca.panels.handle('terminal.switch', async (input, { signal }) => json(await switchTerminal(input, signal)))

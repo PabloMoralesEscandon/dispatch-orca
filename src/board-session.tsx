@@ -9,7 +9,7 @@ import { onAgentProgress, onAgentProgressStorageChange } from './agent-progress-
 import { clearOutcomeTimers, isActing, openScreen, screenOf, setActionHooks, syncDetail } from './inspector.tsx'
 import { abortLogs, filterLogTo, loadLogs, syncLogs } from './logs-panel.tsx'
 import type { BoardData, BoardView } from './protocol.ts'
-import { loadHarnesses, onRunProgress } from './run-panel.tsx'
+import { loadHarnesses, loadRunCallbacks, onRunProgress } from './run-panel.tsx'
 import { checkSetup } from './setup-panel.tsx'
 import { abortWorkspaces, loadWorkspaces, syncWorkspaces } from './workspaces-panel.tsx'
 
@@ -120,6 +120,7 @@ export async function refresh({ reuse = false, retried = false, forceSetup = fal
       if (isLogsTab() && !screenOf(answer.board.dir)) syncLogs(answer.board, { force: !reuse })
       // Like Setup: the worker answers from its cache unless Refresh forces a new listing.
       void loadHarnesses(answer.repo.id, { always: !reuse, force: forceSetup })
+      void loadRunCallbacks(answer.board.dir)
     }
     // A re-read of the same board keeps its Setup results; a new focus, a setting or Refresh asks
     // again (the worker answers from its cache unless forced).

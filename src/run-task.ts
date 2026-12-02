@@ -28,7 +28,7 @@ import {
 } from './dispatch.ts'
 import { runOrca, type OrcaError } from './orca-cli.ts'
 import { harnessRefusal, isHarnessId } from './harnesses.ts'
-import type { AgentRun, HarnessList, RollbackStep, RunError, RunRequest, RunStep } from './protocol.ts'
+import type { AgentRun, HarnessList, ReviewCallback, RollbackStep, RunError, RunRequest, RunStep } from './protocol.ts'
 import { BRIEF_WAIT_S, deliverBrief, LIVE_CHECK_TIMEOUT_MS, realClock, type Clock, type OrcaRunner } from './brief-delivery.ts'
 import type { RepoRow } from './resolve.ts'
 import { expandHome, runProcess } from './run.ts'
@@ -38,7 +38,9 @@ import {
   externalIdFor,
   parseCreatedAgent,
   parseCreatedWorktree,
+  reviewCallbackSection,
   runWorktreeName,
+  withReviewCallbacks,
   shellQuote,
   type CreatedWorktree
 } from './run-plan.ts'
@@ -59,9 +61,17 @@ export type RunDeps = {
   now?: () => number
   /** Waits between readiness checks of the agent (tests pass a fake). */
   clock?: Clock
+  /**
+   * The review callbacks of `ids` on this board, as plugin storage has them now (AG-16); a task
+   * without one is left out. Omitted: none, and the brief is the one before AG-16.
+   */
+  reviewCallbacks?: (ids: readonly string[]) => Promise<Record<string, ReviewCallback>>
 }
 
-/** `brief`: the text the agent was sent, kept with the run for "Send brief again". */
+/**
+ * `brief`: the brief without its review callback step, kept with the run for "Send brief again",
+ * which adds the step for the callbacks set then (AG-16). With no callback it is what the agent was sent.
+ */
 export type RunOutcome = { ok: true; run: AgentRun; brief: string } | { ok: false; error: RunError; rollback: RollbackStep[] }
 
 /** Task ids as `actionArgs` accepts them: never read as an option. */
@@ -220,11 +230,14 @@ export async function runTask(req: RunRequest, deps: RunDeps): Promise<RunOutcom
     skills: req.skills === true,
     boardFiles: await boardNoteFiles(dir)
   })
+  // Who to tell when each task is finished (AG-16): read only here, never changed by a run.
+  const callbacks = deps.reviewCallbacks ? await deps.reviewCallbacks(record.tasks) : {}
+  const text = withReviewCallbacks(brief, briefCallbackSection({ terminal, branch: worktree.branch || worktree.name, tasks: record.tasks, callbacks }))
 
   // The brief goes in only now, so the agent's first act is on a task that is already `doing` as it,
   // and only once the agent is ready for it (AG-13).
   deps.progress('brief')
-  const delivered = await deliverBrief({ handle: terminal, agent, text: brief, orca, clock, deadline, resend: true, log: (m) => deps.log(`run ${id}: ${m}`) })
+  const delivered = await deliverBrief({ handle: terminal, agent, text, orca, clock, deadline, resend: true, log: (m) => deps.log(`run ${id}: ${m}`) })
   let prompt: AgentRun['prompt']
   if (delivered.ok) {
     prompt = delivered.prompt
@@ -259,6 +272,15 @@ export async function runTask(req: RunRequest, deps: RunDeps): Promise<RunOutcom
   }
   deps.log(`run ${id}: ${agent} in ${terminal}, worktree ${worktree.path}${record.tasks.length > 1 ? `, sequence ${record.tasks.join(' ')}` : ''}`)
   return { ok: true, run, brief }
+}
+
+/** The review callback step for `tasks`, in their order, from the callbacks by task id. */
+export function briefCallbackSection(r: { terminal: string; branch: string; tasks: readonly string[]; callbacks: Record<string, ReviewCallback> }): string {
+  const list = r.tasks.flatMap((taskId) => {
+    const c = Object.hasOwn(r.callbacks, taskId) ? r.callbacks[taskId] : undefined
+    return c ? [{ taskId, to: c.to, label: c.label }] : []
+  })
+  return reviewCallbackSection({ terminal: r.terminal, branch: r.branch, callbacks: list, sequence: r.tasks.length > 1 })
 }
 
 /** `orca terminal send …` without the brief, which is long. */

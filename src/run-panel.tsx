@@ -11,7 +11,9 @@
 // panel says which step it is on; afterwards it shows where the agent works, or what failed and
 // what the run undid. A run whose brief Orca did not confirm is kept and says so, with its
 // terminal (AG-10) and "Send brief again" (`run.sendBrief`, AG-13), which types the run's brief
-// once more after the agent is ready; it never changes task state.
+// once more after the agent is ready; it never changes task state. A task with a review callback
+// (AG-16) shows it under the form before launch, with the later tasks' callbacks when the whole
+// sequence runs: the brief tells the agent to message it when the task is finished.
 import { atom, Badge, Button, Callout, Checkbox, Code, plugin, read, Row, Select, set, Stack, Text } from 'orca'
 import { actionErrorTitle, requestError } from './actions.ts'
 import { acting, applied, isActing, scopeKey } from './acting.ts'
@@ -26,6 +28,8 @@ import type {
   RunAnswer,
   RunError,
   RunnerSkillsCheck,
+  ReviewCallback,
+  ReviewCallbackListAnswer,
   RunStep,
   SendBriefAnswer,
   SkillsAnswer,
@@ -46,6 +50,9 @@ const harnessLists = atom<Record<string, HarnessState>>('runHarnesses', {})
 const harnessSeq = new Map<string, number>()
 /** "Whole sequence" per `<dir>\n<id>`. */
 const runSequence = atom<Record<string, boolean>>('runSequence', {})
+/** The review callbacks per board directory, by task id (`reviewCallback.list`, AG-16); missing until read. */
+const runCallbacks = atom<Record<string, Record<string, ReviewCallback>>>('runCallbacks', {})
+const callbackSeq = new Map<string, number>()
 /** The step the running `task.run` is on, from the worker's `run.progress`. */
 const runProgress = atom<{ dir: string; id: string; step: RunStep; agent?: string } | null>('runProgress', null)
 /** Set while the pre-run `task.skills` check is in flight before launching or prompting. */
@@ -86,6 +93,54 @@ export const STEP_LABELS: Record<RunStep, string> = {
 export function onRunProgress(p: { dir: string; id: string; step: RunStep }): void {
   const now = read(runProgress)
   if (now && now.dir === p.dir && now.id === p.id) set(runProgress, { ...now, step: p.step })
+}
+
+/**
+ * Reads the board's review callbacks for the Run form (AG-16). The panel calls it with every board
+ * it reads and before each launch; the worker answers from plugin storage, so it is cheap. A failed
+ * read keeps what was shown: the worker reads the callbacks again for the brief either way.
+ */
+export async function loadRunCallbacks(dir: string): Promise<void> {
+  const mine = (callbackSeq.get(dir) ?? 0) + 1
+  callbackSeq.set(dir, mine)
+  try {
+    const answer = (await plugin.request('reviewCallback.list', { dir }, { timeoutMs: 20_000 })) as ReviewCallbackListAnswer
+    if (callbackSeq.get(dir) !== mine || !answer.ok) return
+    set(runCallbacks, { ...read(runCallbacks), [dir]: answer.callbacks })
+  } catch {
+    // Kept as it was; see above.
+  }
+}
+
+/**
+ * The review callbacks the Run form shows for `task` (AG-16): its own, and with `sequence` those of
+ * the tasks a sequence from it may reach (its dependents through no-review tasks, up to and with the
+ * first that needs review). Dispatch decides the chain on Run; the brief names the callbacks of the
+ * tasks it covers.
+ */
+export function runFormCallbacks(
+  board: Pick<BoardData, 'tasks'>,
+  task: Pick<RunTask, 'id' | 'requiresReview' | 'dependents'>,
+  callbacks: Record<string, ReviewCallback>,
+  sequence: boolean
+): { own: ReviewCallback | null; later: { id: string; callback: ReviewCallback }[] } {
+  const has = (id: string) => (Object.hasOwn(callbacks, id) ? callbacks[id] : null)
+  const later: { id: string; callback: ReviewCallback }[] = []
+  if (sequence) {
+    const byId = new Map(board.tasks.map((t) => [t.id, t]))
+    const seen = new Set([task.id])
+    const queue = [...task.dependents]
+    while (queue.length > 0) {
+      const id = queue.shift() as string
+      if (seen.has(id)) continue
+      seen.add(id)
+      const c = has(id)
+      if (c) later.push({ id, callback: c })
+      const t = byId.get(id)
+      if (t && !t.requiresReview) queue.push(...t.dependents)
+    }
+  }
+  return { own: has(task.id), later }
 }
 
 /**
@@ -204,7 +259,8 @@ export async function runWithAgent(dir: string, repoId: string, id: string, agen
   set(preRunChecking, { dir, id, agent })
   let check: RunnerSkillsCheck
   try {
-    check = await checkSkillsForRun(dir, agent)
+    // The form shows the callbacks as they are now; the worker reads them again for the brief.
+    ;[check] = await Promise.all([checkSkillsForRun(dir, agent), loadRunCallbacks(dir)])
   } finally {
     set(preRunChecking, null)
   }
@@ -337,6 +393,7 @@ export function RunSection({ board, task, repoId, compact = false }: { board: Bo
     <Stack gap="xs">
       {offer && list ? (
         <RunForm
+          board={board}
           dir={dir}
           task={task}
           repoId={repoId as string}
@@ -365,6 +422,7 @@ export function RunSection({ board, task, repoId, compact = false }: { board: Bo
 }
 
 function RunForm({
+  board,
   dir,
   task,
   repoId,
@@ -375,6 +433,7 @@ function RunForm({
   showSkillsHint,
   compact
 }: {
+  board: BoardData
   dir: string
   task: RunTask
   repoId: string
@@ -417,6 +476,7 @@ function RunForm({
   const name = runWorktreeName(agent, task.id)
   const runBlocked = blockedReason('run')
   const hint = showSkillsHint && !runBlocked ? runSkillsHint(runnerSkillsStatus(dir, agent)) : null
+  const callbacks = runFormCallbacks(board, task, read(runCallbacks)[dir] ?? {}, sequence)
   return (
     <Stack gap="xs">
       {heading}
@@ -449,6 +509,7 @@ function RunForm({
           {hint}
         </Text>
       ) : null}
+      <RunCallbackNote taskId={task.id} agentName={choice.name} own={callbacks.own} later={callbacks.later} />
       {canChain ? (
         <Checkbox
           label="Whole sequence"
@@ -463,6 +524,31 @@ function RunForm({
           {`Creates the worktree ${name}${task.issue ? ` linked to the issue` : ''} with ${choice.name} in its first tab, records it in Dispatch, starts ${task.id} as ${agent} and then hands ${choice.name} a brief: commit on the branch, do not push, finish with dispatch finish.`}
         </Text>
       )}
+    </Stack>
+  )
+}
+
+/** Who the agent tells when it finishes (AG-16); nothing when no task has a callback, as before. */
+function RunCallbackNote({
+  taskId,
+  agentName,
+  own,
+  later
+}: {
+  taskId: string
+  agentName: string
+  own: ReviewCallback | null
+  later: { id: string; callback: ReviewCallback }[]
+}) {
+  if (!own && later.length === 0) return null
+  return (
+    <Stack gap="xs">
+      {own ? (
+        <Text size="xs">{`Review callback: when ${taskId} is finished, ${agentName} sends "${taskId} ready for review" to ${own.label} (${own.to}) and waits for its reply.`}</Text>
+      ) : null}
+      {later.length > 0 ? (
+        <Text size="xs">{`Later in the sequence, if it reaches them: ${later.map((l) => `${l.id} → ${l.callback.label} (${l.callback.to})`).join(', ')}.`}</Text>
+      ) : null}
     </Stack>
   )
 }

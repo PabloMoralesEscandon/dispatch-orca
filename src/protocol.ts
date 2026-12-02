@@ -671,6 +671,9 @@ export type ReviewCallback = {
 /** `reviewCallback.get|set|clear`: the task's callback after the request (null: the user). */
 export type ReviewCallbackAnswer = { ok: true; callback: ReviewCallback | null } | { ok: false; error: ViewError }
 
+/** `reviewCallback.list { dir }` (AG-16): the board's callbacks by task id; a task without one is left out. Read-only. */
+export type ReviewCallbackListAnswer = { ok: true; dir: string; callbacks: Record<string, ReviewCallback> } | { ok: false; error: ViewError }
+
 /** `workspaces.open { workspaceId }`: Orca showed the workspace (`workspace.open`), or why it could not. */
 export type WorkspaceOpenAnswer = { ok: true } | { ok: false; error: ViewError }
 
@@ -814,6 +817,8 @@ declare module 'orca' {
      * when it has none (the user is told). Reads no Dispatch state.
      */
     'reviewCallback.get': { input: { dir: string; id: string }; output: ReviewCallbackAnswer }
+    /** Every task's review callback on the board in `dir`, for Run with agent to show before launch (AG-16). */
+    'reviewCallback.list': { input: { dir: string }; output: ReviewCallbackListAnswer }
     /**
      * Sets task `id`'s review callback, refused unless `callback.to` looks like an Orca recipient
      * and `dir` holds a board. Kept across board reloads; dropped when the task is deleted. Only
