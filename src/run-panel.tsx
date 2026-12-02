@@ -10,7 +10,8 @@
 // workspace adopt` and `start` as the agent, then the brief sent to the agent. While it runs the
 // panel says which step it is on; afterwards it shows where the agent works, or what failed and
 // what the run undid. A run whose brief Orca did not confirm is kept and says so, with its
-// terminal (AG-10).
+// terminal (AG-10) and "Send brief again" (`run.sendBrief`, AG-13), which types the run's brief
+// once more after the agent is ready; it never changes task state.
 import { atom, Badge, Button, Callout, Checkbox, Code, plugin, read, Row, Select, set, Stack, Text } from 'orca'
 import { actionErrorTitle, requestError } from './actions.ts'
 import { acting, applied, isActing, scopeKey } from './acting.ts'
@@ -26,6 +27,7 @@ import type {
   RunError,
   RunnerSkillsCheck,
   RunStep,
+  SendBriefAnswer,
   SkillsAnswer,
   TaskDetail,
   TerminalSwitchAnswer
@@ -68,6 +70,8 @@ type RunOutcome =
 const runOutcomes = atom<Record<string, RunOutcome>>('runOutcomes', {})
 /** Why the last "Open terminal" failed, per `<dir>\n<id>`; cleared with the outcome it belongs to. */
 const switchErrors = atom<Record<string, string>>('runSwitchErrors', {})
+/** "Send brief again" per `<dir>\n<id>`: in flight, or why it failed. Cleared with the outcome. */
+const briefResends = atom<Record<string, { busy: boolean; error: string | null }>>('runBriefResends', {})
 
 export const STEP_LABELS: Record<RunStep, string> = {
   check: 'Checking the task, Dispatch and the repo',
@@ -297,6 +301,9 @@ function dismiss(dir: string, id: string): void {
   delete all[scopeKey(dir, id)]
   set(runOutcomes, all)
   clearSwitchError(dir, id)
+  const resends = { ...read(briefResends) }
+  delete resends[scopeKey(dir, id)]
+  set(briefResends, resends)
 }
 
 function clearSwitchError(dir: string, id: string): void {
@@ -532,6 +539,48 @@ export async function openTerminal(dir: string, id: string, handle: string): Pro
   set(switchErrors, all)
 }
 
+/** The worker waits for the agent to be ready and sends once; its own deadline is 100 s. */
+const SEND_BRIEF_TIMEOUT_MS = 115_000
+
+/**
+ * "Send brief again" (AG-13): the worker types the run's brief into its terminal once more. A
+ * confirmed send turns the note into "working"; anything else keeps "brief not confirmed".
+ */
+export async function sendBriefAgain(dir: string, id: string): Promise<void> {
+  const k = scopeKey(dir, id)
+  set(briefResends, { ...read(briefResends), [k]: { busy: true, error: null } })
+  let error: string | null = null
+  try {
+    const answer = (await plugin.request('run.sendBrief', { dir, id }, { timeoutMs: SEND_BRIEF_TIMEOUT_MS })) as SendBriefAnswer
+    if (answer.ok) {
+      const outcome = read(runOutcomes)[k]
+      if (outcome?.ok && outcome.run.terminal === answer.terminal) set(runOutcomes, { ...read(runOutcomes), [k]: { ...outcome, run: { ...outcome.run, prompt: answer.prompt } } })
+      if (!answer.prompt.confirmed) error = `Sent again, but Orca still did not confirm a turn started (prompt outcome: ${answer.prompt.outcome ?? 'none'}). Open the terminal to check.`
+    } else {
+      error = answer.error.message
+    }
+  } catch (e) {
+    error = requestError(e).message
+  }
+  set(briefResends, { ...read(briefResends), [k]: { busy: false, error } })
+}
+
+/** Why the brief may be missing, from what the readiness check saw (AG-13). */
+function readinessNote(readiness: string | null | undefined, agent: string): string {
+  switch (readiness) {
+    case 'signing-in':
+      return ` ${agent} was still signing in.`
+    case 'dialog':
+      return ` ${agent} was showing a dialog.`
+    case 'busy':
+      return ` ${agent} was busy.`
+    case 'launching':
+      return ` ${agent} had not started yet.`
+    default:
+      return ''
+  }
+}
+
 function RunOutcomeNote({ dir, id, outcome }: { dir: string; id: string; outcome: RunOutcome }) {
   if (outcome.ok) {
     const r = outcome.run
@@ -540,6 +589,7 @@ function RunOutcomeNote({ dir, id, outcome }: { dir: string; id: string; outcome
     const warning = outcome.warning ?? null
     const warnings = outcome.warnings ?? []
     const switchError = read(switchErrors)[scopeKey(dir, id)]
+    const resend = read(briefResends)[scopeKey(dir, id)]
     return (
       <Callout
         tone={!confirmed || warning ? 'warning' : 'success'}
@@ -548,8 +598,8 @@ function RunOutcomeNote({ dir, id, outcome }: { dir: string; id: string; outcome
         <Stack gap="xs">
           <Text size="sm">
             {confirmed
-              ? `${r.agent} took the brief in terminal ${r.terminal}.`
-              : `${r.agent} is running on ${r.taskId} in terminal ${r.terminal}, but Orca did not confirm it got the brief (prompt outcome: ${r.prompt.outcome ?? 'none'}). The run is kept: open the terminal to see whether ${r.agent} has the brief.`}
+              ? `${r.agent} took the brief in terminal ${r.terminal}${r.prompt.resent ? ' when it was sent a second time: the first was lost while it started' : ''}.`
+              : `${r.agent} is running on ${r.taskId} in terminal ${r.terminal}, but Orca did not confirm it got the brief (prompt outcome: ${r.prompt.outcome ?? 'none'}${r.prompt.resent ? ', sent twice' : ''}).${readinessNote(r.prompt.readiness, r.agent)} The run is kept: open the terminal to see whether ${r.agent} has the brief, and send it again if it does not.`}
           </Text>
           {warning ? (
             <Text size="xs" tone="warning">
@@ -572,7 +622,23 @@ function RunOutcomeNote({ dir, id, outcome }: { dir: string; id: string; outcome
               {switchError}
             </Text>
           ) : null}
+          {resend?.error ? (
+            <Text size="xs" tone="danger">
+              {resend.error}
+            </Text>
+          ) : null}
           <Row justify="end" gap="xs">
+            {confirmed ? null : (
+              <Button
+                variant="outline"
+                size="xs"
+                disabled={resend?.busy === true}
+                tooltip={`Waits until ${r.agent} is ready, then orca terminal send --terminal ${r.terminal} --text <brief> --enter --wait-submit. If the brief is already in ${r.agent}'s input, press Enter there instead.`}
+                onPress={() => sendBriefAgain(dir, id)}
+              >
+                {resend?.busy ? 'Sending brief…' : 'Send brief again'}
+              </Button>
+            )}
             <Button
               variant={confirmed ? 'ghost' : 'outline'}
               size="xs"
