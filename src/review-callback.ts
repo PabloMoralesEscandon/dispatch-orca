@@ -3,7 +3,8 @@
 // `REVIEW_CALLBACKS_KEY`, keyed by `<board dir>\n<task id>` like `runs`. No callback means the
 // user, as before. Pure: no Node imports, so the worker, panel and tests share the same rules.
 // Nothing here reads or writes Dispatch state.
-import type { ReviewCallback } from './protocol.ts'
+import type { TerminalShowInfo } from './agent-health.ts'
+import type { ReviewCallback, ReviewRecipient } from './protocol.ts'
 import { runStorageKey } from './agent-events.ts'
 
 /** Plugin storage key of the review callbacks, by `<dir>\n<task id>`. */
@@ -99,4 +100,57 @@ export function pruneCallbacks(
     delete next[key]
   }
   return next
+}
+
+/**
+ * The live agent terminals a callback may name (BP-06), from `orca terminal list --json` records
+ * (`parseTerminalRecord`): connected, not orphaned, with an agent identity and a terminal handle.
+ * Shells and closed or orphaned panes are left out. Sorted by agent, worktree and title.
+ */
+export function reviewRecipients(terminals: readonly TerminalShowInfo[]): ReviewRecipient[] {
+  const out: ReviewRecipient[] = []
+  const seen = new Set<string>()
+  for (const t of terminals) {
+    if (!t.connected || t.orphaned || !t.agentIdentity || reviewAddressKind(t.handle) !== 'terminal' || seen.has(t.handle)) continue
+    seen.add(t.handle)
+    const agent = oneLine(t.agentIdentity)
+    const worktree = worktreeName(t.worktreePath, t.worktreeId)
+    const title = oneLine(t.title ?? '')
+    out.push({ to: t.handle, agent, worktree, title, label: recipientLabel(agent, worktree) })
+  }
+  return out.sort((a, b) => a.agent.localeCompare(b.agent) || a.worktree.localeCompare(b.worktree) || a.title.localeCompare(b.title) || a.to.localeCompare(b.to))
+}
+
+/** `claude in claude-MV-10`, cut to `REVIEW_LABEL_LIMIT` characters: the label a picked terminal is stored with. */
+export function recipientLabel(agent: string, worktree: string): string {
+  const text = worktree ? `${agent} in ${worktree}` : agent
+  const chars = [...text]
+  return chars.length > REVIEW_LABEL_LIMIT ? `${chars.slice(0, REVIEW_LABEL_LIMIT - 1).join('')}…` : text
+}
+
+/**
+ * Whether `callback` still reaches someone, judged by `list` (the live recipients, or null while
+ * unknown): `stale` when it names a terminal handle the complete list does not hold (the pane was
+ * closed, or its handle went stale). Run, Dispatch and bot addresses are not terminals, so the
+ * list cannot judge them: `unknown`, like an incomplete or missing list.
+ */
+export function callbackLiveness(
+  callback: ReviewCallback | null,
+  list: { recipients: readonly ReviewRecipient[]; complete: boolean } | null
+): 'user' | 'live' | 'stale' | 'unknown' {
+  if (!callback) return 'user'
+  if (reviewAddressKind(callback.to) !== 'terminal' || !list) return 'unknown'
+  if (list.recipients.some((r) => r.to === callback.to)) return 'live'
+  return list.complete ? 'stale' : 'unknown'
+}
+
+function oneLine(text: string): string {
+  // eslint-disable-next-line no-control-regex
+  return text.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim()
+}
+
+/** The worktree's folder name, from its path or the `<repo id>::<path>` id. */
+function worktreeName(worktreePath: string | null, worktreeId: string | null): string {
+  const p = worktreePath ?? (worktreeId && worktreeId.includes('::') ? worktreeId.slice(worktreeId.indexOf('::') + 2) : '')
+  return oneLine(p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '')
 }

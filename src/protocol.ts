@@ -674,6 +674,26 @@ export type ReviewCallbackAnswer = { ok: true; callback: ReviewCallback | null }
 /** `reviewCallback.list { dir }` (AG-16): the board's callbacks by task id; a task without one is left out. Read-only. */
 export type ReviewCallbackListAnswer = { ok: true; dir: string; callbacks: Record<string, ReviewCallback> } | { ok: false; error: ViewError }
 
+/** A live Orca agent terminal the inspector offers as a review callback (BP-06). */
+export type ReviewRecipient = {
+  /** Its terminal handle (`term_…`): the callback's `to`. */
+  to: string
+  /** Orca's `agentIdentity`: `claude`, `codex`. */
+  agent: string
+  /** The worktree's folder name: `claude-MV-10`. */
+  worktree: string
+  /** The terminal's tab title, possibly empty. */
+  title: string
+  /** The label the callback is stored with: `claude in claude-MV-10`. */
+  label: string
+}
+
+/**
+ * `reviewCallback.recipients`: the live agent terminals (`orca terminal list`). `complete` is false
+ * when Orca cut the list or left hosts out, so a terminal missing from it may still be live.
+ */
+export type ReviewRecipientsAnswer = { ok: true; recipients: ReviewRecipient[]; complete: boolean } | { ok: false; error: ViewError }
+
 /** `workspaces.open { workspaceId }`: Orca showed the workspace (`workspace.open`), or why it could not. */
 export type WorkspaceOpenAnswer = { ok: true } | { ok: false; error: ViewError }
 
@@ -827,6 +847,11 @@ declare module 'orca' {
     'reviewCallback.set': { input: { dir: string; id: string; callback: ReviewCallback }; output: ReviewCallbackAnswer }
     /** Clears task `id`'s review callback, so the user is told again. Only plugin storage changes. */
     'reviewCallback.clear': { input: { dir: string; id: string }; output: ReviewCallbackAnswer }
+    /**
+     * The live Orca agent terminals a review callback may name (BP-06): `orca terminal list --json`
+     * (read-only), connected agent terminals only. Changes nothing.
+     */
+    'reviewCallback.recipients': { input: undefined; output: ReviewRecipientsAnswer }
     /** Brings a launched agent's terminal to the front (`orca terminal switch --terminal <handle>`). */
     'terminal.switch': { input: { handle: string }; output: TerminalSwitchAnswer }
     /**
