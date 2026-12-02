@@ -13,6 +13,7 @@ import type {
   BoardView,
   HarnessList,
   RunAnswer,
+  ReviewCallback,
   RunnerSkillsCheck,
   RunRequest,
   SendBriefAnswer,
@@ -81,6 +82,8 @@ type OpenOptions = {
   setupReport?: () => SetupReport
   /** What `run.sendBrief` answers (AG-13). */
   sendBrief?: (req: { dir: string; id: string }) => SendBriefAnswer | Promise<SendBriefAnswer>
+  /** The board's review callbacks `reviewCallback.list` answers with, each time it is asked (AG-16); none by default. */
+  callbacks?: () => Record<string, ReviewCallback>
 }
 
 async function open(
@@ -96,8 +99,13 @@ async function open(
   const skillActions: { dir: string | null; action: 'install' | 'update'; runners: string[] }[] = []
   const setupChecks: { dir: string | null; repoId?: string | null; force?: boolean }[] = []
   const briefs: { dir: string; id: string }[] = []
+  const callbackLists: { dir: string }[] = []
   const host = mockHost({
     requests: {
+      'reviewCallback.list': (req: { dir: string }) => {
+        callbackLists.push(req)
+        return { ok: true, dir: req.dir, callbacks: o.callbacks ? o.callbacks() : {} }
+      },
       'run.sendBrief': async (req: { dir: string; id: string }) => {
         briefs.push(req)
         return o.sendBrief ? o.sendBrief(req) : { ok: false, error: { code: 'no_run', message: 'not scripted' } }
@@ -146,7 +154,7 @@ async function open(
   })
   view = await mount(panel, { host, persisted: { plugin: { screens: { [DIR]: { kind: 'task', id: task.id } }, ...o.persisted } } })
   await view.emit('workspace.changed', { context: { displayName: 'main', branch: 'main', terminals: [] } })
-  return { runs, switches, listed, skillsChecks, skillActions, setupChecks, briefs }
+  return { runs, switches, listed, skillsChecks, skillActions, setupChecks, briefs, callbackLists }
 }
 
 test('a ready task offers Run with Orca\'s default; it checks skills, sends task.run with skills: true and says where the agent works', async () => {
@@ -664,4 +672,40 @@ test('pre-run check: a thrown setup.skills error clears stale warnings, stays on
 
   await view?.press({ type: 'Button', text: 'Run anyway' })
   assert.deepEqual(runs, [{ dir: DIR, repoId: REPO.id, id: 'DE-01', agent: 'claude', skills: true }])
+})
+
+// ------------------------------------------------------------------------------- AG-16 review callback
+
+const REVIEWER = 'term_a85a89a3-88d0-46bb-9f86-9343e67df4b1'
+
+test('a task with a review callback shows it under Run before launch; one set since is read again on Run (AG-16)', async () => {
+  let callbacks: Record<string, ReviewCallback> = { 'DE-01': { to: REVIEWER, label: 'claude in claude-MV-10' } }
+  const { runs, callbackLists } = await open(READY, undefined, undefined, { callbacks: () => callbacks })
+  assert.ok(
+    await until(() => shows(`Review callback: when DE-01 is finished, Claude sends \\"DE-01 ready for review\\" to claude in claude-MV-10 (${REVIEWER}) and waits for its reply.`)),
+    'shown before Run is pressed'
+  )
+  assert.deepEqual(callbackLists[0], { dir: DIR })
+  const asked = callbackLists.length
+  callbacks = { 'DE-01': { to: 'run:run_42', label: 'Orchestrator' } }
+  await view?.press({ text: 'Run with Claude' })
+  assert.equal(callbackLists.length, asked + 1, 'read again before launching')
+  assert.deepEqual(runs, [{ dir: DIR, repoId: REPO.id, id: 'DE-01', agent: 'claude', skills: true }], 'task.run itself is unchanged: the worker reads the callback for the brief')
+  assert.ok(await until(() => shows('to Orchestrator (run:run_42) and waits for its reply.')))
+  assert.deepEqual(view?.errors, [])
+})
+
+test('with no review callback the Run form says nothing about one (AG-16)', async () => {
+  const { callbackLists } = await open(READY, undefined, undefined, { callbacks: () => ({ 'DE-02': { to: REVIEWER, label: 'Elsewhere' } }) })
+  assert.ok(await until(() => callbackLists.length > 0))
+  await view?.settled()
+  assert.ok(!shows('Review callback') && !shows('Elsewhere'))
+})
+
+test('Whole sequence also shows the callbacks of the tasks the sequence may reach (AG-16)', async () => {
+  await open(CHAIN_HEAD, undefined, undefined, { callbacks: () => ({ 'DE-05': { to: 'run:run_42', label: 'Orchestrator' } }) })
+  assert.ok(await until(() => Boolean(view?.find({ label: 'Whole sequence' }))))
+  assert.ok(!shows('Later in the sequence'), 'not while only DE-03 runs')
+  await view?.toggle({ label: 'Whole sequence' })
+  assert.ok(await until(() => shows('Later in the sequence, if it reaches them: DE-05 → Orchestrator (run:run_42).')), tree().slice(0, 2000))
 })

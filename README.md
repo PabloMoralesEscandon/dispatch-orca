@@ -86,8 +86,8 @@ With that access, the plugin only:
   task state;
 - when you press Send brief again on a run whose brief is not confirmed: the same read-only
   `dispatch show` check, the readiness check above, and `orca terminal send --enter --wait-submit`
-  with the brief that run was started with (kept with the run in plugin storage). It never
-  changes task state;
+  with the brief that run was started with (kept with the run in plugin storage), its review
+  callback step written again from the callbacks set now (AG-16). It never changes task state;
 - watches `dispatch.json` in the focused board's directory (for the status bar item) and in the
   board directories open panels show;
 - listens to `agent.status.changed` and `workspace.removed` for runs this plugin started, ignoring
@@ -183,6 +183,13 @@ repo's name:
     agent to `dispatch-work` and `dispatch-plan` for Dispatch's full rules instead of repeating the
     protocol steps they cover; otherwise it includes the full Dispatch protocol (`dispatch commit
     add`, `dispatch finish`, review stop) and the critical rules inline.
+  - When a task of the run has a review callback (AG-16), the form shows it before launch (with
+    "Whole sequence", also those of the tasks the chain may reach), and both briefs end with a
+    step for it: after `dispatch finish`, run exactly `orca orchestration send --to <callback>
+    --from <the agent's own terminal> --subject "<task> ready for review" --task-id <task> --body
+    "…"`, then stop and wait for the reply (`orca orchestration check`); if the send fails
+    (`terminal_not_found`, `terminal_handle_stale`), say so and wait for the user. The plugin
+    sends nothing itself, and with no callback the brief is as before.
 
   The panel shows each step. If a step fails, the run is undone: the agent's terminal closed, the
   task unassigned, the workspace record removed, and the worktree removed if it is still clean. The
@@ -366,7 +373,7 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/fixtures-actions.ts` | Recorded mutation results and errors (Dispatch#10 build), and the old build's refusals. |
 | `src/fixtures-issues.ts` | Recorded issue link, unlink and refusal output (Dispatch#1 build), and the old build's refusals. |
 | `src/fixtures-run.ts` | Recorded `workspace adopt`/`start`/`unassign`/`workspace remove`/`show` and orca worktree, reference, first-tab agent launch (claude and antigravity) and terminal output. |
-| `src/fixtures-review-callback.ts` | Recorded `orca terminal list` and `orchestration send` refusals for each recipient form, including free text Orca takes as `--to` (AG-15). |
+| `src/fixtures-review-callback.ts` | Recorded `orca terminal list` and `orchestration send` refusals for each recipient form, including free text Orca takes as `--to` (AG-15), and the brief's own send delivered, refused for a gone recipient, and taken with a stale `--from` (AG-16). |
 | `src/fixtures-brief.ts` | Recorded Antigravity startup, sign-in, a stalled sign-in and a lost prompt as `orca terminal show`, `read --screen`, `wait --for tui-idle` and `send` (with `--retry-request`) show them (AG-13). |
 | `src/fixtures-workspaces.ts` | Recorded `dispatch workspace list --json` and `orca worktree list --json` output for Workspaces tests and check scenarios. |
 | `src/fixtures-log.ts` | Recorded `dispatch log --json` output: the whole log, filtered, no match, a skipped line and a refused filter. |

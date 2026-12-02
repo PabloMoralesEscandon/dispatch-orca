@@ -157,6 +157,53 @@ export function agentBrief(b: BriefInput): string {
   return lines.join('\n')
 }
 
+// ------------------------------------------------------------------------------ review callback
+
+/** A task of the run with the review callback it had when the brief was written (AG-16). */
+export type BriefCallback = { taskId: string; to: string; label: string }
+
+/**
+ * The step the brief gets for the run's tasks that have a review callback (AG-16, issue #76): after
+ * `dispatch finish`, send the callback exactly this `orca orchestration send`, with the agent's own
+ * terminal as `--from`, then stop and wait for the reply; a refused send is said in the terminal
+ * and left to the user. The same text goes after the rules-only and the skills brief, and replaces
+ * their "wait for the user" for those tasks. Empty when no task has a callback: the brief is then
+ * unchanged. `callbacks` is in the run's task order; addresses and task ids are already checked
+ * (src/review-callback.ts, `ID` in src/run-task.ts), so none needs quoting.
+ */
+export function reviewCallbackSection(b: { terminal: string; branch: string; callbacks: readonly BriefCallback[] }): string {
+  if (b.callbacks.length === 0) return ''
+  const lines = ['', 'Review callback (instead of waiting for the user):']
+  for (const c of b.callbacks) {
+    lines.push(
+      `- After dispatch finish ${c.taskId} (whether it goes to review or done), tell ${c.label} by running exactly:`,
+      `  ${reviewSendCommand({ to: c.to, from: b.terminal, taskId: c.taskId, branch: b.branch })}`,
+      '  In the body, on one line, replace each <…>: <summary> with what you changed, <sha> with the commit (git rev-parse HEAD), <checks run> with the checks you ran and their results.',
+      `  Then stop and wait for ${c.label}'s reply: orca orchestration check --terminal ${b.terminal} --wait`
+    )
+  }
+  lines.push(
+    '- If the send fails (for example terminal_not_found or terminal_handle_stale: the recipient is closed or gone), say so in this terminal with the error, do not send it anywhere else, and wait for the user.',
+    '- Sending or waiting never changes the task: change workflow state only with dispatch commands, as above.'
+  )
+  return lines.join('\n')
+}
+
+/**
+ * The `orca orchestration send` the brief gives for one task; the body is the agent's to fill. The
+ * branch is written into the body only when it is safe inside double quotes (no `$`, backquote,
+ * quote or backslash, which a branch name may hold); otherwise the agent fills it in too.
+ */
+export function reviewSendCommand(c: { to: string; from: string; taskId: string; branch: string }): string {
+  const branch = /^[A-Za-z0-9._/+@-]+$/.test(c.branch) ? c.branch : '<branch>'
+  return `orca orchestration send --to ${c.to} --from ${c.from} --subject "${c.taskId} ready for review" --task-id ${c.taskId} --body "<summary>; branch ${branch}; commit <sha>; checks: <checks run>"`
+}
+
+/** The brief with its review callback step, if any: what the agent is sent. */
+export function withReviewCallbacks(brief: string, section: string): string {
+  return section === '' ? brief : `${brief}\n${section}`
+}
+
 /** The parts of `orca worktree create --json`'s `result.worktree` a run uses. */
 export type CreatedWorktree = { id: string; path: string; branch: string; name: string; identityKey: string | null }
 

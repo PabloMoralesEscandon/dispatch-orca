@@ -91,3 +91,62 @@ function sendError(to: string, code: string, text: string, requestId: string): R
     stderr: `error: ${code}: ${message}\n`
   }
 }
+
+// Recorded on 2026-12-03 for AG-16 with Orca 1.4.278: the `orchestration send` the brief gives an
+// agent with a review callback (src/run-plan.ts, `reviewSendCommand`), run from an agent terminal
+// in the worktree claude-AG-16 (renamed claude-DE-01), with the body filled in. To keep it from
+// reaching anyone, the recipient was that same terminal, which then read the messages back.
+// - `ok_json` / `ok_text`: delivered, with `--json` and as the agent runs it (no `--json`): exit 0,
+//   and Orca warns that a terminal mailbox is not durable once the terminal closes.
+// - `stale_to`: the recipient terminal is gone: exit 1, `terminal_not_found` (stderr only without
+//   --json). This is what the brief tells the agent to report and then wait for the user on.
+// - `stale_from`: a `--from` that is no terminal is NOT refused: Orca delivers the message with
+//   that sender, so the reply goes nowhere. That is why the brief writes the agent's own handle in.
+export const REVIEW_SEND_FROM = 'term_190307aa-b10e-424e-ac72-4c66dee52931'
+const SUBJECT = 'AG-16 ready for review'
+const BODY = 'fixture probe: summary, branch, commit sha, checks run'
+const sendArgs = (to: string, from: string, body: string) => ['orchestration', 'send', '--to', to, '--from', from, '--subject', SUBJECT, '--task-id', 'AG-16', '--body', body]
+const NOT_DURABLE = `${REVIEW_SEND_FROM} is a live terminal-only mailbox. Delivery is not durable after that terminal closes; prefer run:<id> or dispatch:<id>.`
+const STALE = 'term_00000000-0000-0000-0000-000000000000'
+const STALE_REQUEST = '6899f0c2-dc7a-47e5-9e0a-c3cd40ed1acc'
+const STALE_MESSAGE = `Terminal ${STALE} has no live pane or durable Run/Dispatch mailbox. Orchestration mutation request ID: ${STALE_REQUEST}.`
+
+export const REVIEW_SEND: Record<'ok_json' | 'ok_text' | 'stale_to' | 'stale_from', RecordedRun> = {
+  ok_json: {
+    argv: [...sendArgs(REVIEW_SEND_FROM, REVIEW_SEND_FROM, BODY), '--json'],
+    code: 0,
+    stdout: `${JSON.stringify({ ok: true, result: { messageId: 'msg_38fb0b82252b', warnings: [NOT_DURABLE] } })}\n`,
+    stderr: ''
+  },
+  ok_text: {
+    argv: sendArgs(REVIEW_SEND_FROM, REVIEW_SEND_FROM, BODY),
+    code: 0,
+    stdout: `messageId=msg_fb493e1f71a2 warnings="${NOT_DURABLE}"\n`,
+    stderr: ''
+  },
+  stale_to: {
+    argv: [...sendArgs(STALE, REVIEW_SEND_FROM, 'fixture probe'), '--json'],
+    code: 1,
+    stdout: `${JSON.stringify({
+      ok: false,
+      error: {
+        code: 'terminal_not_found',
+        message: STALE_MESSAGE,
+        data: { orchestrationRequestId: STALE_REQUEST, originalCommand: ['orca', ...sendArgs(STALE, REVIEW_SEND_FROM, 'fixture probe'), '--json'] }
+      }
+    })}\n`,
+    stderr: `error: terminal_not_found: ${STALE_MESSAGE}\n`
+  },
+  stale_from: {
+    argv: [...sendArgs(REVIEW_SEND_FROM, STALE, 'fixture probe'), '--json'],
+    code: 0,
+    stdout: `${JSON.stringify({
+      ok: true,
+      result: {
+        messageId: 'msg_60b9220aa1d5',
+        warnings: [NOT_DURABLE, `Queued. ${REVIEW_SEND_FROM}'s terminal has typed text that is not sent yet; delivery is held until it is sent or cleared.`]
+      }
+    })}\n`,
+    stderr: ''
+  }
+}

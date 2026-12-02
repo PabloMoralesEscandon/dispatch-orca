@@ -855,3 +855,114 @@ test('task.skills: reports an error when dispatch skills list fails', async () =
   if (failedCheck.status === 'error') assert.match(failedCheck.message, /^No dispatch board in this directory/)
   await t.worker.deactivate()
 })
+
+// ------------------------------------------------------------------------------- AG-16 review callback
+
+const REVIEWER = 'term_a85a89a3-88d0-46bb-9f86-9343e67df4b1'
+/** The brief as the run stored it: the `--text` of a recorded `terminal send` call. */
+const textOf = (send: string) => send.slice(`terminal send --terminal ${TERMINAL} --text `.length, -' --enter --wait-submit 25 --json'.length)
+
+test('run with a review callback: the brief ends with the exact send and the wait; the run changes nothing else (AG-16)', async () => {
+  for (const skills of [false, true]) {
+    const t = await setup()
+    const set = await t.worker.request('reviewCallback.set', { dir: t.dir, id: 'DE-01', callback: { to: REVIEWER, label: 'claude in claude-MV-10' } })
+    assert.equal((set as { ok: boolean }).ok, true)
+    const { answer, dispatch, orca, storage } = await run(t, skills ? { skills: true } : {})
+    assert.equal(answer.ok, true, JSON.stringify(answer).slice(0, 400))
+    const sent = textOf(sendOf(orca))
+    const stored = (storage.runs as Record<string, { brief: string }>)[`${t.dir}\nDE-01`].brief
+    assert.ok(!stored.includes('Review callback'), 'the run keeps the brief without the step: Send brief again writes it anew')
+    assert.equal(
+      sent.slice(stored.length),
+      [
+        '',
+        '',
+        'Review callback (instead of waiting for the user):',
+        '- After dispatch finish DE-01 (whether it goes to review or done), tell claude in claude-MV-10 by running exactly:',
+        `  orca orchestration send --to ${REVIEWER} --from ${TERMINAL} --subject "DE-01 ready for review" --task-id DE-01 --body "<summary>; branch claude-DE-01; commit <sha>; checks: <checks run>"`,
+        '  In the body, on one line, replace each <…>: <summary> with what you changed, <sha> with the commit (git rev-parse HEAD), <checks run> with the checks you ran and their results.',
+        `  Then stop and wait for claude in claude-MV-10's reply: orca orchestration check --terminal ${TERMINAL} --wait`,
+        '- If the send fails (for example terminal_not_found or terminal_handle_stale: the recipient is closed or gone), say so in this terminal with the error, do not send it anywhere else, and wait for the user.',
+        '- Sending or waiting never changes the task: change workflow state only with dispatch commands, as above.'
+      ].join('\n'),
+      `skills: ${skills}`
+    )
+    assert.ok(sent.startsWith(stored))
+    assert.equal(sent.includes('Dispatch skills:'), skills)
+    assert.deepEqual(
+      dispatch,
+      ['show DE-01 --json', 'workspace --help', `workspace adopt DE-01 --actor claude --path ${t.wtPath} --external orca:${t.wtId} --json`, 'start DE-01 --actor claude --json', 'list all --json', 'status --json'],
+      'the same dispatch calls as a run without a callback'
+    )
+    assert.ok(!orca.some((c) => c.startsWith('orchestration')), 'the plugin sends nothing itself: the agent does, when it finishes')
+  }
+})
+
+test('run --sequence: each task with a callback gets its own send, in the chain\'s order (AG-16)', async () => {
+  const t = await setup({ task: 'DE-03' })
+  await answerWith(t.dir, 'show', localize(RUN_DISPATCH.show_ready, t.root, [['"DE-01"', '"DE-03"']]))
+  await answerWith(t.dir, 'workspace_adopt', localize(RUN_DISPATCH.adopt_sequence, t.root))
+  await answerWith(t.dir, 'start', localize(RUN_DISPATCH.start_sequence, t.root))
+  await t.worker.request('reviewCallback.set', { dir: t.dir, id: 'DE-05', callback: { to: 'run:run_42', label: 'Orchestrator' } })
+  await t.worker.request('reviewCallback.set', { dir: t.dir, id: 'DE-03', callback: { to: REVIEWER, label: 'Reviewer' } })
+  await t.worker.request('reviewCallback.set', { dir: t.dir, id: 'DE-09', callback: { to: REVIEWER, label: 'Not in the chain' } })
+  const { answer, orca } = await run(t, { sequence: true })
+  assert.equal(answer.ok, true, JSON.stringify(answer).slice(0, 300))
+  const brief = sendOf(orca)
+  const sends = brief.split('\n').filter((l) => l.includes('orca orchestration send'))
+  assert.equal(sends.length, 2)
+  assert.ok(sends[0].includes(`--to ${REVIEWER} --from ${TERMINAL} --subject "DE-03 ready for review" --task-id DE-03`), sends[0])
+  assert.ok(sends[1].includes(`--to run:run_42 --from ${TERMINAL} --subject "DE-05 ready for review" --task-id DE-05`), sends[1])
+  assert.ok(!brief.includes('Not in the chain'))
+})
+
+test('Send brief again writes the review callback step from the callbacks set now, and only reads Dispatch (AG-16)', async () => {
+  const { t, before } = await unconfirmedRun()
+  await answerWith(t.dir, 'show', localize(RUN_DISPATCH.show_doing, t.root))
+  await orcaAnswerWith(t.box, 'terminal_send', localize(RUN_ORCA.terminal_send_brief, t.root))
+  // Set after the run: the brief typed again carries it.
+  await t.worker.request('reviewCallback.set', { dir: t.dir, id: 'DE-01', callback: { to: 'run:run_42', label: 'Orchestrator' } })
+  const answer = (await t.worker.request('run.sendBrief', { dir: t.dir, id: 'DE-01' })) as SendBriefAnswer
+  assert.equal(answer.ok, true, JSON.stringify(answer))
+  const orca = (await t.box.orcaCalls()).slice(before.orca)
+  const sent = textOf(orca[3])
+  const stored = ((t.worker.host.data().storage.runs as Record<string, { brief: string }>)[`${t.dir}\nDE-01`]).brief
+  assert.ok(sent.startsWith(`${stored}\n\nReview callback (instead of waiting for the user):`), sent.slice(stored.length, stored.length + 200))
+  assert.ok(sent.includes(`orca orchestration send --to run:run_42 --from ${TERMINAL} --subject "DE-01 ready for review" --task-id DE-01`))
+  assert.ok(!orca.some((c) => c.startsWith('orchestration')))
+  const dispatch = (await t.box.dispatchCalls()).slice(before.dispatch).map((c) => c.slice(t.dir.length + 3))
+  assert.deepEqual(dispatch, ['show DE-01 --json'], 'only a read: task state never changes')
+  await t.worker.deactivate()
+})
+
+test('Send brief again with the callback cleared since the run sends the brief without the step (AG-16)', async () => {
+  const t = await setup()
+  await t.worker.request('reviewCallback.set', { dir: t.dir, id: 'DE-01', callback: { to: REVIEWER, label: 'Reviewer' } })
+  await orcaAnswerWith(t.box, 'terminal_send', localize(RUN_ORCA.terminal_send_blocked, t.root))
+  const ran = (await t.worker.request('task.run', { dir: t.dir, repoId: REPO_ID, id: 'DE-01', agent: 'claude' })) as RunAnswer
+  assert.equal(ran.ok && ran.run.prompt.confirmed, false)
+  assert.ok(sendOf(await t.box.orcaCalls()).includes('Review callback'), 'the first brief had it')
+  const before = (await t.box.orcaCalls()).length
+  await t.worker.request('reviewCallback.clear', { dir: t.dir, id: 'DE-01' })
+  await answerWith(t.dir, 'show', localize(RUN_DISPATCH.show_doing, t.root))
+  await orcaAnswerWith(t.box, 'terminal_send', localize(RUN_ORCA.terminal_send_brief, t.root))
+  const answer = (await t.worker.request('run.sendBrief', { dir: t.dir, id: 'DE-01' })) as SendBriefAnswer
+  assert.equal(answer.ok, true, JSON.stringify(answer))
+  const sent = textOf((await t.box.orcaCalls()).slice(before)[3])
+  assert.equal(sent, ((t.worker.host.data().storage.runs as Record<string, { brief: string }>)[`${t.dir}\nDE-01`]).brief)
+  await t.worker.deactivate()
+})
+
+test('reviewCallback.list gives one board\'s callbacks by task id, reading only plugin storage (AG-16)', async () => {
+  const t = await setup()
+  await t.worker.request('reviewCallback.set', { dir: t.dir, id: 'DE-01', callback: { to: REVIEWER, label: 'Reviewer' } })
+  const other = await t.box.dir('other')
+  await writeBoard(other, t.repo, { list: JSON.parse(localize(RUN_DISPATCH.list_all, t.root).stdout), status: JSON.parse(localize(RUN_DISPATCH.status, t.root).stdout) })
+  await t.worker.request('reviewCallback.set', { dir: other, id: 'DE-02', callback: { to: 'run:run_42', label: 'Elsewhere' } })
+  assert.deepEqual(await t.worker.request('reviewCallback.list', { dir: t.dir }), { ok: true, dir: t.dir, callbacks: { 'DE-01': { to: REVIEWER, label: 'Reviewer' } } })
+  const bad = (await t.worker.request('reviewCallback.list', { dir: 'relative' } as never)) as { ok: boolean; error?: { code: string } }
+  assert.deepEqual([bad.ok, bad.error?.code], [false, 'invalid_action'])
+  assert.deepEqual(await t.box.dispatchCalls(), [])
+  assert.deepEqual(await t.box.orcaCalls(), [])
+  await t.worker.deactivate()
+})
