@@ -221,9 +221,11 @@ the panel, open when a check fails and collapsed when all pass. It checks:
 - **Dispatch:** found (the dispatch binary setting or PATH), its version, and probes for JSON reads,
   JSON mutation results, `workspace adopt` and issue links (features are probed, not read off the
   version);
-- **Board health:** the warnings of `dispatch doctor --json` for the bound board, plus a missing
-  CLAUDE.md (shell completions and the workflow `dispatch` entry are only counted; doctor's skill
-  warnings move to the next check);
+- **Board health:** the warnings of `dispatch doctor --json` for the bound board (shell completions
+  and the workflow `dispatch` entry are only counted; doctor's skill warnings move to the next
+  check). Dispatch is skills-only (its ADR 0014): boards need no AGENTS.md or CLAUDE.md, and
+  doctor's `info` notes about leftover template copies are not warnings. Older Dispatch builds'
+  `agents_md_missing` and `instructions_outdated` warnings are still shown, with their fixes;
 - **Dispatch skills** (Dispatch#21 and #22): from `dispatch skills list --json`, whether
   `dispatch-plan`, `dispatch-work` and `dispatch-board` are installed **globally** (`~/.claude/skills`,
   `~/.agents/skills`) for claude and codex, and whether those
@@ -234,7 +236,7 @@ the panel, open when a check fails and collapsed when all pass. It checks:
   (`dispatch skills install --global`, also with a board bound). Outdated ones offer **Update
   skills** (`dispatch skills update`, run in the board so it covers both scopes). Copies you edited
   are listed and left alone. A `dispatch` from before the skills says to update it. Nothing is
-  turned off: agents still have AGENTS.md / CLAUDE.md and their brief;
+  turned off: agents still have their brief, with Dispatch's critical rules;
 - **orca CLI:** found (the setting, inside Orca, or PATH) and its version;
 - **Agent harnesses** ([#23](https://github.com/PabloMoralesEscandon/dispatch-orca/issues/23)): the
   harnesses `orca agent installed` reports for the focused repo (marking Orca's default), or why
@@ -348,7 +350,7 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/protocol.ts` | The panel ↔ worker contract. |
 | `src/dispatch.ts` | Runs `dispatch` with `--json` and an explicit cwd; parsed JSON or a typed error. |
 | `src/setup-dispatch.ts` | Setup check of the dispatch binary: where it is, its version, and probes for JSON reads and mutations, `workspace adopt` and issue links. |
-| `src/setup-doctor.ts` | Setup check of board health: the warnings of `dispatch doctor --json` (the text report on older builds), plus a missing CLAUDE.md. |
+| `src/setup-doctor.ts` | Setup check of board health: the warnings of `dispatch doctor --json` (the text report on older builds). |
 | `src/setup-skills.ts` | Setup check of the Dispatch skills (`dispatch skills list --json`) per runner, and Install skills / Update skills (`dispatch skills install` / `update --json`). |
 | `src/orca-cli.ts` | Runs `orca … --json`; resolves the binary from the app bundle. |
 | `src/setup-cli.ts` | Setup check of the orca CLI (setting, bundled or PATH; its version) and gh (installed, logged in; which issue features need it). |
@@ -369,7 +371,7 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `src/fixtures-setup.ts` | Recorded Setup probe output from five Dispatch builds, from before JSON output to master. |
 | `src/fixtures-setup-report.ts` | Setup reports built from the recorded Setup output, for tests and check scenarios. |
 | `src/fixtures-skills.ts` | Recorded `dispatch skills list`, `install` and `update` output (installed, missing, outdated, edited, global, no board) and the build before `dispatch skills`. |
-| `src/fixtures-doctor.ts` | Recorded `dispatch doctor` output: master boards (fresh, clean, missing or old instructions, no board) and a build before `doctor --json`. |
+| `src/fixtures-doctor.ts` | Recorded `dispatch doctor` output: skills-only master boards (fresh, clean, template instruction files, a workspace outside the board, no board), older boards with missing or old instructions, and a build before `doctor --json`. |
 | `src/test-stubs.ts` | Test sandboxes: a temp directory with copies of the `test/bin` stubs. |
 | `test/bin/dispatch`, `test/bin/orca` | Stand-in binaries the tests run (copied per sandbox); run from `test/bin` itself, a tripwire. |
 | `test/bin/gh` | Only a tripwire: Setup tests write their own gh stub (`ghStub`). |

@@ -103,21 +103,24 @@ test('a probe answer not understood warns and turns nothing off', () => {
   assert.deepEqual(commands(check(r, 'dispatch')), ['dispatch task --help'])
 })
 
-test('doctor: missing AGENTS.md and CLAUDE.md warn, with what they affect; shell-only ones are only counted', () => {
-  const r = recordedReport({ doctor: recordedDoctor('no_instructions') })
+test('doctor: an older board’s missing AGENTS.md warns, with what it affects; shell-only ones are only counted', () => {
+  const r = recordedReport({ doctor: recordedDoctor('old_no_agents_md') })
   const b = check(r, 'board')
   assert.equal(b.status, 'warn')
   assert.equal(r.ok, false)
-  assert.deepEqual(b.problems.map((p) => p.cause), ['AGENTS.md missing in workflow directory', 'CLAUDE.md missing in workflow directory'])
+  assert.deepEqual(b.problems.map((p) => p.cause), ['AGENTS.md missing in workflow directory'])
   assert.ok(b.problems.every((p) => /Run with agent/.test(p.affects ?? '')))
   assert.ok(b.details.some((d) => /4 terminal-only warnings/.test(d)))
   assert.deepEqual(r.blocked, {}, 'board warnings turn nothing off')
 })
 
-test('doctor: a fresh board has only shell-only warnings and passes', () => {
+test('doctor: a fresh skills-only board, with no AGENTS.md or CLAUDE.md, has only shell-only warnings and passes', () => {
   const r = recordedReport({ doctor: recordedDoctor('fresh') })
   assert.equal(check(r, 'board').status, 'ok')
+  assert.deepEqual(check(r, 'board').problems, [])
   assert.equal(r.ok, true)
+  const templates = recordedReport({ doctor: recordedDoctor('template_instructions') })
+  assert.equal(check(templates, 'board').status, 'ok', 'doctor’s info notes are not warnings')
 })
 
 test('doctor: outdated instructions get dispatch skills install in the board, then the rest of the hint', () => {

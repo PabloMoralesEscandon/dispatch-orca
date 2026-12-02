@@ -149,8 +149,11 @@ function issueUrl(ref: string): string {
 
 // ------------------------------------------------------------------------------------------- board
 
-/** Doctor's skill warnings, which the skills check reports itself (for the runners the panel launches). */
-const SKILL_KINDS = new Set(['skills_missing', 'skills_outdated'])
+/**
+ * Doctor's skill warnings, which the skills check reports itself (for the runners the panel
+ * launches): it already wants global copies, so `skills_project_only` is covered there too.
+ */
+const SKILL_KINDS = new Set(['skills_missing', 'skills_outdated', 'skills_project_only'])
 
 function boardView(c: BoardDoctorCheck | null, dispatch: DispatchBinaryCheck, dir: string | null, skillsChecked: boolean): SetupCheckView {
   const title = 'Board health'
@@ -191,7 +194,8 @@ const COMMAND_START = /^(dispatch|ln|git|gh|chmod|mkdir)\s/
 
 function doctorProblem(w: DoctorWarning, dir: string): SetupProblem {
   const problem: SetupProblem = { cause: w.message, fixes: [] }
-  if (w.kind === 'agents_md_missing' || w.kind === 'claude_md_missing')
+  // Only Dispatch builds from before its ADR 0014 (skills-only) report a missing AGENTS.md.
+  if (w.kind === 'agents_md_missing')
     problem.affects = 'agents started with Run with agent: their brief points at the board’s instructions'
   if (!w.fix) return problem
   // "dispatch skills install, then shorten AGENTS.md …": the command, then the rest as a note.
@@ -207,14 +211,14 @@ function doctorProblem(w: DoctorWarning, dir: string): SetupProblem {
 
 /**
  * The Dispatch skills for each runner Run with agent launches. Missing or outdated skills are a
- * warning, not a failure: an agent without them still has the board's AGENTS.md / CLAUDE.md and
- * the brief, so nothing is turned off.
+ * warning, not a failure: an agent without them still has the brief, with Dispatch's critical
+ * rules, so nothing is turned off.
  */
 function skillsView(c: SkillsCheck | null, dispatch: DispatchBinaryCheck, dir: string | null): SetupCheckView {
   const title = 'Dispatch skills'
   if (dispatch.status === 'missing' || !c)
     return { id: 'skills', title, status: 'skip', summary: 'Needs dispatch to list its skills', problems: [], details: [] }
-  const affects = 'agents started with Run with agent do not load the Dispatch skills and learn the board from AGENTS.md / CLAUDE.md alone'
+  const affects = 'agents started with Run with agent do not load the Dispatch skills and have only the critical rules in their brief'
   if (c.status === 'unsupported')
     return {
       id: 'skills',

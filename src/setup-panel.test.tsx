@@ -48,7 +48,7 @@ test('all checks passing: Setup is collapsed and says so', async () => {
 })
 
 test('a failing check opens Setup with the cause and its fix', async () => {
-  await show(recordedReport({ gh: recordedGh('json_logged_out'), doctor: recordedDoctor('no_instructions') }))
+  await show(recordedReport({ gh: recordedGh('json_logged_out'), doctor: recordedDoctor('old_no_agents_md') }))
   const s = setupSection()
   assert.equal(s?.props.open, true)
   assert.equal(s?.props.description, '2 checks need attention')

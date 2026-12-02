@@ -3,7 +3,7 @@
 // the Setup report says about each, and the Install skills / Update skills fixes it offers.
 import { assert, test } from 'orca/testing'
 import { SKILLS } from './fixtures-skills.ts'
-import { DISPATCH_MISSING, recordedReport, recordedSkills, SETUP_DIR } from './fixtures-setup-report.ts'
+import { DISPATCH_MISSING, recordedDoctor, recordedReport, recordedSkills, SETUP_DIR } from './fixtures-setup-report.ts'
 import type { SetupCheckView, SetupFix, SetupReport } from './protocol.ts'
 import type { BoardDoctorCheck } from './setup-doctor.ts'
 import { parseSkillsAction, parseSkillsList, runnerSkills, runnerSkillsCheck, skillsActionArgv, type SkillsCheck } from './setup-skills.ts'
@@ -116,7 +116,7 @@ test('in the board only: a warning that worktrees won’t see them, and Install 
   const s = skills(r)
   assert.equal(s.status, 'warn')
   assert.equal(r.ok, false)
-  assert.deepEqual(r.blocked, {}, 'agents still have AGENTS.md and the brief')
+  assert.deepEqual(r.blocked, {}, 'agents still have the brief')
   assert.equal(s.summary, 'In the board only for claude and codex: not seen from worktrees')
   assert.equal(s.problems[0].cause, 'The Dispatch skills for claude and codex are installed in the board only; agents started in worktrees outside it won’t see them.')
   assert.deepEqual(fixes(s), INSTALL_GLOBAL(['claude', 'codex']))
@@ -222,6 +222,14 @@ test('doctor’s skill warnings move to the skills check; they stay when it coul
   assert.ok(board.details.includes('Doctor’s skill warnings are under Dispatch skills.'))
   const unlisted = recordedReport({ doctor, skills: { status: 'error', error: { code: 'failed', command: 'dispatch skills list --json', message: 'boom' } } })
   assert.equal((unlisted.checks.find((c) => c.id === 'board') as SetupCheckView).status, 'warn')
+})
+
+test('doctor’s skills_project_only (a workspace outside the board) is under Dispatch skills too', () => {
+  const r = recordedReport({ doctor: recordedDoctor('outside_workspace'), skills: recordedSkills('list_current') })
+  const board = r.checks.find((c) => c.id === 'board') as SetupCheckView
+  assert.equal(board.status, 'ok')
+  assert.ok(board.details.includes('Doctor’s skill warnings are under Dispatch skills.'))
+  assert.equal(skills(r).status, 'warn')
 })
 
 test('a bound directory with no dispatch.json yet: only global copies were listed, and it says so', () => {

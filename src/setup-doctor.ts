@@ -1,6 +1,8 @@
 // Setup check of board health (ST-02, issue #21): the warnings `dispatch doctor --json` reports for
-// a bound board, plus a missing CLAUDE.md, which doctor does not report (it checks only AGENTS.md
-// for presence; `dispatch init` writes both). A build from before `doctor --json` (Dispatch 913c26f)
+// a bound board. Dispatch is skills-only (its ADR 0014): `dispatch init` writes no AGENTS.md or
+// CLAUDE.md and doctor no longer checks them, so neither does this check; doctor's `info` notes are
+// not warnings. Builds from before that still report `agents_md_missing` and `instructions_outdated`,
+// which are shown like any other warning. A build from before `doctor --json` (Dispatch 913c26f)
 // refuses the flag with its usage line; the check then reads the text report of plain `doctor`.
 //
 // Doctor only reads the board. The check stats the workflow directory for dispatch.json first and
@@ -14,8 +16,8 @@ import { isObject, jsonDocument, notRun, type ProbeRun } from './setup-dispatch.
 
 export type DoctorWarning = {
   /**
-   * Doctor's machine-stable kind (`agents_md_missing`, `skills_missing`, …), the plugin's own
-   * `claude_md_missing`, or null for a text-report warning this does not recognise.
+   * Doctor's machine-stable kind (`skills_missing`, `workflow_entry_missing`, …), or null for a
+   * text-report warning this does not recognise.
    */
   kind: string | null
   /** The task, agent, workspace, skill, shell or file the warning is about, if any. */
@@ -59,14 +61,6 @@ const SHELL_ONLY_KINDS = new Set([
   'workflow_entry_unexpected_type'
 ])
 
-export const CLAUDE_MD_MISSING: DoctorWarning = {
-  kind: 'claude_md_missing',
-  subject: 'CLAUDE.md',
-  message: 'CLAUDE.md missing in workflow directory',
-  fix: 'add the board rules for Claude Code agents (dispatch init writes CLAUDE.md on a new board)',
-  shellOnly: false
-}
-
 export async function checkBoardDoctor(options: DoctorOptions): Promise<BoardDoctorCheck> {
   const bin = expandHome(options.bin.trim() || 'dispatch')
   const command = 'dispatch doctor --json'
@@ -92,8 +86,7 @@ export async function checkBoardDoctor(options: DoctorOptions): Promise<BoardDoc
   if (parsed.kind === 'error')
     return { status: 'error', error: { ...parsed.error, command: format === 'json' ? command : 'dispatch doctor' } }
 
-  const warnings = [...parsed.warnings]
-  if (parsed.boardLoaded && !existsSync(path.join(options.cwd, 'CLAUDE.md'))) warnings.push(CLAUDE_MD_MISSING)
+  const warnings = parsed.warnings
   return {
     status: 'checked',
     format,

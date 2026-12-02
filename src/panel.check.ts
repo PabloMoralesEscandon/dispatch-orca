@@ -360,15 +360,15 @@ export default defineCheck(withSetup({
     events: focused,
     requests: { ...setupAnswer(recordedReport({ dispatch: recordedDispatch('ba42f53') })), ...answer(bound(recordedBoard(LIST_MIXED, STATUS_MIXED, DIR))) }
   },
-  /** The board has no AGENTS.md or CLAUDE.md, and gh is logged out: warnings with their fixes, nothing turned off. */
+  /** An older board (Dispatch before skills-only) without AGENTS.md, and gh logged out: warnings with their fixes, nothing turned off. */
   'setup-doctor-warnings': {
     events: focused,
     requests: {
-      ...setupAnswer(recordedReport({ doctor: recordedDoctor('no_instructions'), gh: recordedGh('json_logged_out') })),
+      ...setupAnswer(recordedReport({ doctor: recordedDoctor('old_no_agents_md'), gh: recordedGh('json_logged_out') })),
       ...answer(bound(recordedBoard(LIST_MIXED, STATUS_MIXED, DIR)))
     }
   },
-  /** Outdated AGENTS.md and CLAUDE.md: doctor's fix (dispatch skills install, then shorten them). */
+  /** An older board's outdated AGENTS.md and CLAUDE.md: doctor's fix (dispatch skills install, then shorten them). */
   'setup-old-instructions': {
     events: focused,
     requests: { ...setupAnswer(recordedReport({ doctor: recordedDoctor('old_instructions') })), ...answer(bound(recordedBoard(LIST_MIXED, STATUS_MIXED, DIR))) }
