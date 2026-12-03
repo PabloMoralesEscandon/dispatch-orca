@@ -413,5 +413,8 @@ test('the inspector shows a task that is gone as an inline error', async () => {
   )
   assert.ok(shows('Task not found'))
   assert.ok(shows('No task with id DE-07'))
-  assert.ok(view?.find({ type: 'Button', text: '← Back to board' }))
+  // Issue #84: an outlined back control, not a ghost close X.
+  const back = view?.find({ type: 'Button', text: '← Back to board' })
+  assert.equal(back?.props.variant, 'outline')
+  assert.equal(back?.props.icon, undefined)
 })
