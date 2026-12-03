@@ -70,6 +70,15 @@ test('the board editor and Open board command match the manifest', async () => {
   assert.equal(command.when, 'workspace')
 })
 
+test('the plugin shows as Dispatch but keeps the dispatch-orca id (issue #84)', async () => {
+  const manifest = JSON.parse(await readFile(new URL('../orca-plugin.json', import.meta.url).pathname, 'utf8'))
+  assert.equal(manifest.name, 'Dispatch')
+  // Settings, storage and approvals are keyed by the id: renaming it would lose them.
+  assert.equal(manifest.id, 'dispatch-orca')
+  assert.equal(manifest.contributes.panels[0].title, 'Dispatch')
+  assert.equal(manifest.contributes.customEditors.find((e: { id: string }) => e.id === BOARD_EDITOR_ID).title, 'Dispatch')
+})
+
 test('the manifest uses the card-stack mark for the panel, plugin and board tab icons', async () => {
   const manifest = JSON.parse(await readFile(new URL('../orca-plugin.json', import.meta.url).pathname, 'utf8'))
   const panel = manifest.contributes.panels[0]
@@ -113,6 +122,6 @@ test('openBoardErrorTitle gives clear titles for Open board failures', () => {
   assert.equal(openBoardErrorTitle('not_local'), 'Not a local workspace')
   assert.equal(openBoardErrorTitle('launcher_failed'), 'Could not create board.dispatch')
   assert.equal(openBoardErrorTitle('orca_not_found'), 'The orca CLI was not found')
-  assert.equal(openBoardErrorTitle('plugin_not_found'), 'Could not find Dispatch Orca')
+  assert.equal(openBoardErrorTitle('plugin_not_found'), 'Could not find the Dispatch plugin')
   assert.equal(openBoardErrorTitle('orca_failed'), 'Could not open the board')
 })

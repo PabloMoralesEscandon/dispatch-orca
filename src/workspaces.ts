@@ -524,7 +524,7 @@ export function workspaceOpenError(code: string, message: string, workspaceId: s
   if (cleanCode === 'capability_denied' || cleanCode === 'consent_required') {
     return {
       code: cleanCode,
-      message: "Orca did not allow workspace.open. Approve Dispatch Orca's workspace:write access in Orca to open workspaces.",
+      message: "Orca did not allow workspace.open. Approve Dispatch's workspace:write access in Orca to open workspaces.",
       command: 'workspace.open',
       ...(cleanMessage ? { detail: cleanMessage } : {})
     }

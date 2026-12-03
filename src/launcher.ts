@@ -82,7 +82,7 @@ export function openBoardErrorTitle(code: string): string {
     case 'orca_not_found':
       return 'The orca CLI was not found'
     case 'plugin_not_found':
-      return 'Could not find Dispatch Orca'
+      return 'Could not find the Dispatch plugin'
     default:
       return 'Could not open the board'
   }

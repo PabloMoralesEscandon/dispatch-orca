@@ -358,9 +358,9 @@ test('clicking the status bar item (open-panel) finds this plugin key, opens the
     'plugin open PabloMoralesEscandon.dispatch-orca --panel dispatch-orca --json'
   ])
 
-  // No live Dispatch Orca plugin in plugin list -> rejects clearly.
+  // No live Dispatch plugin in plugin list -> rejects clearly.
   await orcaAnswerWith(box, 'plugin_list', okOrca({ plugins: [] }))
-  await assert.rejects(() => worker.command(OPEN_PANEL_COMMAND_ID), /Could not find the enabled Dispatch Orca plugin/)
+  await assert.rejects(() => worker.command(OPEN_PANEL_COMMAND_ID), /Could not find the enabled Dispatch plugin/)
 
   // Failing open on the same live key (e.g. no_workspace) does not retry `plugin open` twice.
   await orcaAnswerWith(

@@ -845,8 +845,8 @@ export default function activate(orca: OrcaWorkerApi): void {
         error: {
           code: 'plugin_not_found',
           message: editorId
-            ? 'Could not find the enabled Dispatch Orca plugin to open the board editor.'
-            : 'Could not find the enabled Dispatch Orca plugin to open its panel.'
+            ? 'Could not find the enabled Dispatch plugin to open the board editor.'
+            : 'Could not find the enabled Dispatch plugin to open its panel.'
         }
       }
     const hasBoardEditor =

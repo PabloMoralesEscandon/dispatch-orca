@@ -114,7 +114,7 @@ test('statusBarHidden and statusBarPatchEqual', () => {
   assert.equal(statusBarPatchEqual(boardA, hidden), false)
 })
 
-test('findPluginKey picks the live Dispatch Orca plugin, preferring running over idle', () => {
+test('findPluginKey picks the live Dispatch plugin, preferring running over idle', () => {
   assert.equal(
     findPluginKey([
       { pluginKey: 'stablyai.orca-github-vscode-theme', status: 'idle', panels: [] },

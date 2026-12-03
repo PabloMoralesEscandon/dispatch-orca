@@ -413,7 +413,7 @@ test('an in-flight open shows Opening… and disables other Open buttons; errors
           ok: false,
           error: {
             code: 'capability_denied',
-            message: "Orca did not allow workspace.open. Approve Dispatch Orca's workspace:write access in Orca to open workspaces.",
+            message: "Orca did not allow workspace.open. Approve Dispatch's workspace:write access in Orca to open workspaces.",
             command: 'workspace.open'
           }
         }
