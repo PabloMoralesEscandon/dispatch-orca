@@ -270,7 +270,7 @@ directory you choose and binds it. Data comes from `dispatch list all --json` an
 **The board in the main area** ([ADR 0012](docs/adr/0012-board-editor.md)): a file with the
 `.dispatch` extension opens in Orca's editor tab as the **Dispatch board** editor, with the same
 board, filters, inspector, actions, Workspaces and Logs tabs and Setup as the sidebar, plus a **List / Graph**
-switch in the Tasks tab (the sidebar stays a list). The Graph view lays tasks out in tier columns
+switch in the Tasks tab (the sidebar has a narrower one, below). The Graph view lays tasks out in tier columns
 left to right with SVG dependency lines, state colours, cycle and unknown-dependency warnings, and
 hover/focus highlighting; a click selects a node (its whole dependency chain stays lit) and a
 second click opens the same task inspector as the list, and filters and search dim non-matching
@@ -283,6 +283,16 @@ with the selection still on the task, and while Setup blocks actions the buttons
 with its reason. The **Hide filtered-out tasks** switch, kept per board,
 leaves them out instead (by default the done ones): the graph is laid out again without them and
 their dependency lines, while every task keeps the tier it has on the full board.
+
+**The sidebar's Graph view** (BP-07, an experiment, [#83](https://github.com/PabloMoralesEscandon/dispatch-orca/issues/83)):
+the panel's Tasks tab has the same **List / Graph** switch, opening on List. The panel can draw only
+Orca components, so its graph is the same tier layout with the tiers stacked top to bottom in one
+scroll area, each task a box in its state colour that names its dependency lines as text ("needs …",
+"unblocks …"). Pressing a task's title selects it and marks its whole dependency chain (dependency
+and dependent badges); pressing it again opens the inspector. The selected task's box holds Open
+task, Clear selection and the same quick actions. Filters dim or hide tasks as in the editor. Without
+SVG, hover or a pressable box, it has no drawn lines, no hover highlighting, and no background click
+or Escape to clear the selection.
 The file only names the board's workflow directory (absolute, or starting with `~`):
 
 ```json
@@ -325,7 +335,8 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | File | |
 |---|---|
 | `src/panel.tsx` | The components panel: follows the focused workspace; the no-repo and Create board states. |
-| `src/board-view.tsx` | A bound board as every surface draws it: counts, filters, groups, task rows, optional List/Graph switch (used by the main-area editor; sidebar stays a list), the inspector in place, the Workspaces and Logs tabs, and the error view. |
+| `src/panel-graph.tsx` | The sidebar's Graph view from components only (BP-07): tiers stacked, dependency lines as text, selection and quick actions. |
+| `src/board-view.tsx` | A bound board as every surface draws it: counts, filters, groups, task rows, optional List/Graph switch (used by the main-area editor and the sidebar), the inspector in place, the Workspaces and Logs tabs, and the error view. |
 | `src/board-session.tsx` | The board a surface shows and how it stays current: re-reads on `board.changed`, the watch re-arm, action answers. Each surface sets how it asks for its board. |
 | `src/editor/index.html`, `src/editor/main.tsx` | The board editor for `.dispatch` files: the board file's directory → `board.open`, the board-file states, drawn by the shared board modules with the List/Graph switch wired to `TierGraph`. |
 | `src/editor/runtime.ts`, `src/editor/editor.css` | The `orca` module inside the editor frame: atoms, the worker bridge and Orca's components drawn as DOM, so the shared modules run there unchanged. |

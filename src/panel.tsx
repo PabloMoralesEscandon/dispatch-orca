@@ -12,6 +12,7 @@ import { requestError } from './actions.ts'
 import { claimView, connectBoard, setBoardSource, setupDir, setupRepoId, view, refresh } from './board-session.tsx'
 import { Board, BoardError, errorTitle, Problems, RefreshButton } from './board-view.tsx'
 import { LAUNCHER_FILENAME, openBoardErrorTitle } from './launcher.ts'
+import { PanelGraph } from './panel-graph.tsx'
 import type { BoardView, ViewError, WorkspaceContext } from './protocol.ts'
 import { checkSetup, SetupSection } from './setup-panel.tsx'
 
@@ -154,6 +155,7 @@ function Body({ v }: { v: BoardView }) {
       return (
         <Board
           v={v}
+          renderGraph={(props) => <PanelGraph {...props} />}
           headerAction={
             <Button
               size="xs"

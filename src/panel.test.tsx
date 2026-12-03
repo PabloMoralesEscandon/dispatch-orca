@@ -393,13 +393,14 @@ test('Open board button sends board.openEditor, disables while in flight, and sh
   assert.deepEqual(view.refusals, [])
 })
 
-test('sidebar panel stays a list with no List/Graph switch even when tasksView is persisted as graph', async () => {
+test('sidebar panel opens on the list, with a List/Graph switch (BP-07)', async () => {
   const host = mockHost({
     requests: { 'board.current': () => bound(DISPATCH, MIXED) }
   })
-  view = await mount(panel, { host, persisted: { plugin: { tasksView: 'graph' } } })
+  view = await mount(panel, { host })
   await view.emit('workspace.changed', ctx('issue-1'))
-  assert.equal(view.find({ type: 'Button', text: 'List' }), null, 'sidebar has no List switch button')
-  assert.equal(view.find({ type: 'Button', text: 'Graph' }), null, 'sidebar has no Graph switch button')
+  assert.equal(view.find({ type: 'Button', text: 'List' })?.props.variant, 'solid', 'List is the default')
+  assert.equal(view.find({ type: 'Button', text: 'Graph' })?.props.variant, 'outline')
   assert.deepEqual(ids(), ['DE-01', 'DE-02', 'DE-04', 'DO-01', 'DO-02'], 'sidebar still draws the grouped list')
+  assert.equal(shows('Tier 1'), false)
 })
