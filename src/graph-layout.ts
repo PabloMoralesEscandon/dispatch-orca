@@ -3,21 +3,9 @@
 // every coordinate, ordering rule and SVG path is tested on its own (src/graph-layout.test.ts).
 import type { BoardData, GroupView, TaskView } from './protocol.ts'
 import { computeTiers } from './tiers.ts'
+import { stateTone, type StateTone } from './state-tone.ts'
 
-export type StateTone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
-
-/** Matches StateBadge in src/inspector.tsx so graph nodes carry the list's state colours. */
-const STATE_TONE: Partial<Record<string, StateTone>> = {
-  ready: 'accent',
-  doing: 'accent',
-  blocked: 'warning',
-  review: 'warning',
-  done: 'success'
-}
-
-export function stateTone(state: string): StateTone {
-  return STATE_TONE[state] ?? 'neutral'
-}
+export { stateTone, type StateTone }
 
 export const GRAPH_GEOMETRY = {
   nodeWidth: 224,
