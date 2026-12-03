@@ -75,7 +75,11 @@ test('the manifest uses the card-stack mark for the panel and plugin icons', asy
   const panel = manifest.contributes.panels[0]
   assert.equal(panel.icon.viewBox, '0 0 24 24')
   assert.equal(panel.icon.mode, 'stroke')
-  assert.match(panel.icon.path, /^M[0-9A-Za-z .,-]+$/)
+  // The mark from issue #81: card stack with a dispatch arrow.
+  assert.equal(
+    panel.icon.path,
+    'M8 6V5a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-2 M5 8h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z M7 14h6 M11 12l2 2-2 2',
+  )
   // A path icon needs Orca 1.4.274.
   assert.equal(manifest.engines.orca, '>=1.4.274')
   assert.equal(manifest.icon, 'images/icon.png')
@@ -88,6 +92,7 @@ test('the manifest uses the card-stack mark for the panel and plugin icons', asy
   const u32 = (at: number) => [0, 1, 2, 3].reduce((n, i) => n * 256 + png.charCodeAt(at + i), 0)
   assert.ok(png.length <= 256 * 1024, `icon.png is ${png.length} bytes`)
   assert.equal(png.slice(1, 4), 'PNG')
+  assert.equal(png.slice(12, 16), 'IHDR')
   assert.deepEqual([u32(16), u32(20)], [256, 256])
   const svg = await readFile(new URL('../images/icon.svg', import.meta.url).pathname, 'utf8')
   assert.ok(svg.includes(`d="${panel.icon.path}"`), 'images/icon.svg draws the panel icon path')
