@@ -4,8 +4,9 @@
   "name": "Dispatch Orca",
   "version": "0.1.0",
   "description": "Dispatch task boards in an Orca sidebar panel and a main-area board editor, backed by the dispatch CLI.",
+  "icon": "images/icon.png",
   "engines": {
-    "orca": ">=1.4.248"
+    "orca": ">=1.4.274"
   },
   "execution": "trusted-worker",
   "pluginApi": 1,
@@ -15,7 +16,11 @@
       {
         "id": "dispatch-orca",
         "title": "Dispatch",
-        "icon": "blocks",
+        "icon": {
+          "path": "M8 6V5a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-2 M5 8h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z M7 14h6 M11 12l2 2-2 2",
+          "viewBox": "0 0 24 24",
+          "mode": "stroke"
+        },
         "entry": "src/panel.tsx",
         "ui": "components"
       }

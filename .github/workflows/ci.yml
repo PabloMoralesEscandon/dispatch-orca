@@ -16,9 +16,9 @@ concurrency:
 env:
   # Orca release whose CLI runs the checks. Bump all three together: the .deb's sha512 is in that
   # release's latest-linux.yml (base64) or from `sha512sum` of the downloaded file (hex, used here).
-  PIN_ORCA_VERSION: 1.4.256
-  PIN_ORCA_DEB_SHA512: ecc166629c0fa564d001809d4459dd683e739a592b55a1b1d2cd488ca04400e0822016f2f7bb3adfe564e00ac8607649f18a165c22f5bc88a3c2a31cc868c422
-  # The Node inside Orca 1.4.256 (Electron 43.8.6). The orca CLI runs plugin tests on `node` from
+  PIN_ORCA_VERSION: 1.4.278
+  PIN_ORCA_DEB_SHA512: bf2324fa93720b43dfe7be4306020073c5c7340474038bd342a263b8aa6940f2a7efc661f62c7d8b5602fc5d24794d748e87c902dee88987fc89e340f971bd76
+  # The Node inside Orca 1.4.278 (Electron 43.8.10). The orca CLI runs plugin tests on `node` from
   # PATH when it is 20.6 or newer, so this is the Node the tests run on.
   PIN_NODE_VERSION: 24.22.1
   PIN_TYPESCRIPT_VERSION: 5.9.3

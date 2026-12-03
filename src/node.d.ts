@@ -40,7 +40,7 @@ declare module 'node:fs/promises' {
   export function realpath(p: string): Promise<string>
   export function mkdir(p: string, options?: { recursive?: boolean }): Promise<string | undefined>
   export function mkdtemp(prefix: string): Promise<string>
-  export function readFile(p: string, encoding: 'utf8'): Promise<string>
+  export function readFile(p: string, encoding: 'utf8' | 'latin1'): Promise<string>
   export function writeFile(p: string, data: string, options?: { flag?: string; encoding?: 'utf8' }): Promise<void>
   export function appendFile(p: string, data: string, encoding: 'utf8'): Promise<void>
   export function rename(from: string, to: string): Promise<void>

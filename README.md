@@ -8,7 +8,7 @@ into an Orca sidebar panel. Dispatch stays the backend: the worker runs the `dis
 
 You need:
 
-- **Orca** 1.4.248 or newer (developed and tested on 1.4.256).
+- **Orca** 1.4.274 or newer, for the panel's path icon (developed on 1.4.256, checked on 1.4.278).
 - **The `dispatch` CLI** from [PabloMoralesEscandon/Dispatch](https://github.com/PabloMoralesEscandon/Dispatch),
   built as its README says. It must be on your login PATH, or its path must be set in the plugin's settings. Any build
   reads the board; actions, issue links and Run with agent need the recent builds listed under
@@ -388,6 +388,21 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `test/bin/gh` | Only a tripwire: Setup tests write their own gh stub (`ghStub`). |
 | `test/run.sh` | `orca plugin validate`, `test` and `check`, failing if a test reaches `dispatch`, `orca` or `gh` on PATH. |
 | `.github/workflows/ci.yml` | CI ([ADR 0011](docs/adr/0011-ci.md)). |
+| `images/icon.png`, `images/icon.svg` | The plugin icon (plugin list, and the board tab, which defaults to it): the card-stack mark in white on a rounded blue square, 256×256. The SVG is its source. |
+
+### Icon
+
+The mark is a stack of task cards with one being sent out, drawn as one SVG path on a 24×24 grid.
+The panel's activity bar icon is that path in `orca-plugin.json` (`mode: stroke`, drawn in the theme
+color; a path icon needs Orca 1.4.274). The status bar item keeps the built-in `blocks`, since it
+takes only built-in names. To redraw `images/icon.png` after changing `images/icon.svg` (keep its
+`d` the same as the panel's `path`; a test checks), render it at 256×256 on a transparent
+background, for example with headless Chrome on a page holding just the SVG:
+
+```sh
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --hide-scrollbars \
+  --default-background-color=00000000 --window-size=256,256 --screenshot=images/icon.png page.html
+```
 
 ## Develop and test
 
@@ -410,7 +425,7 @@ orca plugin check .       # renders the panel per scenario in src/panel.check.ts
 ```
 
 They run on this machine and do not need the Orca app running. Tests run on `node` from PATH when
-it is 20.6 or newer, else on Orca's own Node (24.22.1 in Orca 1.4.256), so no Node install is
+it is 20.6 or newer, else on Orca's own Node (24.22.1 in Orca 1.4.278), so no Node install is
 needed.
 
 The tests never touch a real board or the running Orca. Each worker test gets a sandbox
@@ -442,7 +457,7 @@ orca plugin dev request . board.current --data '{"context":{"branch":"main","dis
 ### CI
 
 GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs on every push and pull
-request, on Ubuntu 24.04. It unpacks the orca CLI from Orca 1.4.256's Linux `.deb` (checked against a
+request, on Ubuntu 24.04. It unpacks the orca CLI from Orca 1.4.278's Linux `.deb` (checked against a
 pinned sha512), writes the typings, type-checks with TypeScript 5.9.3 on Node 24.22.1 (Orca's own
 Node version), and runs `test/run.sh`. It does not cover the real Orca app (loading, approval,
 drawing the panel), the real `dispatch` and `orca` CLIs, macOS or Windows. The full list, and how
