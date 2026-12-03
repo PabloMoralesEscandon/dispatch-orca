@@ -403,3 +403,14 @@ test('sidebar panel stays a list with no List/Graph switch even when tasksView i
   assert.equal(view.find({ type: 'Button', text: 'Graph' }), null, 'sidebar has no Graph switch button')
   assert.deepEqual(ids(), ['DE-01', 'DE-02', 'DE-04', 'DO-01', 'DO-02'], 'sidebar still draws the grouped list')
 })
+
+test('sidebar panel draws the list when no tasksView is persisted, though the main view defaults to Graph', async () => {
+  const host = mockHost({
+    requests: { 'board.current': () => bound(DISPATCH, MIXED) }
+  })
+  view = await mount(panel, { host })
+  await view.emit('workspace.changed', ctx('issue-1'))
+  assert.equal(view.find({ type: 'Button', text: 'Graph' }), null, 'sidebar has no Graph switch button')
+  assert.deepEqual(ids(), ['DE-01', 'DE-02', 'DE-04', 'DO-01', 'DO-02'], 'sidebar draws the grouped list')
+  assert.equal(view.persisted.plugin.tasksView, undefined)
+})

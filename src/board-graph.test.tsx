@@ -134,23 +134,16 @@ async function mountMainBoard(
   }
 }
 
-test('switches between List and Graph, remembers the choice, and guards invalid persisted values', async () => {
+test('opens on Graph by default, switches to List and back, remembers the choice, and guards invalid persisted values', async () => {
   const ctx = await mountMainBoard(MIXED)
 
-  // Starts on List view by default.
+  // With nothing chosen yet the main board opens on Graph (MV-11), without persisting a choice.
   const listBtn = view!.find({ type: 'Button', text: 'List' })
   const graphBtn = view!.find({ type: 'Button', text: 'Graph' })
   assert.ok(listBtn && graphBtn, 'main board offers List and Graph buttons')
-  assert.equal(listBtn.props.variant, 'solid')
-  assert.equal(graphBtn.props.variant, 'outline')
-  assert.deepEqual(listTaskIds(), ['DE-01', 'DE-02', 'DE-04', 'DO-01', 'DO-02'])
-  assert.equal(ctx.latest, null, 'graph is not rendered while in List view')
-
-  // Switch to Graph view.
-  await view!.press({ type: 'Button', text: 'Graph' })
-  assert.equal(view!.find({ type: 'Button', text: 'Graph' })?.props.variant, 'solid')
-  assert.equal(view!.find({ type: 'Button', text: 'List' })?.props.variant, 'outline')
-  assert.equal(view!.persisted.plugin.tasksView, 'graph')
+  assert.equal(graphBtn.props.variant, 'solid')
+  assert.equal(listBtn.props.variant, 'outline')
+  assert.equal(view!.persisted.plugin.tasksView, undefined, 'the default is not written as a choice')
   assert.equal(listTaskIds().length, 0, 'list rows are replaced by the graph')
   assert.ok(shows('GRAPH:5/6'))
   assert.deepEqual(ctx.latest, {
@@ -160,12 +153,27 @@ test('switches between List and Graph, remembers the choice, and guards invalid 
   })
   assert.equal(ctx.leftGraph, 0)
 
-  // Switch back to List view; onLeaveGraph runs.
+  // Switch to List view; onLeaveGraph runs and the choice is persisted.
   await view!.press({ type: 'Button', text: 'List' })
+  assert.equal(view!.find({ type: 'Button', text: 'List' })?.props.variant, 'solid')
+  assert.equal(view!.find({ type: 'Button', text: 'Graph' })?.props.variant, 'outline')
   assert.equal(view!.persisted.plugin.tasksView, 'list')
   assert.equal(ctx.leftGraph, 1)
   assert.deepEqual(listTaskIds(), ['DE-01', 'DE-02', 'DE-04', 'DO-01', 'DO-02'])
   assert.equal(shows('GRAPH:'), false)
+
+  // Switch back to Graph view.
+  await view!.press({ type: 'Button', text: 'Graph' })
+  assert.equal(view!.persisted.plugin.tasksView, 'graph')
+  assert.equal(view!.find({ type: 'Button', text: 'Graph' })?.props.variant, 'solid')
+  assert.ok(shows('GRAPH:5/6'))
+
+  // A person who chose List keeps List when the board opens again.
+  await unmountView()
+  const keptList = await mountMainBoard(MIXED, { persisted: { tasksView: 'list' } })
+  assert.equal(view!.find({ type: 'Button', text: 'List' })?.props.variant, 'solid')
+  assert.deepEqual(listTaskIds(), ['DE-01', 'DE-02', 'DE-04', 'DO-01', 'DO-02'])
+  assert.equal(keptList.latest, null, 'graph is not rendered while in List view')
 
   // Remounting with persisted tasksView = 'graph' opens directly on Graph.
   await unmountView()
@@ -173,11 +181,11 @@ test('switches between List and Graph, remembers the choice, and guards invalid 
   assert.equal(view!.find({ type: 'Button', text: 'Graph' })?.props.variant, 'solid')
   assert.ok(reopened.latest !== null && reopened.latest.taskIds.length === 6)
 
-  // An unknown persisted tasksView falls back safely to List.
+  // An unknown persisted tasksView is not a choice: it falls back to the Graph default.
   await unmountView()
   const invalid = await mountMainBoard(MIXED, { persisted: { tasksView: 'timeline' } })
-  assert.equal(view!.find({ type: 'Button', text: 'List' })?.props.variant, 'solid')
-  assert.equal(invalid.latest, null)
+  assert.equal(view!.find({ type: 'Button', text: 'Graph' })?.props.variant, 'solid')
+  assert.ok(invalid.latest !== null && invalid.latest.taskIds.length === 6)
 })
 
 test('filters and search dim non-matching tasks instead of removing them, and survive List/Graph switches', async () => {
@@ -361,6 +369,7 @@ test('the graph selection is kept per board', async () => {
 
 test('leaving Graph via Workspaces tab or New task calls onLeaveGraph, while leaving List does not', async () => {
   const ctx = await mountMainBoard(MIXED, {
+    persisted: { tasksView: 'list' },
     requests: {
       'workspaces.list': () => ({ ok: true, data: { dir: MIXED.dir, repoId: REPO.id, entries: [], otherWorktrees: [], orcaTruncated: false, stamp: MIXED.stamp } })
     }
