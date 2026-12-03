@@ -207,7 +207,7 @@ test('clicking a task title in Workspaces opens its inspector and Back returns t
   assert.equal(counts.showCalls(), 1)
   assert.ok(view?.find({ type: 'Heading', text: 'DE-02 Task inspector' }))
 
-  await view?.press({ text: 'Back to board' })
+  await view?.press({ text: '← Back to board' })
   assert.equal(view?.valueOf({ type: 'Tabs', label: 'Board views' }), 'workspaces')
   assert.ok(shows('6 workspaces'))
 })

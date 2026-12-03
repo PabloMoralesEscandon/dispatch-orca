@@ -105,7 +105,7 @@ test('a task title opens the inspector with everything Dispatch knows about it',
   assert.deepEqual(view?.errors, [])
   assert.deepEqual(view?.warnings, [])
 
-  await view?.press({ text: 'Back to board' })
+  await view?.press({ text: '← Back to board' })
   assert.ok(view?.find({ type: 'Link', text: 'Task inspector' }), 'the board again')
   assert.deepEqual(view?.persisted.plugin.screens, {})
 })
@@ -413,5 +413,5 @@ test('the inspector shows a task that is gone as an inline error', async () => {
   )
   assert.ok(shows('Task not found'))
   assert.ok(shows('No task with id DE-07'))
-  assert.ok(view?.find({ type: 'Button', text: 'Back to board' }))
+  assert.ok(view?.find({ type: 'Button', text: '← Back to board' }))
 })

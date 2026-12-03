@@ -74,7 +74,7 @@ test('Open diff shows the task\'s files with counts; a file opens to its patch, 
   await view?.toggle({ type: 'Collapsible', label: 'blob.bin' })
   assert.ok(text().includes('Binary file: git shows no lines.'))
 
-  await view?.press({ text: 'Back to task' })
+  await view?.press({ text: '← Back to task' })
   assert.deepEqual(view?.persisted.plugin.screens, { [DIR]: { kind: 'task', id: 'DE-02' } })
   assert.ok(view?.find({ type: 'Button', text: 'Open diff' }))
   assert.deepEqual(view?.errors, [])

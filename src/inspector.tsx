@@ -411,10 +411,16 @@ export function GroupActions({ board, group }: { board: BoardData; group: string
 
 // --- The inspector -----------------------------------------------------------------------------
 
+/** The way back from a task, edit or new-item screen (issue #84): an outlined button that reads as
+ *  "back", not a ghost X that reads as "close". Orca's icon set has no back arrow, so the arrow is
+ *  part of the label. The plugin API offers no key handling, so there is no Escape shortcut; the
+ *  button is reached with Tab like any other. */
+export const BACK_TO_BOARD = '← Back to board'
+
 function BackButton({ dir }: { dir: string }) {
   return (
-    <Button variant="ghost" size="sm" icon="close" onPress={() => openScreen(dir, null)}>
-      Back to board
+    <Button variant="outline" size="sm" onPress={() => openScreen(dir, null)}>
+      {BACK_TO_BOARD}
     </Button>
   )
 }

@@ -712,7 +712,7 @@ test('board and inspector render dead, stalled and did-not-finish flags and incl
   assert.deepEqual(switches, [{ handle: 'term_dnf-3' }])
 
   // Back to board, open inspector on dead DE-01: shows danger badge, reason, and no Open terminal button.
-  await view.press({ type: 'Button', text: 'Back to board' })
+  await view.press({ type: 'Button', text: '← Back to board' })
   await view.press({ type: 'Link', text: 'Working task' })
   assert.ok(view.find({ type: 'Badge', text: 'agent dead' }))
   assert.ok(shows("claude's terminal was closed while this task is still doing."))
@@ -935,7 +935,7 @@ test('a did-not-finish task offers Finish and Send back in the inspector; each g
   // A healthy working task has no such offer.
   await view.press({ type: 'Link', text: 'Working task' })
   assert.equal(view.find({ type: 'Button', text: 'Send back' }), null)
-  await view.press({ type: 'Button', text: 'Back to board' })
+  await view.press({ type: 'Button', text: '← Back to board' })
 
   await view.press({ type: 'Link', text: 'Idle task' })
   assert.ok(showsPart('send claude back to carry on and finish it itself'))

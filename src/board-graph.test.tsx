@@ -330,14 +330,14 @@ test('a first click selects a graph node, a second opens the same task inspector
   await view!.press({ type: 'Button', text: 'node:DE-02:match' })
   assert.deepEqual(shownIds, ['DE-02'])
   assert.equal(ctx.leftGraph, 1, 'opening clears graph hover/focus before the inspector')
-  assert.ok(shows('Back to board'))
+  assert.ok(shows('← Back to board'))
   assert.ok(shows('Task inspector'))
   assert.ok(shows(detailDe02.description))
   assert.ok(shows('Finish'), 'same lifecycle actions as opening from the list')
   const graphInspectorTree = view!.tree()
 
   // Back to board returns directly to Graph view with DE-02 still selected.
-  await view!.press({ type: 'Button', text: 'Back to board' })
+  await view!.press({ type: 'Button', text: '← Back to board' })
   assert.equal(view!.find({ type: 'Button', text: 'Graph' })?.props.variant, 'solid')
   assert.equal(ctx.selectedId, 'DE-02')
   assert.ok(view!.find({ type: 'Button', text: 'node:DE-01:dim' }), 'done task DE-01 is dimmed in Graph view')
@@ -346,7 +346,7 @@ test('a first click selects a graph node, a second opens the same task inspector
   await view!.press({ type: 'Button', text: 'List' })
   await view!.press({ type: 'Link', text: 'Task inspector' })
   assert.deepEqual(view!.tree(), graphInspectorTree, 'a graph node opens the exact same inspector as the list')
-  await view!.press({ type: 'Button', text: 'Back to board' })
+  await view!.press({ type: 'Button', text: '← Back to board' })
   await view!.press({ type: 'Button', text: 'Graph' })
   assert.equal(ctx.selectedId, 'DE-02', 'the selection outlasts a trip through List view')
 
@@ -358,7 +358,7 @@ test('a first click selects a graph node, a second opens the same task inspector
   await view!.press({ type: 'Button', text: 'node:DE-01:dim' })
   assert.deepEqual(shownIds.slice(before), ['DE-01'])
   assert.ok(shows('Done task detail.'))
-  await view!.press({ type: 'Button', text: 'Back to board' })
+  await view!.press({ type: 'Button', text: '← Back to board' })
   assert.equal(ctx.selectedId, 'DE-01')
 
   // Clearing (background click or Escape in the graph) leaves nothing selected; the next click selects again.
@@ -403,13 +403,13 @@ test('leaving Graph via Workspaces tab or New task calls onLeaveGraph, while lea
   await view!.press({ type: 'Button', text: 'New task' })
   assert.equal(ctx.leftGraph, 2)
   assert.ok(shows('New task'))
-  await view!.press({ type: 'Button', text: 'Back to board' })
+  await view!.press({ type: 'Button', text: '← Back to board' })
   assert.equal(view!.find({ type: 'Button', text: 'Graph' })?.props.variant, 'solid')
 
   await view!.press({ type: 'Button', text: 'New group' })
   assert.equal(ctx.leftGraph, 3)
   assert.ok(shows('New group'))
-  await view!.press({ type: 'Button', text: 'Back to board' })
+  await view!.press({ type: 'Button', text: '← Back to board' })
   assert.equal(view!.find({ type: 'Button', text: 'Graph' })?.props.variant, 'solid')
 
   // Live board update on disk refreshes the graph tasks and matchedIds without leaving Graph view.
