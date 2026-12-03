@@ -91,10 +91,10 @@ function dispatchView(c: DispatchBinaryCheck): SetupCheckView {
     if (c.error.code === 'not_executable') problem.fixes.push({ kind: 'command', command: `chmod +x ${shellQuote(c.bin)}` })
     else if (c.source === 'setting') {
       problem.fixes.push({ kind: 'setting', key: 'dispatchPath', value: 'dispatch', label: 'Use dispatch from PATH' })
-      problem.note = 'Or set the full path of your dispatch build in Settings → Dispatch Orca → dispatch binary.'
+      problem.note = 'Or set the full path of your dispatch build in Settings → Dispatch → dispatch binary.'
     } else {
       problem.note =
-        'Build Dispatch as its README says and put it on your login PATH, or set its full path in Settings → Dispatch Orca → dispatch binary. `command -v dispatch` in a terminal prints the path.'
+        'Build Dispatch as its README says and put it on your login PATH, or set its full path in Settings → Dispatch → dispatch binary. `command -v dispatch` in a terminal prints the path.'
     }
     problem.fixes.push({ kind: 'link', url: DISPATCH_REPO_URL, label: 'Install Dispatch' })
     return { id: 'dispatch', title, status: 'fail', summary: `dispatch not found (${c.bin})`, problems: [problem], details: [] }

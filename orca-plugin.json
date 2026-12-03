@@ -1,7 +1,7 @@
 {
   "manifestVersion": 2,
   "id": "dispatch-orca",
-  "name": "Dispatch Orca",
+  "name": "Dispatch",
   "version": "0.1.0",
   "description": "Dispatch task boards in an Orca sidebar panel and a main-area board editor, backed by the dispatch CLI.",
   "icon": "images/icon.png",
@@ -28,7 +28,7 @@
     "customEditors": [
       {
         "id": "board",
-        "title": "Dispatch board",
+        "title": "Dispatch",
         "extensions": [
           ".dispatch"
         ],

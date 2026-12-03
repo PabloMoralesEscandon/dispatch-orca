@@ -1,4 +1,4 @@
-# Dispatch Orca
+# Dispatch
 
 An Orca plugin that brings [Dispatch](https://github.com/PabloMoralesEscandon/Dispatch) task boards
 into an Orca sidebar panel. Dispatch stays the backend: the worker runs the `dispatch` CLI with
@@ -268,7 +268,7 @@ directory you choose and binds it. Data comes from `dispatch list all --json` an
 `dispatch status --json` ([ADR 0007](docs/adr/0007-board-view.md)).
 
 **The board in the main area** ([ADR 0012](docs/adr/0012-board-editor.md)): a file with the
-`.dispatch` extension opens in Orca's editor tab as the **Dispatch board** editor, with the same
+`.dispatch` extension opens in Orca's editor tab as the **Dispatch** editor, with the same
 board, filters, inspector, actions, Workspaces and Logs tabs and Setup as the sidebar, plus a **List / Graph**
 switch in the Tasks tab that opens on Graph until you pick List, and keeps your pick (the sidebar
 stays a list). The Graph view lays tasks out in tier columns
@@ -309,7 +309,7 @@ board says so and writes nothing. (Before this, Open board wrote `<board dir>/bo
 which made Orca add the board directory as a folder project; that project and that file are left
 in place and still open, so remove them by hand if you no longer want them.)
 
-Settings (Orca → Settings → Dispatch Orca):
+Settings (Orca → Settings → Dispatch):
 
 | Setting | Default | |
 |---|---|---|
