@@ -34,7 +34,8 @@
         ],
         "entry": "src/editor/index.html",
         "priority": "default",
-        "frame": "isolated"
+        "frame": "isolated",
+        "icon": "images/editor-icon.png"
       }
     ],
     "commands": [

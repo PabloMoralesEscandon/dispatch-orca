@@ -70,7 +70,7 @@ test('the board editor and Open board command match the manifest', async () => {
   assert.equal(command.when, 'workspace')
 })
 
-test('the manifest uses the card-stack mark for the panel and plugin icons', async () => {
+test('the manifest uses the card-stack mark for the panel, plugin and board tab icons', async () => {
   const manifest = JSON.parse(await readFile(new URL('../orca-plugin.json', import.meta.url).pathname, 'utf8'))
   const panel = manifest.contributes.panels[0]
   assert.equal(panel.icon.viewBox, '0 0 24 24')
@@ -83,19 +83,26 @@ test('the manifest uses the card-stack mark for the panel and plugin icons', asy
   // A path icon needs Orca 1.4.274.
   assert.equal(manifest.engines.orca, '>=1.4.274')
   assert.equal(manifest.icon, 'images/icon.png')
-  // The board tab falls back to the plugin icon.
-  assert.equal(manifest.contributes.customEditors[0].icon, undefined)
+  // The board tab has its own small-size icon: the bare mark, no tile.
+  assert.equal(manifest.contributes.customEditors[0].icon, 'images/editor-icon.png')
   // The status bar takes only built-in names.
   assert.equal(manifest.contributes.statusBarItems[0].icon, 'blocks')
-  // One char per byte: the PNG's size, signature and IHDR width and height.
-  const png = await readFile(new URL('../images/icon.png', import.meta.url).pathname, 'latin1')
-  const u32 = (at: number) => [0, 1, 2, 3].reduce((n, i) => n * 256 + png.charCodeAt(at + i), 0)
-  assert.ok(png.length <= 256 * 1024, `icon.png is ${png.length} bytes`)
-  assert.equal(png.slice(1, 4), 'PNG')
-  assert.equal(png.slice(12, 16), 'IHDR')
-  assert.deepEqual([u32(16), u32(20)], [256, 256])
+  // One char per byte: each PNG's size, signature and IHDR width and height.
+  for (const name of ['icon.png', 'editor-icon.png']) {
+    const png = await readFile(new URL(`../images/${name}`, import.meta.url).pathname, 'latin1')
+    const u32 = (at: number) => [0, 1, 2, 3].reduce((n, i) => n * 256 + png.charCodeAt(at + i), 0)
+    assert.ok(png.length <= 256 * 1024, `${name} is ${png.length} bytes`)
+    assert.equal(png.slice(1, 4), 'PNG', name)
+    assert.equal(png.slice(12, 16), 'IHDR', name)
+    assert.deepEqual([u32(16), u32(20)], [256, 256], name)
+  }
   const svg = await readFile(new URL('../images/icon.svg', import.meta.url).pathname, 'utf8')
   assert.ok(svg.includes(`d="${panel.icon.path}"`), 'images/icon.svg draws the panel icon path')
+  const editorSvg = await readFile(new URL('../images/editor-icon.svg', import.meta.url).pathname, 'utf8')
+  assert.ok(editorSvg.includes(`d="${panel.icon.path}"`), 'images/editor-icon.svg draws the panel icon path')
+  // Cropped to the path's bounds (4..20) plus half the 2.5 stroke, in one solid blue.
+  assert.ok(editorSvg.includes('viewBox="2.75 2.75 18.5 18.5"'), 'images/editor-icon.svg is cropped to the mark')
+  assert.ok(editorSvg.includes('stroke="#4f7cff" stroke-width="2.5"'), 'images/editor-icon.svg uses the solid heavy stroke')
 })
 
 test('openBoardErrorTitle gives clear titles for Open board failures', () => {

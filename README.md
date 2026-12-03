@@ -388,16 +388,26 @@ Without a Boards line, a `dispatch.json` in the repo's parent directory (Dispatc
 | `test/bin/gh` | Only a tripwire: Setup tests write their own gh stub (`ghStub`). |
 | `test/run.sh` | `orca plugin validate`, `test` and `check`, failing if a test reaches `dispatch`, `orca` or `gh` on PATH. |
 | `.github/workflows/ci.yml` | CI ([ADR 0011](docs/adr/0011-ci.md)). |
-| `images/icon.png`, `images/icon.svg` | The plugin icon (plugin list, and the board tab, which defaults to it): the card-stack mark in white on a rounded blue square, 256×256. The SVG is its source. |
+| `images/icon.png`, `images/icon.svg` | The plugin icon (plugin list): the card-stack mark in white on a rounded blue square, 256×256. The SVG is its source. |
+| `images/editor-icon.png`, `images/editor-icon.svg` | The board tab icon (`customEditors[0].icon`): the bare mark in solid `#4f7cff`, stroke 2.5, cropped edge to edge, 256×256 on transparent. The SVG is its source. |
 
 ### Icon
 
 The mark is a stack of task cards with one being sent out, drawn as one SVG path on a 24×24 grid.
 The panel's activity bar icon is that path in `orca-plugin.json` (`mode: stroke`, drawn in the theme
 color; a path icon needs Orca 1.4.274). The status bar item keeps the built-in `blocks`, since it
-takes only built-in names. To redraw `images/icon.png` after changing `images/icon.svg` (keep its
-`d` the same as the panel's `path`; a test checks), render it at 256×256 on a transparent
-background, for example with headless Chrome on a page holding just the SVG:
+takes only built-in names.
+
+The board tab has its own icon, `images/editor-icon.png`, made for tab size (about 16 px): the tiled
+plugin icon shrinks the mark there and its thin white strokes blur into the blue. The tab icon is the
+bare mark in one solid `#4f7cff` (contrast 3.7:1 on `#ffffff`, 4.5:1 on `#1e1e1e`), with stroke 2.5
+instead of 1.8 and the viewBox cropped to the path's bounds plus half the stroke
+(`2.75 2.75 18.5 18.5`), so it fills the icon edge to edge. Check a change at real size: downscale
+with `sips -z 16 16` (and 20, 32) and compare on light and dark backgrounds.
+
+To redraw `images/icon.png` or `images/editor-icon.png` after changing its SVG (keep its `d` the same
+as the panel's `path`; a test checks), render it at 256×256 on a transparent background, for example
+with headless Chrome on a page holding just the SVG:
 
 ```sh
 "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --hide-scrollbars \
