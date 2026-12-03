@@ -296,8 +296,8 @@ export function DiffView({ board, id, onBack }: { board: BoardData; id: string; 
   return (
     <Stack gap="md">
       <Row justify="between" align="center">
-        <Button variant="ghost" size="sm" icon="close" onPress={onBack}>
-          Back to task
+        <Button variant="outline" size="sm" onPress={onBack}>
+          ← Back to task
         </Button>
         <Row gap="xs" align="center">
           {mine?.status === 'loading' && mine.data ? (
