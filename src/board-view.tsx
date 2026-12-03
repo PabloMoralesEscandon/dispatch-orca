@@ -59,7 +59,7 @@ import { GraphTaskActions } from './graph-actions.tsx'
 /** A board drawn with more rows than this is cut, to stay inside Orca's render limits. */
 export const MAX_ROWS = 200
 
-/** Whether the Tasks tab shows the grouped list or the tier graph (main-area editor only). */
+/** Whether the Tasks tab shows the grouped list or the tier graph (on surfaces that pass `renderGraph`). */
 export type TasksViewMode = 'list' | 'graph'
 
 export type GraphViewProps = {
@@ -86,7 +86,10 @@ const scoped = atom<Record<string, { group: string; actor: string }>>('boardFilt
 const search = atom('search', '')
 /** Collapsed groups, keyed `<board dir>\n<group id>`. */
 const collapsed = atom<Record<string, boolean>>('collapsedGroups', {}, { persist: 'plugin' })
-/** List or graph view in the Tasks tab; only used by surfaces that pass `renderGraph` (the main-area editor). */
+/**
+ * List or graph view in the Tasks tab; only used by surfaces that pass `renderGraph`: the main-area
+ * editor (src/editor/tier-graph.ts) and the sidebar panel (src/panel-graph.tsx, BP-07). Each keeps its own.
+ */
 const tasksView = atom<string>('tasksView', 'list', { persist: 'plugin' })
 /** Hide filtered-out tasks in the graph, per board directory (MV-08); off unless set. */
 const graphHide = atom<Record<string, boolean>>('graphHideFiltered', {}, { persist: 'plugin' })
