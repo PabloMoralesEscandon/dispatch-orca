@@ -37,6 +37,7 @@ import { DiffView, hasDiff, loadDiff, syncDiff } from './diff-panel.tsx'
 import { issueLabel } from './filters.ts'
 import { loadCallback, ReviewCallbackSection } from './review-callback-panel.tsx'
 import { RunSection } from './run-panel.tsx'
+import { stateTone } from './state-tone.ts'
 import { BlockedNote, blockedReason } from './setup-panel.tsx'
 import type { ActionAnswer, ActionError, ActionResult, BoardData, SendBackAnswer, TaskAction, TaskDetail, TaskView, ViewError } from './protocol.ts'
 
@@ -305,16 +306,8 @@ async function submitForm(dir: string, form: string, action: TaskAction, onSucce
 
 // --- Pieces ------------------------------------------------------------------------------------
 
-const STATE_TONE: Partial<Record<string, 'accent' | 'success' | 'warning' | 'danger'>> = {
-  ready: 'accent',
-  doing: 'accent',
-  blocked: 'warning',
-  review: 'warning',
-  done: 'success'
-}
-
 export function StateBadge({ state }: { state: string }) {
-  return <Badge tone={STATE_TONE[state] ?? 'neutral'}>{state}</Badge>
+  return <Badge tone={stateTone(state)}>{state}</Badge>
 }
 
 /** An error from Dispatch or the worker. With `onDismiss`, it stays until Dismiss. */

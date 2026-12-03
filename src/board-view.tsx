@@ -55,6 +55,7 @@ import type { AgentProgress, BoardData, BoardView, StateCounts, TaskView } from 
 import { BlockedNote, blockedReason } from './setup-panel.tsx'
 import { WorkspacesView } from './workspaces-panel.tsx'
 import { GraphTaskActions } from './graph-actions.tsx'
+import { stateTone } from './state-tone.ts'
 
 /** A board drawn with more rows than this is cut, to stay inside Orca's render limits. */
 export const MAX_ROWS = 200
@@ -137,14 +138,6 @@ function clearFilters(dir: string): void {
 }
 
 const COUNT_ORDER: (keyof StateCounts)[] = ['proposed', 'ready', 'blocked', 'doing', 'review', 'done', 'paused']
-const COUNT_TONE: Partial<Record<string, 'accent' | 'success' | 'warning' | 'danger'>> = {
-  ready: 'accent',
-  doing: 'accent',
-  blocked: 'warning',
-  review: 'warning',
-  done: 'success'
-}
-
 function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`
 }
@@ -157,7 +150,7 @@ function Counts({ counts, total }: { counts: StateCounts; total: number }) {
       </Text>
       <Row gap="xs" wrap>
         {COUNT_ORDER.filter((s) => counts[s] > 0).map((s) => (
-          <Badge key={s} tone={COUNT_TONE[s] ?? 'neutral'}>
+          <Badge key={s} tone={stateTone(s)}>
             {`${s} ${counts[s]}`}
           </Badge>
         ))}
@@ -525,8 +518,10 @@ function GroupBlock({
 function TaskRow({ board, task, slug, progress }: { board: BoardData; task: TaskView; slug: string | null; progress: AgentProgress | null }) {
   const actor = actorLabel(task)
   const issue = issueLabel(task, slug)
+  // The row's accent: its border takes the state's tone, as a graph node's left edge does.
+  const tone = stateTone(task.state)
   return (
-    <Box border radius="sm" paddingX="sm" paddingY="xs">
+    <Box border={tone === 'neutral' ? true : tone} radius="sm" paddingX="sm" paddingY="xs">
       <Stack gap="xs">
         <Row gap="xs" align="center">
           <Code>{task.id}</Code>

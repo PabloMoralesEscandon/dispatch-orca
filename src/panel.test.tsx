@@ -5,6 +5,7 @@ import { afterEach, assert, mockHost, mount, test, type TestPanel } from 'orca/t
 import * as panel from './panel'
 import { LIST_DONE, LIST_EMPTY, LIST_MIXED, LIST_MIXED_OLD, recordedBoard, STATUS_DONE, STATUS_EMPTY, STATUS_MIXED } from './fixtures.ts'
 import type { BoardData, BoardView, WorkspaceContext } from './protocol.ts'
+import { stateTone } from './state-tone.ts'
 
 let view: TestPanel | undefined
 afterEach(() => view?.unmount())
@@ -103,6 +104,26 @@ test('a row shows state, review flag, commits, actor, blockers and the linked is
   assert.equal(rowText('DO-01'), 'DO-01 Write the ADR doing requires review acme/widgets#12 Open @claude')
   const de01 = view?.find({ text: '#4', type: 'Badge' })
   assert.equal(de01?.props.tone, 'accent', 'the issue is a badge')
+})
+
+test('rows take the graph\'s state colours: a toned state badge and a toned border (#84)', async () => {
+  await showBoard(MIXED)
+  await view?.select({ label: 'Show' }, 'all')
+  const row = (id: string) => view?.findAll({ type: 'Box' }).find((b) => b.text.startsWith(`${id} `))
+  const badgeTone = (id: string, state: string) =>
+    view?.findAll({ type: 'Badge', text: state }).find((b) => b.path.startsWith(row(id)?.path ?? '\u0000'))?.props.tone
+  const seen = new Set<string>()
+  for (const t of MIXED.tasks) {
+    const tone = stateTone(t.state)
+    seen.add(t.state)
+    assert.equal(row(t.id)?.props.border, tone === 'neutral' ? true : tone, `${t.id} (${t.state}) border`)
+    assert.equal(badgeTone(t.id, t.state), tone, `${t.id} (${t.state}) badge`)
+  }
+  for (const state of ['proposed', 'doing', 'review', 'done', 'blocked']) assert.ok(seen.has(state), `the fixture has a ${state} task`)
+  assert.equal(row('DO-01')?.props.border, 'accent', 'doing')
+  assert.equal(row('DE-01')?.props.border, 'warning', 'review')
+  assert.equal(row('DE-04')?.props.border, true, 'proposed keeps the plain border')
+  assert.deepEqual(view?.refusals, [])
 })
 
 test('a board from a Dispatch without issue links shows no issue badge', async () => {

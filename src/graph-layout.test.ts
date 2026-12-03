@@ -2,6 +2,7 @@
 import { assert, test } from 'orca/testing'
 import { LIST_MIXED, recordedBoard, STATUS_MIXED } from './fixtures.ts'
 import { LIST_RICH, STATUS_RICH } from './fixtures-actions.ts'
+import { stateTone as sharedStateTone } from './state-tone.ts'
 import {
   buildGraphLayout,
   compareTaskIds,
@@ -263,15 +264,11 @@ test('duplicate task ids keep the first entry, matching computeTiers', () => {
   assert.equal(layout.hasCycles, false)
 })
 
-test('stateTone matches the list state badge tones', () => {
-  assert.equal(stateTone('ready'), 'accent')
-  assert.equal(stateTone('doing'), 'accent')
-  assert.equal(stateTone('blocked'), 'warning')
-  assert.equal(stateTone('review'), 'warning')
-  assert.equal(stateTone('done'), 'success')
-  assert.equal(stateTone('proposed'), 'neutral')
-  assert.equal(stateTone('paused'), 'neutral')
-  assert.equal(stateTone('future-state'), 'neutral')
+test('graph nodes take their tone from the shared state map (src/state-tone.ts)', () => {
+  assert.equal(stateTone, sharedStateTone, 'graph-layout re-exports the one map, not a copy')
+  const layout = buildGraphLayout(recordedBoard(LIST_MIXED, STATUS_MIXED, '/b'))
+  assert.ok(layout.nodes.length > 0)
+  for (const node of layout.nodes) assert.equal(node.tone, sharedStateTone(node.task.state), node.task.id)
 })
 
 test('computeHighlight returns direct dependencies, direct dependents and their edge keys', () => {
