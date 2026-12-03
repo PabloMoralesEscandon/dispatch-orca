@@ -91,6 +91,11 @@ test('a first press selects a task with what it touches and its quick actions, a
   const box = node('DE-01')!
   assert.ok(box.text.includes('Open task') && box.text.includes('Clear selection') && box.text.includes('Mark reviewed'))
 
+  // A selected task keeps its accent even when the filters dim it (done DE-03).
+  await view!.press({ type: 'Link', text: 'Filter by state' })
+  assert.equal(node('DE-03')?.props.border, 'accent')
+  await view!.press({ type: 'Link', text: 'Parse the board JSON' })
+
   await view!.press({ type: 'Button', text: 'Clear selection' })
   assert.ok(shows('2 tiers · 6 tasks · 1 dependency · 5 matching'))
 
@@ -121,5 +126,7 @@ test(`a graph of more than ${MAX_GRAPH_NODES} tasks is cut, with a note`, async 
   const tasks = Array.from({ length: MAX_GRAPH_NODES + 5 }, (_, i): TaskView => ({ ...base, id: `DE-${i + 1}`, title: `Task ${i + 1}`, dependsOn: [] }))
   await openGraph({ ...MIXED, tasks, total: tasks.length })
   assert.equal(nodeIds().length, MAX_GRAPH_NODES)
-  assert.ok(shows(`Showing ${MAX_GRAPH_NODES} of ${MAX_GRAPH_NODES + 5} tasks. Hide filtered-out tasks or narrow the filters to see the rest.`))
+  assert.ok(shows(`Showing ${MAX_GRAPH_NODES} of ${MAX_GRAPH_NODES + 5} tasks. Turn on Hide filtered-out tasks and narrow the filters to see the rest.`))
+  await view!.toggle({ type: 'Switch', label: 'Hide filtered-out tasks' })
+  assert.ok(shows(`Showing ${MAX_GRAPH_NODES} of ${MAX_GRAPH_NODES + 5} tasks. Narrow the filters or search to see the rest.`))
 })

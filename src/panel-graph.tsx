@@ -123,7 +123,7 @@ function GraphNodeBox({ node, cx }: { node: GraphNode; cx: NodeContext }) {
   const muted = (highlight !== null && !selected && !isDep && !isDependent) || (matchedIds !== undefined && !matchedIds.has(node.id))
   const needs = cx.layout.dependenciesOf.get(node.id) ?? []
   const unblocks = cx.layout.dependentsOf.get(node.id) ?? []
-  const border = muted ? true : selected ? 'accent' : node.tone === 'neutral' ? true : node.tone
+  const border = selected ? 'accent' : muted || node.tone === 'neutral' ? true : node.tone
   return (
     <Box border={border} radius="sm" paddingX="sm" paddingY="xs" gap="xs" background={selected ? 'accent' : isDep || isDependent ? 'muted' : 'none'}>
       <Row gap="xs" align="center" wrap>
@@ -214,7 +214,7 @@ export function PanelGraph(props: GraphViewProps): OrcaNode {
       ) : null}
       {layout.nodes.length > MAX_GRAPH_NODES ? (
         <Text muted size="xs">
-          {`Showing ${MAX_GRAPH_NODES} of ${layout.nodes.length} tasks. Hide filtered-out tasks or narrow the filters to see the rest.`}
+          {`Showing ${MAX_GRAPH_NODES} of ${layout.nodes.length} tasks. ${hiding ? 'Narrow the filters or search' : 'Turn on Hide filtered-out tasks and narrow the filters'} to see the rest.`}
         </Text>
       ) : null}
       <Text muted size="xs">
