@@ -86,8 +86,16 @@ const scoped = atom<Record<string, { group: string; actor: string }>>('boardFilt
 const search = atom('search', '')
 /** Collapsed groups, keyed `<board dir>\n<group id>`. */
 const collapsed = atom<Record<string, boolean>>('collapsedGroups', {}, { persist: 'plugin' })
-/** List or graph view in the Tasks tab; only used by surfaces that pass `renderGraph` (the main-area editor). */
-const tasksView = atom<string>('tasksView', 'list', { persist: 'plugin' })
+/**
+ * List or graph view in the Tasks tab; only used by surfaces that pass `renderGraph` (the main-area
+ * editor). Graph unless the person picked List (MV-11): an unset or unknown value opens the graph.
+ */
+const tasksView = atom<string>('tasksView', 'graph', { persist: 'plugin' })
+
+function graphChosen(): boolean {
+  return read(tasksView) !== 'list'
+}
+
 /** Hide filtered-out tasks in the graph, per board directory (MV-08); off unless set. */
 const graphHide = atom<Record<string, boolean>>('graphHideFiltered', {}, { persist: 'plugin' })
 /**
@@ -224,7 +232,7 @@ export function Board({
           label="Board views"
           value={tab}
           onChange={(value) => {
-            if (value !== 'tasks' && renderGraph && read(tasksView) === 'graph') onLeaveGraph?.()
+            if (value !== 'tasks' && renderGraph && graphChosen()) onLeaveGraph?.()
             selectTab(v, value)
           }}
         >
@@ -283,7 +291,7 @@ function BoardList({
   const actionsOff = blockedReason('actions') !== null
   const progressMap = progressByTask(board, readAgentProgress())
   const attentionIds = attentionTaskIds(progressMap)
-  const mode: TasksViewMode = renderGraph && read(tasksView) === 'graph' ? 'graph' : 'list'
+  const mode: TasksViewMode = renderGraph && graphChosen() ? 'graph' : 'list'
   const selectMode = (next: TasksViewMode) => {
     if (next !== 'graph' && mode === 'graph') onLeaveGraph?.()
     set(tasksView, next)

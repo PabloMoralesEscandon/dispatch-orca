@@ -270,7 +270,8 @@ directory you choose and binds it. Data comes from `dispatch list all --json` an
 **The board in the main area** ([ADR 0012](docs/adr/0012-board-editor.md)): a file with the
 `.dispatch` extension opens in Orca's editor tab as the **Dispatch board** editor, with the same
 board, filters, inspector, actions, Workspaces and Logs tabs and Setup as the sidebar, plus a **List / Graph**
-switch in the Tasks tab (the sidebar stays a list). The Graph view lays tasks out in tier columns
+switch in the Tasks tab that opens on Graph until you pick List, and keeps your pick (the sidebar
+stays a list). The Graph view lays tasks out in tier columns
 left to right with SVG dependency lines, state colours, cycle and unknown-dependency warnings, and
 hover/focus highlighting; a click selects a node (its whole dependency chain stays lit) and a
 second click opens the same task inspector as the list, and filters and search dim non-matching
