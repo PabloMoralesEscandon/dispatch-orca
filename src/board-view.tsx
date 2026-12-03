@@ -95,6 +95,7 @@ const tasksView = atom<string>('tasksView', 'graph', { persist: 'plugin' })
 function graphChosen(): boolean {
   return read(tasksView) !== 'list'
 }
+
 /** Hide filtered-out tasks in the graph, per board directory (MV-08); off unless set. */
 const graphHide = atom<Record<string, boolean>>('graphHideFiltered', {}, { persist: 'plugin' })
 /**

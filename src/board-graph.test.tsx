@@ -188,6 +188,18 @@ test('opens on Graph by default, switches to List and back, remembers the choice
   assert.ok(invalid.latest !== null && invalid.latest.taskIds.length === 6)
 })
 
+test('with nothing chosen, leaving the default Graph via the Workspaces tab calls onLeaveGraph', async () => {
+  const ctx = await mountMainBoard(MIXED, {
+    requests: {
+      'workspaces.list': () => ({ ok: true, data: { dir: MIXED.dir, repoId: REPO.id, entries: [], otherWorktrees: [], orcaTruncated: false, stamp: MIXED.stamp } })
+    }
+  })
+  assert.equal(view!.find({ type: 'Button', text: 'Graph' })?.props.variant, 'solid')
+  await view!.select({ type: 'Tabs', label: 'Board views' }, 'workspaces')
+  assert.equal(ctx.leftGraph, 1)
+  assert.equal(view!.persisted.plugin.tasksView, undefined, 'changing tabs is not a view choice')
+})
+
 test('filters and search dim non-matching tasks instead of removing them, and survive List/Graph switches', async () => {
   const ctx = await mountMainBoard(MIXED, { persisted: { tasksView: 'graph' } })
 
